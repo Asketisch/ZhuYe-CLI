@@ -115,6 +115,46 @@ def test_approval_deny_rejects_tool(tui, mock_script, sandbox) -> None:
     assert not sandbox.workspace_files("W2_SHOULD_NOT_RUN"), "被拒命令不应执行(工作区不应留下文件)"
 
 
+def test_out_of_workspace_write_asks_forced_approval(tui, mock_script, sandbox) -> None:
+    """W16 越界写强制审批(引擎 ca7cc68 起):write 目标落在 workspace 写根
+    之外时,不再 PathEscape 硬拒,而是弹「强制询问」审批条 —— 压过回合
+    策略 / 会话模式的自动放行;用户批准后照常执行落盘。
+
+    断言口径:旧行为(硬拒)下工作区外**不可能**出现该文件,因此
+    「批准后文件落盘」本身就是强制审批接线成立的证据;再配合审批条
+    锚点(Tool: write / y-n 提示)确认走的是弹层而非报错。
+    """
+    # 目标必须落在全部写根(workspace ∪ extra ∪ /tmp ∪ /var/tmp ∪
+    # env temp_dir)之外 —— macOS 的 pytest 沙箱本身就在 env temp_dir 下,
+    # 写沙箱 home 属于写根内放行,探不到强制审批分支;故用 $HOME。
+    outside = Path.home() / "W16_OUTSIDE_PROBE.txt"
+    outside.unlink(missing_ok=True)
+    script = mock_script(
+        [
+            tool_call(
+                "write",
+                {"path": str(outside), "content": "W16_OUTSIDE_CONTENT"},
+            ),
+            text_reply("W16_AFTER"),
+        ]
+    )
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("write outside")
+        s.key("enter")
+        txt = s.wait_text("APPROVAL NEEDED", timeout=20)
+        assert "Tool: write" in txt, f"越界写应弹审批条并展示工具名:\n{txt[-300:]}"
+        # 强制询问路径的按键提示渲染在状态行([y/n]),审批条本体不含
+        # [Y]es/[N]o 按钮(与 W1 bash 审批的条内按钮不同)。
+        assert "[y/n]" in txt, "应给出 y/n 按键提示(状态行)"
+
+        s.type_text("y")
+        s.wait(lambda t: "✓ write" in t, timeout=20, label="✓ write")
+    assert outside.is_file(), "批准后越界写应落盘到工作区外"
+    assert outside.read_text() == "W16_OUTSIDE_CONTENT"
+    outside.unlink(missing_ok=True)
+
+
 # ── AskUser 面板 ──────────────────────────────────────────────────────────
 
 

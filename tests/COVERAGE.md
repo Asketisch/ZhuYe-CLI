@@ -53,7 +53,7 @@
 | headless CLI 语义 | C1–C12(C11/C12 子会话血缘,v1.12) | cli_modules(traces) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
-| 工作流与容错(审批 / AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入) | W1–W15 | — | — |
+| 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入) | W1–W16 | — | — |
 | 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现) | H1–H7 | — | — |
 | TUI 版本差分(rollout / 副作用 / 屏幕标记 / panic;3 场景 × 双二进制,另有发布版到候选版恢复与续写) | D 组(`test_differential.py`,需 ZHUYE_DIFF=1) | — | — |
 | ANSI 解析 / 文本截断 / JSON 紧凑化不变量(任意输入不 panic、可见文本保持、字素上限、幂等、JSON 语义保持) | —(Rust 属性测试:`ansi_escape::tests` + `text_formatting::property_tests`,proptest) | — | — |
@@ -268,6 +268,7 @@
 | W13 | 有效 config.toml 热重载 | 原子替换后 `配置已重载` + `sandbox` 通知上屏,进程存活且无 panic |
 | W14 | 离线子代理真实派发 | 父模型 `call_explorer` → 子模型结果回填工具行 → 父模型继续收尾,TUI 存活;**v1.12 血缘断言**:子会话独立 JSONL(`session_meta.parent_session_id` + 继承父 workspace)+ 父 rollout Fork 记录回填 `child_session_id` |
 | W15 | 工具输出 ANSI/OSC 注入 | 清屏 / 标题 / OSC 8 链接序列被剥离;`W15_BEFORE`、`W15_LINK`、`W15_AFTER` 可见,恶意 URL 不进入 raw 输出 |
+| W16 | 越界写强制审批(引擎 ca7cc68,指针 31aeaba 接入) | `$HOME` 下目标(全部写根之外)→ `⚠ APPROVAL NEEDED` + `Tool: write({…})`(按键提示在状态行 `[y/n]`,条内无 [Y]es/[N]o 按钮)→ y → `✓ write` + 文件落盘工作区外;旧行为 PathEscape 硬拒不可能落盘 |
 
 > W5 的 stop 需要**空闲窗口**:busy 期间 composer 的提交会被吞且草稿
 > 保留(§6 D10),用例内先等 HUD spinner 消失再提交(带重试)。
@@ -455,6 +456,7 @@
 | D15 | **checkpoint 前缀随 submodule 更名,旧 tag 失联**:`9332aa9` 把 checkpoint 实现收编进 `zhuye_git::checkpoint` 时前缀从 `zhuye-checkpoint:` / `zhuye-cp/` 改名为 `zhuye-checkpoint:` / `zhuye-cp/`;`/checkpoint` 列表按新前缀过滤,**develop 接线前**创建的历史 checkpoint 不再显示、也无法 rewind(提交仍在仓库里,手工 `git reset` 可达) | `zhuye-agent/crates/resources/zhuye-git/src/checkpoint.rs:27-31`;`git tag \| grep zhuye-cp` 可列出失联旧 tag | 未修(记录)。更名是 submodule 的既定口径(烛夜更名),属一次性迁移代价 |
 | D14 | **套件入口二进制新鲜度缺陷(假绿通道)**:`run_all.sh` / `functional/run.sh` 旧写法「release 二进制不存在才构建」,submodule 指针升级后旧二进制继续冒充新行为 —— v0.1.8 升级实证:本地与 CI macos job 全绿,唯 ubuntu(缓存冷、真重建)暴露行为回归 | `tests/run_all.sh:29-33`(修复前);复盘见 §T 组 mock 语义段 | **已修**:入口统一 `ensure_release_binary`(tests/lib.sh),每次 `cargo build --release --locked` 增量校验;外部 `ZHUYE_CLI_BIN` 覆盖时旁路信任 |
 | D16 | **MCP elicitation 无交互面,请求即时取消**:v1.x 起 MCP server 可经 `elicitation/create` 请求用户输入(form 表单 / url 引导),TUI 尚无表单 UI —— 宿主装配侧按 fail-closed 立即以 `cancel` 回执(不让 server 干等 exec 同款 300s TTL),屏幕仅 Notice 提示「谁在请求、请求什么、已取消」 | `bootstrap_wiring.rs`(Elicitation 臂,指针 e246299)+ `tui/conversion.rs` McpElicitation 臂(单测锚定) | 未修(记录)。补表单 UI 时改为登记 `approval_context.mcp_elicitations` 共享表 + TTL 兜底(对齐 exec `bootstrap_m6`,crate 篇契约 11) |
+| D17 | **resume 回填历史被 banner 点阵画挤出 34 行视口,首行历史假红**:恢复屏幕总高 = 回填历史 + 雄鸡点阵画(14 行)+ banner + composer ≈ 35 行 > 夹具 110×34,顶部用户消息行滚出屏顶 —— `test_session.py` 的 P3/P4/P8/P9 四条 resume 回填断言(断言用户消息在屏上)恒红;2026-11-28 定位:回填数据链路(preload/coalesce/渲染)完好,纯属视口高度问题,与 submodule 指针无关(新旧指针 A/B 同样失败) | 76667d4 提交信息「功能覆盖层 228 通过 + 4 失败为既有 banner 视口问题」;逐行屏幕 dump:第 0 行为用户单元尾随空行,第 1 行起为 assistant 行;engine 分片落盘 + `coalesce_turn_messages` 使同回合多条模型回复拼为一条长 assistant 行(引擎 D7),较旧行为多 3 行 | 未修(记录)。修复方向:恢复场景收起点阵画 / 压缩 banner,或断言改锚点(`已恢复历史会话` 已含回放计数)后放宽首行断言;动 banner 面积前需与 B2a 点阵用例对表 |
 
 ---
 
@@ -465,7 +467,7 @@
 | `functional/test_slash.py` | 96 条(89 行命令矩阵覆盖 86 条命令 + 7 条独立用例) |
 | `functional/test_overlay.py` | 20 条(10 条可达弹层 + 9 条不可达弹层反向门禁 + 1 条鼠标反向门禁) |
 | `functional/test_boot.py` | 15 条(含 2 条全屏模式 + 3 条 model 解析) |
-| `functional/test_flow.py` | 17 条(审批 / AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入) |
+| `functional/test_flow.py` | 18 条(审批(含 W16 越界写强制审批)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入) |
 | `functional/test_turn.py` | 13 条(T10b 为 v1.12 上下文组成) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
 | `functional/test_cli.py` | 12 条(C11/C12 为 v1.12 子会话血缘) |
