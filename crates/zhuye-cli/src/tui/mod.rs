@@ -238,7 +238,13 @@ pub async fn run_async(
     // 首条 push 进去,跟随原生 scrollback 自然滚出,被 Ctrl-T transcript 收录。
     // banner 的 lines 预渲染好,banner_cell 不在 `history_render.rs` 调用链中
     // 二次加工(避免被 marker 改写破坏渐变锚点 / 误裁切)。
-    {
+    //
+    // D17 修复:恢复场景(-c / --resume 有回填历史)收起点阵画 —— 恢复
+    // 屏幕总高 = 回填历史 + 14 行点阵画 + banner + composer,34 行视口下
+    // 顶部回填消息被挤出屏顶(回放数据链路完好,纯视口高度问题);点阵
+    // 画是首屏装饰,恢复场景的屏幕属于历史。全新启动 prior_messages 为
+    // 空,banner 照常(B1 / B2 / B2a 锚定)。
+    if runtime.prior_messages.is_empty() {
         let banner_cell = history_render::cells::banner_cell(env!("CARGO_PKG_VERSION"));
         // 直接读出预渲染的 Line 序列:PlainHistoryCell 的 `lines` 字段是
         // `pub(super)`(在 tui_core::history_cell 模块内),通过其 HistoryCell trait
