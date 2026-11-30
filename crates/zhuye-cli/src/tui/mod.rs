@@ -2143,8 +2143,11 @@ fn dispatch_slash_command_with_args(
                     .history
                     .push(UiHistoryItem::Notice("/side: 用法 /side <message>".into()));
             } else {
-                // 后端 StartSide 事件尚未在 zhuye_protocol::Op 暴露，
-                // 当前仅回显，避免静默丢弃用户输入（此前会落到误导兜底）。
+                // 留观(crate 篇契约 14):`Op::StartSideChannel` 与引擎
+                // SideChannelDriver 已暴露(exec headless 已接),但 TUI 侧
+                // 需要侧通道审批面(驱动审批/问答如何浮到主会话 UI)的交互
+                // 设计,属独立特性批次 —— 当前占位回显,不静默丢弃用户输入
+                // (S 组矩阵以此回显文本为契约)。
                 state.history.push(UiHistoryItem::Notice(format!(
                     "/side: 侧边对话「{msg}」已收到，但后端 StartSide 通道未接入当前构建。\
                      可改用 /fork 在新会话继续。"

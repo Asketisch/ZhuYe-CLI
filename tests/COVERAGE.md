@@ -374,6 +374,11 @@
 | Skills 工具 | `bootstrap_wiring.rs:313-320` | `/skills`(当前未接线) |
 | Session note 工具 | `bootstrap_wiring.rs:332-334` | 工具行 |
 | Preference 工具 + Persona 注入(F19,指针 2eb2937) | `bootstrap_wiring.rs::build_m4`(`M4Deps` persona 三字段 + `zhuye_exec::PreferenceTool`)+ `cli/preference.rs`(审批门用户侧) | 工具行 + `preferences.json` 落盘 + 注入循环(T12/T13/W17/C13–C15) |
+| Memory 工具(指针 df4081d 批补缺口) | `build_m4` 经 `zhuye_memory::bootstrap_stack` + `zhuye_exec::MemoryTool::with_editor(...).with_session(...)` | 工具行 `✓ memory`;`/memory` slash 与模型读写同一 store(兼容 `ZHUYE_MEMORY_BACKEND=sqlite`) |
+| `[sandbox]` 执行面(指针 df4081d 批补缺口) | `bootstrap.rs` `OsSandbox::resolve` → `with_sandbox_default/writable/network` | `[sandbox]` 配置实际约束命令执行(此前只桥接 env 供 /status 展示);启动日志 `[sandbox] resolved` |
+| `[model].reasoning_effort` + `[routing.main.complexity]` 分级路由(同批补缺口) | `with_initial_effort` + `with_effort_model_routes` | 配置的初始思考强度与 effort→模型映射生效(此前死配置);`/effort` 可运行时覆盖 |
+| tool-defer 门控 + models.dev 目录刷新(同批补缺口) | `cfg.tool_defer_enabled = gates.tool_defer` + `zhuye_llm::refresh_if_stale` 后台任务 | 显式启用 tool-defer 插件不再落空;`/model` 清单窗口/档位信息按 TTL 保鲜(mock / `ZHUYE_MODELS_DEV_REFRESH=0` 跳过) |
+| MCP 注册竞态收拢 + 热重载重建守卫(指针 e5079d9 / df4081d 镜像) | `bootstrap_wiring.rs::sync_mcp_server_tools`(串行循环对账)+ `config_reload.rs::registry_cfg_changed` 守卫(单测锚定) | 启动与 list_changed 并发不再复活已下线工具;改 `[hooks]` 等无关段不再空重建连接池 |
 | 子代理 `call_<role>` | `bootstrap_wiring.rs:487-511` | `/subagents` 面板 + `[子代理 <role>]` 通知 |
 | MCP 资源 / Prompts 工具 | `bootstrap.rs:392-407` | `/mcp` 面板 |
 | Plan 工具组 | `bootstrap.rs:130-140` | Plan 审批条 + `.zhuye/plan/*.md` |
@@ -506,6 +511,11 @@
 - **系统剪贴板真实内容**:K2 只断言 `Copied last reply` 通知,未读回
   系统剪贴板(跨平台剪贴板后端在 CI 哑终端下不可靠)。
 - **并行远程工具调用**:TUI 不注册远程工具(仅 serve 模式有)。
+- **侧通道 agent(`/side`,F11/WP9)**:`Op::StartSideChannel` 与引擎
+  `SideChannelDriver` 已暴露(exec headless 已接),TUI 未装配驱动 ——
+  缺侧通道审批面 UX(驱动的审批/问答如何浮到主会话 UI 的交互设计),
+  属独立特性批次;`/side` 现以占位回显为 S 组矩阵契约(装配时须同批改
+  dispatch + MATRIX + 行为用例,见 crate 篇契约 14 留观)。
 - **resize 后的具体版面**:V8 断言锚点仍可见,不断言行列位置。
 - **终端能力分支**(kitty 图形协议 / sixel 图片 / OSC 9 通知 / 真实
   alt-screen 语义):依赖真实终端;B11/B12 只验 `ESC[?1049h/l` 序列发出。

@@ -119,6 +119,19 @@ pub fn spawn_config_reload_task(
     });
 }
 
+/// 模型 / 端点 / 窗口覆盖相关段是否变化(决定是否重建 ModelRegistry 池)。
+///
+/// 引擎 df4081d 镜像:仅这五段变化时才值得重建 —— 无关段(`[mcp_servers]`
+/// / `[hooks]` 等)变更或空重载时无条件 `apply_to_registry` 会重建全部
+/// 连接池,并把在飞 mock 会话的脚本游标顶掉。
+fn registry_cfg_changed(old: &ZhuyeConfig, new: &ZhuyeConfig) -> bool {
+    old.model_group != new.model_group
+        || old.active != new.active
+        || old.model != new.model
+        || old.context_windows != new.context_windows
+        || old.model_discovery != new.model_discovery
+}
+
 /// 应用一次配置变更。返回 `Ok(())` 表示已生效并已推事件。
 fn handle_reload(
     old_cfg: &ZhuyeConfig,
@@ -129,9 +142,13 @@ fn handle_reload(
     ui_tx: &tokio::sync::mpsc::UnboundedSender<crate::adapter::UiEvent>,
 ) -> Result<(), String> {
     // provider client 重建失败 → 保留旧 provider,不推事件(与 headless 一致)。
-    new_cfg
-        .apply_to_registry(registry)
-        .map_err(|e| format!("apply_to_registry failed: {e}"))?;
+    // 引擎 df4081d 镜像:仅在模型/端点/窗口覆盖相关段确实变化时才重建,
+    // 无关段变更或空 diff 重载不重建连接池。
+    if registry_cfg_changed(old_cfg, new_cfg) {
+        new_cfg
+            .apply_to_registry(registry)
+            .map_err(|e| format!("apply_to_registry failed: {e}"))?;
+    }
     let sections_changed = diff_sections(old_cfg, new_cfg);
     if old_cfg.prompts != new_cfg.prompts {
         *agent_cfg.prompt_default.write() = new_cfg.prompts.clone();
@@ -177,6 +194,42 @@ mod tests {
         let a = cfg_with_model("gpt-4o");
         let b = cfg_with_model("gpt-4o");
         assert!(diff_sections(&a, &b).is_empty());
+    }
+
+    #[test]
+    fn registry_rebuild_gated_on_model_related_sections_only() {
+        // 引擎 df4081d 镜像:仅模型/端点/窗口覆盖五段变化才重建 ModelRegistry
+        // 池;无关段(此处以 [hooks] 为例)变更与空重载都不得触发重建。
+        let base = ZhuyeConfig::default();
+        assert!(!registry_cfg_changed(&base, &base), "空重载不得触发重建");
+        let mut hooks_changed = base.clone();
+        hooks_changed.hooks = zhuye_config::schema::HooksSection::default();
+        assert!(
+            !registry_cfg_changed(&base, &hooks_changed),
+            "无关段变更不得触发重建"
+        );
+        // 五段逐项:任一变化都要触发。
+        let mut group_changed = base.clone();
+        group_changed.model_group = vec![zhuye_config::ModelGroupSection {
+            id: "g".into(),
+            endpoint: "openai".into(),
+            ..Default::default()
+        }];
+        assert!(registry_cfg_changed(&base, &group_changed));
+        let mut active_changed = base.clone();
+        active_changed.active.group = Some("g".into());
+        assert!(registry_cfg_changed(&base, &active_changed));
+        let mut model_changed = base.clone();
+        model_changed.model = Some(zhuye_config::schema::ModelSection::default());
+        assert!(registry_cfg_changed(&base, &model_changed));
+        let mut windows_changed = base.clone();
+        windows_changed.context_windows =
+            Some(zhuye_config::schema::ContextWindowsSection::default());
+        assert!(registry_cfg_changed(&base, &windows_changed));
+        let mut discovery_changed = base.clone();
+        discovery_changed.model_discovery =
+            Some(zhuye_config::schema::ModelDiscoverySection::default());
+        assert!(registry_cfg_changed(&base, &discovery_changed));
     }
 
     #[test]

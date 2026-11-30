@@ -98,6 +98,26 @@ src/ 约 497 个 `.rs`、18 万行,其中 `tui_core/` 约占 82% —— 真正�
     解析 `subagent.explorer`,启动期焊死文案即失去按模型切换能力)。
     引擎侧语义(状态机 / 注入渲染 / 审批)在 zhuye-memory + zhuye-core,
     本仓只做装配,不本地复刻。
+14. **装配对表单点**(指针 df4081d 批,升级 submodule 时逐项核对):
+    `build_m4` 的 runtime 工具注册面 = load_skill / read_skill_resource /
+    memory(`bootstrap_stack` + `MemoryTool::with_editor(...).with_session`,
+    经 zhuye_exec 导出)/ preference / note;`bootstrap.rs` 的 AgentConfig
+    面 = sandbox 三件(`[sandbox]` → `OsSandbox::resolve`,执行面)+ effort
+    两件(`with_initial_effort` / `with_effort_model_routes`)+ compact 主
+    前缀槽(bootstrap 创建 → build_m4 参数 → 摘要器
+    `with_main_prefix_provider`,`with_compact_main_prefix_slot` 共享)+
+    `tool_defer_enabled`(bundled gates)+ `spawn models.dev 刷新`
+    (`refresh_if_stale`,mock/`ZHUYE_MODELS_DEV_REFRESH=0` 跳过);
+    `bootstrap_mcp` 的注册只在 internal_rx 串行循环(`sync_mcp_server_tools`,
+    Started / ToolsChanged 共用,引擎 e5079d9 竞态口径);
+    `config_reload::handle_reload` 仅 `registry_cfg_changed` 五段变化才重建
+    ModelRegistry 池(引擎 df4081d)。升级引擎后对照
+    `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,**新增
+    装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**。
+    当前唯一留观:侧通道驱动(`/side`,F11/WP9)—— `Op::StartSideChannel`
+    与引擎 `SideChannelDriver` 已暴露,但 TUI 需要侧通道审批面 UX(驱动
+    审批/问答如何浮到主会话 UI),属独立特性批次;`/side` 现以占位回显为
+    S 组矩阵契约,装配时须同批改 dispatch + MATRIX + 行为用例。
 
 ## 桩层
 

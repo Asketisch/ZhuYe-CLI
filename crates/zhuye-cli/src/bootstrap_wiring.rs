@@ -18,7 +18,7 @@ use zhuye_compact::{Compactor, LlmSummarizer, Summarizer, SummarizerError};
 use zhuye_llm::{ChatMessage, SharedModelRegistry};
 use zhuye_lsp::{LspConnectionManager, LspLifecycleEvent, LspTool};
 use zhuye_mcp::{McpConnectionManager, McpLifecycleEvent, McpServerConfig, McpToolAdapter};
-use zhuye_memory::{InMemoryStore, MemoryStore};
+use zhuye_memory::MemoryStore;
 use zhuye_prompt::PromptBuilder;
 use zhuye_protocol::{EVENT_ID_NONE, Event, ThreadId};
 use zhuye_skills::SkillsCatalog;
@@ -278,6 +278,7 @@ pub(crate) fn build_m4(
     telemetry: Option<Arc<zhuye_telemetry::TelemetrySink>>,
     recorder: Arc<dyn zhuye_protocol::RolloutRecorder>,
     tools: &Arc<ToolRegistry>,
+    compact_prefix_slot: zhuye_core::config::CompactPrefixSlot,
 ) -> zhuye_core::config::M4Deps {
     // Agent 定义:workspace + home 两个目录合并,同名时 workspace 覆盖 home。
     let home = std::env::var("HOME").unwrap_or_default();
@@ -342,10 +343,25 @@ pub(crate) fn build_m4(
     ));
     tools.register_runtime_tool(read_skill_resource);
 
-    // Memory:project + user 走文件,session scope 走内存(进程退出即丢,
-    // 对话历史已在 rollout JSONL)。
-    let file_store = Arc::new(zhuye_memory::FileMemoryStore::new(workspace, home_path));
-    let memory: Arc<dyn MemoryStore> = Arc::new(InMemoryStore::with_fallback(file_store));
+    // Memory:经引擎 `bootstrap_stack` 装配(v1.11 M5a:`ZHUYE_MEMORY_BACKEND=
+    // sqlite` 切 SQLite 条目版本库,默认保持 Markdown 旧路径;两种模式共享
+    // 同一检索路由与编辑端口)。project + user 走文件,session scope 走内存
+    // (进程退出即丢,对话历史已在 rollout JSONL)。
+    let memory_stack = zhuye_memory::bootstrap_stack(workspace, &data_dir);
+    let memory: Arc<dyn MemoryStore> = memory_stack.store.clone();
+    // v1.x:memory 读写工具(引擎 exec bootstrap_m4 同口径,本仓此前漏接
+    // —— 模型侧只有 /memory slash 的 UI 面,agent 自身读写不了 MEMORY.md)。
+    // 写侧与 pre_loop 注入读侧共用同一 store;agent_type 取活跃 agent 名;
+    // session 检索经 rollout 会话库(`with_session`)。
+    let memory_tool: Arc<dyn zhuye_tools::Tool> = Arc::new(
+        zhuye_exec::MemoryTool::with_editor(
+            memory_stack.file.clone(),
+            memory_stack.editor(),
+            agent_name.to_string(),
+        )
+        .with_session(zhuye_rollout::path::default_base(), thread_id),
+    );
+    tools.register_runtime_tool(memory_tool);
 
     // Session notes:FIFO 30 条 + JSONL 落盘,工具写入与 pre_loop 注入读同一 Arc。
     let note_store: Arc<dyn zhuye_notes::NoteStore> = match build_note_store(thread_id) {
@@ -385,15 +401,29 @@ pub(crate) fn build_m4(
         if registry.next_for(&spec, &[]).is_some() {
             Arc::new(
                 LlmSummarizer::new(registry.clone(), Arc::new(policy), spec)
-                    .with_telemetry(telemetry.clone()),
+                    .with_telemetry(telemetry.clone())
+                    // v1.x 引擎同口径:compact 摘要请求复用主循环前缀(命中主
+                    // 缓存)。槽由 bootstrap 创建并与 AgentConfig 共享(引擎每
+                    // 步模型调用更新槽内容,摘要器只读)。
+                    .with_main_prefix_provider({
+                        let slot = compact_prefix_slot;
+                        Arc::new(move || slot.read().clone())
+                    }),
             )
         } else {
             tracing::info!("compact slot 无可用模型,LLM 摘要压缩不可用(smart_prune 仍生效)");
             Arc::new(NoopSummarizer)
         }
     };
-    // 触发阈值:env `ZHUYE_AUTO_COMPACT_INPUT_TOKENS` > TOML > 默认值。
-    let compactor_cfg = zhuye_core::config::compactor_config_from_env_and_toml(toml_trigger_tokens);
+    // 触发阈值:v1.x 窗口联动 —— env `ZHUYE_AUTO_COMPACT_INPUT_TOKENS` >
+    // TOML(`trigger_tokens` / `trigger_ratio`)> 每模型窗口 × 比率推导,
+    // 不再有一刀切默认值(1M 窗口模型在旧默认阈值下过早触发压缩)。
+    let compactor_cfg = zhuye_core::config::compactor_config_with_window(
+        toml_trigger_tokens,
+        cfg.compact.trigger_ratio,
+        cfg.configured_context_window_for(model),
+        model,
+    );
     // v1.4 D2 记忆固化门控(ZHUYE_MEMORY_CONSOLIDATION):默认关闭;
     // LLM 摘要器在位时才接线(Noop 提取不出内容)。
     let consolidation_scope = match std::env::var("ZHUYE_MEMORY_CONSOLIDATION")
@@ -619,17 +649,39 @@ pub(crate) async fn bootstrap_mcp(
             let msg = match evt {
                 McpLifecycleEvent::Started {
                     server,
-                    tools,
-                    tool_names,
+                    mut tools,
+                    mut tool_names,
                     transport,
-                } => zhuye_protocol::event_msg::EventMsg::McpServerStarted(
-                    zhuye_protocol::McpServerStartedEvent {
-                        server,
-                        tool_count: tools,
-                        tool_names,
-                        transport: transport_mirror_from_runtime(transport),
-                    },
-                ),
+                } => {
+                    // 引擎 e5079d9 镜像:启动期工具注册收拢到本**单一串行循环**
+                    // —— 此前由 start_server 的并发 spawn 任务拿启动快照各自
+                    // register_if_absent,与本循环内 ToolsChanged 的反注册存在
+                    // 竞态:ToolsChanged 刚把旧工具反注册,迟到的启动任务拿陈旧
+                    // 快照又把它插回(已下线工具复活)。现改为 Started 时按
+                    // manager 的权威快照对账(差集反注册 + 补齐新增,先于
+                    // McpServerStarted 发出),与 ToolsChanged 共用同一同步函数。
+                    if let Some(descriptors) = manager_for_task.server_tool_snapshot(&server).await
+                    {
+                        tools = descriptors.len();
+                        tool_names = descriptors.iter().map(|d| d.full_name.clone()).collect();
+                        sync_mcp_server_tools(
+                            &registry_for_task,
+                            &manager_for_task,
+                            &server,
+                            &descriptors,
+                            &event_tx_clone,
+                        )
+                        .await;
+                    }
+                    zhuye_protocol::event_msg::EventMsg::McpServerStarted(
+                        zhuye_protocol::McpServerStartedEvent {
+                            server,
+                            tool_count: tools,
+                            tool_names,
+                            transport: transport_mirror_from_runtime(transport),
+                        },
+                    )
+                }
                 McpLifecycleEvent::Failed {
                     server,
                     error,
@@ -644,38 +696,17 @@ pub(crate) async fn bootstrap_mcp(
                 McpLifecycleEvent::Stopped { server: _ } => continue,
                 // v1.x:服务端通知 `notifications/tools/list_changed` 后重拉的
                 // 完整清单 —— 注册表是 LLM 可见面的唯一真相,不同步会让模型
-                // 调用已下线的工具(报错)或看不见新工具。与 zhuye-exec
-                // bootstrap_m6 同口径:「消失的」按注册表现状求差集(事件里
-                // 不带 removed,刷新与启动注册的先后不可预知);新工具绑到该
-                // server 的活连接上重挂。
+                // 调用已下线的工具(报错)或看不见新工具。与 Started 共用同一
+                // 同步函数(引擎 e5079d9 起,消除启动注册并发竞态)。
                 McpLifecycleEvent::ToolsChanged { server, tools } => {
-                    let prefix = format!("mcp__{server}__");
-                    let new_names: std::collections::HashSet<String> =
-                        tools.iter().map(|d| d.full_name.clone()).collect();
-                    let registered = registry_for_task.list_with_source();
-                    for name in removed_mcp_tools(&registered, &new_names, &prefix) {
-                        if registry_for_task.unregister(&name) {
-                            tracing::info!(server = %server, tool = %name, "MCP 工具已下线,反注册");
-                        }
-                    }
-                    let Some((client, timeout)) = manager_for_task.server_client(&server).await
-                    else {
-                        tracing::warn!(server = %server, "工具清单刷新时找不到活连接,跳过注册");
-                        continue;
-                    };
-                    for desc in &tools {
-                        let adapter = McpToolAdapter::from_descriptor(
-                            client.clone(),
-                            desc,
-                            &server,
-                            timeout,
-                            Some(event_tx_clone.clone()),
-                        );
-                        let arc: Arc<dyn zhuye_tools::Tool> = Arc::new(adapter);
-                        // 与启动注册同口径:`ToolSource::Mcp` 安全 floor,重名不覆盖。
-                        registry_for_task.register_if_absent_with_floor(ToolSource::Mcp, arc);
-                    }
-                    tracing::info!(server = %server, current = tools.len(), "MCP 工具清单已刷新");
+                    sync_mcp_server_tools(
+                        &registry_for_task,
+                        &manager_for_task,
+                        &server,
+                        &tools,
+                        &event_tx_clone,
+                    )
+                    .await;
                     continue;
                 }
                 // v1.x MCP elicitation:server 请求宿主用户交互(form 表单 /
@@ -702,38 +733,16 @@ pub(crate) async fn bootstrap_mcp(
         }
     });
 
-    // 并发启动每个 server;拿到 handle 后把 adapter 逐个注册进工具表。
+    // 并发启动每个 server —— stdio spawn + initialize 网络 I/O 受限于
+    // server 数通常 <10,tokio::spawn 足够轻量;工具注册统一收拢到上方的
+    // internal_rx 串行循环(Started / ToolsChanged 共用 sync_mcp_server_tools),
+    // 避免启动注册与 list_changed 刷新并发互踩(引擎 e5079d9 同口径)。
     for cfg_shape in &configs {
         let cfg: McpServerConfig = McpServerConfig::from(cfg_shape.clone());
         let manager_clone = manager.clone();
-        let tools_clone = tools.clone();
-        // adapter 调用完成后 emit `McpToolInvoked`(TUI 侧转换层当前不渲染,
-        // 通道保留给后续 /mcp 详情视图)。
-        let invoked_tx = event_tx.clone();
         tokio::spawn(async move {
-            match manager_clone.start_server(cfg.clone()).await {
-                Ok(handle) => {
-                    for desc in &handle.tools {
-                        let adapter = McpToolAdapter::from_descriptor(
-                            handle.inner.clone(),
-                            desc,
-                            &cfg.name,
-                            cfg.timeout,
-                            Some(invoked_tx.clone()),
-                        );
-                        let arc: Arc<dyn zhuye_tools::Tool> = Arc::new(adapter);
-                        // MCP 工具走 `ToolSource::Mcp` + 安全 floor;重名跳过。
-                        if !tools_clone.register_if_absent_with_floor(ToolSource::Mcp, arc) {
-                            tracing::warn!(
-                                tool = %desc.full_name,
-                                "MCP tool name collision, skipped"
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(server = %cfg.name, error = %e, "MCP server failed to start");
-                }
+            if let Err(e) = manager_clone.start_server(cfg.clone()).await {
+                tracing::warn!(server = %cfg.name, error = %e, "MCP server failed to start");
             }
         });
     }
@@ -742,6 +751,49 @@ pub(crate) async fn bootstrap_mcp(
         "MCP bootstrap: spawning start tasks"
     );
     Some(manager)
+}
+
+/// 在单一事件循环内按快照差集同步某个 MCP server 的工具注册表(移除已下线
+/// + 补齐新增)。引擎 e5079d9 镜像:Started 与 ToolsChanged 共用本函数,
+/// 注册只发生在串行循环内,消除「启动任务拿陈旧快照把已反注册工具插回」
+/// 的竞态。「消失的」求差集复用本仓单测锚定的 `removed_mcp_tools`。
+async fn sync_mcp_server_tools(
+    registry: &Arc<ToolRegistry>,
+    manager: &Arc<McpConnectionManager>,
+    server: &str,
+    tools: &[zhuye_mcp::McpToolDescriptor],
+    event_tx: &tokio::sync::mpsc::Sender<Event>,
+) {
+    let prefix = format!("mcp__{server}__");
+    let new_names: std::collections::HashSet<String> =
+        tools.iter().map(|d| d.full_name.clone()).collect();
+    let registered = registry.list_with_source();
+    for name in removed_mcp_tools(&registered, &new_names, &prefix) {
+        if registry.unregister(&name) {
+            tracing::info!(server = %server, tool = %name, "MCP 工具已下线,反注册");
+        }
+    }
+    let Some((client, timeout)) = manager.server_client(server).await else {
+        tracing::warn!(server = %server, "同步工具清单时找不到活连接,跳过注册");
+        return;
+    };
+    for desc in tools {
+        let adapter = McpToolAdapter::from_descriptor(
+            client.clone(),
+            desc,
+            server,
+            timeout,
+            Some(event_tx.clone()),
+        );
+        let arc: Arc<dyn zhuye_tools::Tool> = Arc::new(adapter);
+        // 与启动注册同口径:`ToolSource::Mcp` 安全 floor,重名不覆盖。
+        registry.register_if_absent_with_floor(ToolSource::Mcp, arc);
+    }
+    tracing::info!(
+        server = %server,
+        current = tools.len(),
+        "MCP 工具清单已同步"
+    );
 }
 
 /// `zhuye_mcp::McpTransport` → `zhuye_protocol::McpTransportMirror`。

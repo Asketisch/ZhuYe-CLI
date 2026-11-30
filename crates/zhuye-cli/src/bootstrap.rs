@@ -311,6 +311,11 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     // M4:agent 定义 / skills / notes / 恢复 / LLM 摘要压缩 / prompt 构建器。
     // memory(Composite:session 内存 + project/user 文件)、skills 工具、
     // note 工具均在此装配进 tools。
+    // v1.x:compact 主前缀槽 —— bootstrap 创建,与 AgentConfig 共享(引擎每
+    // 步模型调用更新),摘要器经 build_m4 注入只读 provider(摘要请求命中
+    // 主前缀缓存,与 exec bootstrap_m4 同口径)。
+    let compact_prefix_slot: zhuye_core::config::CompactPrefixSlot =
+        Arc::new(parking_lot::RwLock::new(None));
     let m4 = build_m4(
         &workspace,
         "default",
@@ -322,6 +327,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         telemetry.clone(),
         recorder.clone(),
         &tools,
+        compact_prefix_slot.clone(),
     );
     // 插件 skills 能力的落点(m4 在下方移入 AgentConfig,先留 clone;
     // 与 exec 的 `skills_for_plugins` 同款)。
@@ -390,11 +396,68 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         }
     }
 
+    // v1.x:`[sandbox]` 段 → AgentConfig 沙箱基线(引擎 exec headless 同口径
+    // df4081d 前形态)。此前 TUI 只桥接 `ZHUYE_SANDBOX_OS_LEVEL` env 供
+    // /status 展示,`[sandbox]` 的实际执行面(writable_dirs / allow_network
+    // → 命令包装)从未进 AgentConfig,是死配置。
+    let sandbox_cfg = &zhuye_cfg.sandbox;
+    let sandbox_default = (sandbox_cfg.os_level.is_some()
+        || !sandbox_cfg.writable_dirs.is_empty()
+        || sandbox_cfg.allow_network)
+        .then(|| {
+            zhuye_sandbox::OsSandbox::resolve(
+                sandbox_cfg.os_level,
+                sandbox_cfg.writable_dirs.clone(),
+                sandbox_cfg.allow_network,
+            )
+            .enabled
+        });
+    let sandbox_writable = sandbox_cfg.writable_dirs.clone();
+    let sandbox_network = sandbox_cfg.allow_network.then_some(true);
+    if let Some(on) = sandbox_default {
+        tracing::info!(
+            enabled = on,
+            writable_dirs = sandbox_cfg.writable_dirs.len(),
+            allow_network = sandbox_cfg.allow_network,
+            "[sandbox] resolved → AgentConfig.sandbox_default (env 优先)"
+        );
+    }
+
+    // v1.x:models.dev 目录后台刷新(mock / 显式关闭时跳过;detached,
+    // 不阻塞启动;/model 清单的窗口 / 输出上限 / 思考档位自动填充靠它保鲜)。
+    {
+        let provider = model.split_once('/').map_or(model.as_str(), |(p, _)| p);
+        let is_mock = provider == "mock" || model.starts_with("mock");
+        if !is_mock && std::env::var("ZHUYE_MODELS_DEV_REFRESH").as_deref() != Ok("0") {
+            tokio::spawn(async move {
+                match zhuye_llm::refresh_if_stale().await {
+                    Ok(true) => tracing::debug!("models.dev 目录已按 TTL 后台刷新"),
+                    Ok(false) => {}
+                    Err(e) => tracing::debug!(
+                        error = %e,
+                        "models.dev 目录后台刷新失败(离线可用,沿用快照/磁盘缓存)"
+                    ),
+                }
+            });
+        }
+    }
+
     // 6. AgentConfig + AgentThread(注入 sanitizer + hook engine)。
     let cfg = {
         let mut c = AgentConfig::new(model.clone(), workspace.clone())
             .with_approvals(true)
+            // v1.x:`[sandbox]` 段 → 沙箱基线(见上方推导;None = 用户未表态,
+            // 走 zhuye_sandbox 自身的核心基线)。
+            .with_sandbox_default(sandbox_default)
+            .with_sandbox_writable(sandbox_writable)
+            .with_sandbox_network(sandbox_network)
             .with_m4(m4)
+            // v1.10 功能4:`[model].reasoning_effort` 作为会话初始思考强度
+            // (运行时仍可经 /effort 覆盖;此前 TUI 未接,该配置是死配置)。
+            .with_initial_effort(zhuye_cfg.resolve_reasoning_effort())
+            // v1.11 桌面#3:复杂度分级路由 —— `[routing.main.complexity]` 的
+            // effort → 模型映射(空表 = 不启用;热重载 routing 段可更新)。
+            .with_effort_model_routes(zhuye_cfg.effort_model_routes())
             // v1.5:用**已解析**的 spec 构建 routing(main slot 的 primary
             // 必须等于真实请求的模型)。`routing_policy()` 走同步解析,
             // 在 `model = "free"` 场景下拿到的是占位串 `"openai/free"`,
@@ -414,7 +477,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
                     .as_ref()
                     .map(|c| c.entries.clone())
                     .unwrap_or_default(),
-            );
+            )
+            // v1.x:compact 主前缀槽与摘要器共享(摘要请求命中主前缀缓存;
+            // 槽由引擎每步模型调用更新,见上方创建点)。
+            .with_compact_main_prefix_slot(compact_prefix_slot);
         // M2:resume 路径的历史预载(非 resume 时为空 Vec,no-op)。
         if !prior_messages.is_empty() {
             c = c.with_preload_messages(prior_messages.clone());
@@ -430,6 +496,9 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         crate::bootstrap_wiring::apply_feature_sections(&mut c, &zhuye_cfg);
         c.prompt_guard = prompt_guard.clone();
         c.guard_stats = guard_stats.clone();
+        // v1.x(tool-defer 门控插件,默认关):MCP 工具按需加载开关 ——
+        // 与 exec headless 同口径(此前 TUI 未映射,显式启用是死配置)。
+        c.tool_defer_enabled = gates.tool_defer;
         c
     };
     // registry / tools clone：AgentThread 持有 Arc clone。
