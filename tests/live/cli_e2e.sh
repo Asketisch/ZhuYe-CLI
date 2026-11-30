@@ -168,7 +168,10 @@ for scenario in $SCENARIOS; do
                 tcase "$scenario · $name" true
                 ;;
             FAIL)
-                tcase "$scenario · $name" bash -c 'printf "%s\n" "$1"; exit 1' _ "$detail"
+                # 失败细节直接打 stderr:tcase 会吞掉命令 stdout(>/dev/null),
+                # 不补这一行 CI 日志里只有用例名,排障时看不到 approved=0 之类的关键现场。
+                tcase "$scenario · $name" false
+                printf '         │ %s\n' "$detail" >&2
                 ;;
             *)
                 echo "  [skip] $scenario · $name —— $detail"

@@ -711,6 +711,26 @@ class TuiDriver:
             return True
         return False
 
+    @staticmethod
+    def _interaction_pending(screen: str) -> bool:
+        """屏幕上有待决交互弹窗（审批 / plan / 提问）时不允许判定回合收尾。
+
+        这些弹窗出现在回合中段：引擎阻塞等待用户决策，此时 assistant 消息
+        已按逐模型调用落盘（`assistant_texts > baseline` 早已成立），慢机上
+        spinner 也可能瞬时缺帧 —— 二者都不代表回合完成。弹窗必须等决策
+        落地（PlanApproved / PlanRejected 等）关闭后，回合才会继续推进。
+        """
+        return any(
+            anchor in screen
+            for anchor in (
+                APPROVAL_ANCHOR,
+                PLAN_ANCHOR,
+                PLAN_ENTER_ANCHOR,
+                ASK_QUESTION_ANCHOR,
+                ASK_FREE_ANCHOR,
+            )
+        )
+
     def _maybe_check_rate_limit(self, screen: str) -> None:
         if self.env.check_rate_limit and rate_limited(screen):
             raise RateLimited(screen[:200])
@@ -739,7 +759,11 @@ class TuiDriver:
             if not consumed and auto_approve:
                 consumed = self._auto_answers(screen)
             self._maybe_check_rate_limit(screen)
-            if not consumed and not _BUSY_RE.search(screen):
+            if (
+                not consumed
+                and not _BUSY_RE.search(screen)
+                and not self._interaction_pending(screen)
+            ):
                 return screen
             if not self.s.alive():
                 raise TuiDied("TUI 进程在等待回合收尾时退出")
@@ -840,13 +864,25 @@ class TuiDriver:
             self._maybe_check_rate_limit(screen)
             if not self.s.alive():
                 raise TuiDied("TUI 进程在等待回合收尾时退出")
+            settled_count = len(self.env.assistant_texts(include_children=False))
             if (
                 not consumed
                 and not _BUSY_RE.search(screen)
-                and len(self.env.assistant_texts(include_children=False)) > baseline
+                and settled_count > baseline
+                and not self._interaction_pending(screen)
             ):
+                # 收尾候选 ≠ 收尾：assistant 消息按逐模型调用落盘，回合中段
+                # `count > baseline` 早已成立；单帧快拍还可能与慢渲染错帧
+                # （spinner 缺帧 / 弹窗刚按键尚未处理）。静置后二次确认，
+                # 两拍均「不忙、无弹窗」且静置窗内无新消息落盘才判定收尾。
                 time.sleep(0.6)
-                return screen_text(self.s)
+                confirm = screen_text(self.s)
+                if (
+                    not _BUSY_RE.search(confirm)
+                    and not self._interaction_pending(confirm)
+                    and len(self.env.assistant_texts(include_children=False)) == settled_count
+                ):
+                    return confirm
             time.sleep(0.4)
 
     def quit(self) -> None:

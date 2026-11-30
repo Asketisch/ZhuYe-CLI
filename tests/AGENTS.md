@@ -97,6 +97,10 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
    `ScriptedGateway` 走完整 HTTP/SSE wire 零 token 进 CI 门禁 `e2e-gateway`;
    场景注册表是 `live/cli_e2e_scenarios/__init__.py` 的 `SCENARIOS`（8 组 20 场景）,
    新增场景在注册表登记即被套件发现,非 `gateway_only` 场景须同时提供 `gateway_script`。
+   `TuiDriver` 的回合收尾判定 = 「无 spinner + 消息数超基线」之外还有两重守卫:
+   屏上有待决交互弹窗(plan / 审批 / 提问锚点)不判收尾、收尾候选静置二次确认
+   —— assistant 消息按逐模型调用落盘,回合中段计数早已超基线,单帧快拍会与
+   弹窗处理错帧(§6 D18);场景作者不要绕过 `turn()` / `wait_idle()` 自造收尾判定。
 
 ## 禁止事项
 

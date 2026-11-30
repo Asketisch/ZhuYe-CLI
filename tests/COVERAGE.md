@@ -471,6 +471,7 @@
 | D14 | **套件入口二进制新鲜度缺陷(假绿通道)**:`run_all.sh` / `functional/run.sh` 旧写法「release 二进制不存在才构建」,submodule 指针升级后旧二进制继续冒充新行为 —— v0.1.8 升级实证:本地与 CI macos job 全绿,唯 ubuntu(缓存冷、真重建)暴露行为回归 | `tests/run_all.sh:29-33`(修复前);复盘见 §T 组 mock 语义段 | **已修**:入口统一 `ensure_release_binary`(tests/lib.sh),每次 `cargo build --release --locked` 增量校验;外部 `ZHUYE_CLI_BIN` 覆盖时旁路信任 |
 | D16 | **MCP elicitation 无交互面,请求即时取消**:v1.x 起 MCP server 可经 `elicitation/create` 请求用户输入(form 表单 / url 引导),TUI 尚无表单 UI —— 宿主装配侧按 fail-closed 立即以 `cancel` 回执(不让 server 干等 exec 同款 300s TTL),屏幕仅 Notice 提示「谁在请求、请求什么、已取消」 | `bootstrap_wiring.rs`(Elicitation 臂,指针 e246299)+ `tui/conversion.rs` McpElicitation 臂(单测锚定) | 未修(记录)。补表单 UI 时改为登记 `approval_context.mcp_elicitations` 共享表 + TTL 兜底(对齐 exec `bootstrap_m6`,crate 篇契约 11) |
 | D17 | **resume 回填历史被 banner 点阵画挤出 34 行视口,首行历史假红**:恢复屏幕总高 = 回填历史 + 雄鸡点阵画(14 行)+ banner + composer ≈ 35 行 > 夹具 110×34,顶部用户消息行滚出屏顶 —— `test_session.py` 的 P3/P4/P8/P9 四条 resume 回填断言(断言用户消息在屏上)恒红;2026-11-28 定位:回填数据链路(preload/coalesce/渲染)完好,纯属视口高度问题,与 submodule 指针无关(新旧指针 A/B 同样失败) | 76667d4 提交信息「功能覆盖层 228 通过 + 4 失败为既有 banner 视口问题」;逐行屏幕 dump:第 0 行为用户单元尾随空行,第 1 行起为 assistant 行;engine 分片落盘 + `coalesce_turn_messages` 使同回合多条模型回复拼为一条长 assistant 行(引擎 D7),较旧行为多 3 行 | **已修**:恢复场景(-c / `--resume` 有回填历史,`prior_messages` 非空)收起点阵画 —— 恢复屏幕属于历史,点阵画是首屏装饰;全新启动 banner 照常(B1 / B2 / B2a 锚定不受影响)。P3 / P4 / P8 / P9 转绿,功能覆盖层回到全绿(`tui/mod.rs` banner push 加 `prior_messages.is_empty()` 条件,注释含修复说明) |
+| D18 | **e2e 驱动 `TuiDriver.turn()` 单帧快拍误判收尾**:assistant 消息按逐模型调用落盘(见引擎侧 D7 的落盘面),回合中段 `count > baseline` 早已成立;「屏幕无 spinner」的单帧快拍在慢机上与弹窗处理 / 渲染错帧时提前返回 —— e2e-gateway 门禁(ubuntu)首跑 `plan_revise` 第二回合在「弹窗已按 `1` 但审批未处理完、`write b.txt` 未执行」时被判收尾,批准与落盘两条断言双失败;macOS / Windows 快机 0.4s 内整回合完成,窗口被掩盖 | 7779c13 CI run 46429438146 ubuntu `functional suite (ubuntu)` 的 `Run e2e-gateway suite` 步骤;本地会话 JSONL 实证:turn 2 的 `ExitPlanMode` assistant 消息先于审批入盘 | **已修**:`live/cli_e2e_lib.py` 的 `turn()` / `wait_idle()` 收尾判定加两重守卫 —— ① 屏上有待决交互弹窗(plan / 审批 / 提问锚点)一律不判收尾;② 收尾候选静置 0.6s 后二次确认(仍不忙、无弹窗、静置窗内无新落盘)才返回。回归单测 `test_pty_helpers.py` U9a / U9b / U9c(变异验证:旧判据下 U9b / U9c 恒红)。同批修 `cli_e2e.sh` 失败细节被 `tcase` 吞进 /dev/null 的可观测性问题(细节改打 stderr) |
 
 ---
 
@@ -486,7 +487,7 @@
 | `functional/test_keys.py` | 11 条(键盘交互) |
 | `functional/test_cli.py` | 15 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门) |
 | `functional/test_render.py` | 9 条(渲染与视觉) |
-| `functional/test_pty_helpers.py` | 8 条 |
+| `functional/test_pty_helpers.py` | 11 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18) |
 | `functional/test_session.py` | 9 条 |
 | `functional/test_plugin.py` | 6 条(G1–G4 插件 e2e 依赖示例插件,缺失 SKIP;G5/G6 门控恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |
