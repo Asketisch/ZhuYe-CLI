@@ -191,6 +191,10 @@ jobs:
       - name: Coverage audit
         run: python3 tests/tools/coverage_audit.py --strict
 
+      - name: Run e2e-gateway suite
+        if: matrix.os != 'windows'
+        run: ./tests/run_all.sh e2e-gateway
+
   nightly-quality:
     name: nightly quality (${{ matrix.os }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -57,9 +57,10 @@ make test                       # cargo test --workspace
 make test-fast                  # cargo nextest(需已安装 cargo-nextest)
 make test-suite                 # ./tests/run_all.sh:全功能套件(能力覆盖层+编译面+覆盖自审)
 make test-suite-fast            # ./tests/run_all.sh functional:只跑能力覆盖层(跳过 cargo 编译面)
-make test-suite-live            # ./tests/run_all.sh live:live 端到端(需 API key,手动跑)
+make test-e2e-gateway           # ./tests/run_all.sh e2e-gateway:真实 HTTP/SSE 全链路网关门禁(零 token)
+make test-suite-live            # ./tests/run_all.sh live:live 端到端(需真实 LLM,默认 SKIP)
 make coverage-audit             # 覆盖自审:slash 命令 × 测试矩阵的差集核对(有缺口即失败)
-make release-check              # 发版前全量审查(编译面 + 能力覆盖层 + 覆盖自审)
+make release-check              # 发版前全量审查(编译面 + 能力覆盖层 + 全链路网关 + 覆盖自审)
 make dist                       # ./scripts/build.sh --dist:构建+打包当前平台分发包到 dist/
 make dist-dry                   # 预览 dist 打包命令
 make install                    # 装到 /usr/local/bin(或 --local → ~/.local/bin)
@@ -68,7 +69,7 @@ make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(�
 
 # 全功能测试套件(入口语义与分层单点见 tests/AGENTS.md;make test-suite* 为其封装)
 ./tests/run_all.sh              # 离线全量:能力覆盖层 + Rust 编译面 + 覆盖自审
-./tests/run_all.sh functional|audit|live   # 单入口:能力覆盖层 / 覆盖自审 / live(需 API key,手动跑)
+./tests/run_all.sh functional|audit|e2e-gateway|live|live-e2e|live-full|live-practice
 ```
 
 ## 架构

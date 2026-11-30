@@ -127,6 +127,15 @@ TASKS: dict[str, dict] = {
         "timeout_s": 600,
     },
 
+    # ---- 真实 HTTP/SSE 全链路网关门禁(本地假 provider,零 token) ----
+    "tui.e2e.gateway": {
+        "command": ["tests/run_all.sh", "e2e-gateway"],
+        "note": "TUI 全链路网关门禁(8 组 20 场景,真实 HTTP/SSE wire,零 token)",
+        "timeout_s": 3600,
+        "os": ["linux", "darwin"],
+        "required_on": ["linux", "darwin"],
+    },
+
     # ---- live 层(真实 LLM,默认 SKIP) ----
     "tui.live": {
         "coverage": "conditional",
@@ -143,16 +152,17 @@ SUITES: dict[str, list[str]] = {
     ],
     # 冒烟:T-E01/T-E02/T-E04/T-E05/T-E07/T-E08 对应能力覆盖层核心路径
     "smoke": ["tui.e2e.terminal"],
-    # 主分支:PR 层 + CLI 参数面 + 各组件定向
+    # 主分支:PR 层 + 全链路网关 + CLI 参数面 + 各组件定向
     "main": [
         "tui.static", "tui.coverage.audit", "tui.e2e.terminal",
+        "tui.e2e.gateway",
         "tui.contract.runtime", "tui.integration.runtime",
         "tui.unit.input", "tui.unit.state", "tui.component.render",
         "tui.platform", "tui.platform.windows", "tui.security",
     ],
-    # 夜间:终端组合、洪峰、生命周期、长稳、TUI 版本差分
+    # 夜间:终端组合、洪峰、生命周期、长稳、TUI 版本差分、全链路网关
     "nightly": ["tui.fault", "tui.performance", "tui.soak", "tui.live",
-                "tui.contract.differential"],
+                "tui.e2e.gateway", "tui.contract.differential"],
     # 发布候选:最终二进制与安装(未建立渠道前为 pending,报告暴露缺口)
     "release": ["tui.static", "tui.e2e.terminal", "tui.release"],
 }

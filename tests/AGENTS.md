@@ -9,17 +9,19 @@
 live 端到端四类。分层判据与用例规模的正式说明见 [tests/README.md](README.md),
 能力 × 覆盖层映射见 [tests/COVERAGE.md](COVERAGE.md)。
 
-## 四个入口(`tests/run_all.sh`)
+## 入口(`tests/run_all.sh`)
 
 | 入口 | 语义 | 落点 |
 |---|---|---|
 | `functional`(默认之一) | 能力覆盖层 + Rust 参数面:真二进制 + pty 行为断言 | `functional/run.sh` → `rust/run.sh` |
 | `rust`(默认之一) | cargo test / clippy / fmt / doc 四件套 + CLI 参数矩阵 | `rust/run.sh` |
 | `audit`(默认之一) | 覆盖自审:slash 命令 × 矩阵差集 | `tools/coverage_audit.py --strict` |
-| `live` | 真实 LLM 端到端(需 API key,手动跑,默认 SKIP) | `live/test_workflow_live.py` |
+| `e2e-gateway` | 真实 HTTP/SSE 全链路网关门禁(本地假 provider,8 组 20 场景,零 token,进 CI) | `e2e_gateway/run.sh` → `live/cli_e2e.sh` |
+| `live` | 真实 LLM 端到端(走 `live/run.sh`;若含 `cli_e2e.toml` 或设 `ZHUYE_LIVE_WITH_E2E=1` 串联 `cli_e2e.sh`,默认 SKIP) | `live/run.sh` (+ `live/cli_e2e.sh`) |
+| `live-e2e` / `live-full` / `live-practice` | 场景化全链路真模型演练 / 全功能实战 / 免费模型横向对比 | `live/cli_e2e.sh` / `live/run.sh` / `live/practice.py` |
 
-无参 = 前三入口;入口先 `ensure_release_binary` 保证二进制与源码对齐;全程
-`ZHUYE_MODEL=mock/mock-1` + 隔离 HOME(mktemp),不依赖外网与 API key。
+无参 = 前三默认入口;入口先 `ensure_release_binary` 保证二进制与源码对齐;离线套件
+`ZHUYE_MODEL=mock/mock-1` 或本地 `TuiScriptedGateway` + 隔离 HOME(mktemp),不依赖外网与 API key。
 
 ## 验证矩阵(按改动范围选跑;根篇检查表步骤 6 的单点)
 
@@ -54,7 +56,7 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 | U | `test_pty_helpers.py` | 测试设施自检 |
 | D | `test_differential.py` | TUI 版本差分(需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,经 `run_differential.sh` 显式启用) |
 | L / F | `live/test_workflow_live.py`、`live/test_full_feature_live.py` | live 层(不在默认套件) |
-| — | `live/cli_e2e.sh` + `live/cli_e2e_scenarios/` | 场景化端到端演练(本地专用,**不接 run_all.sh**;mock 自检 / 真模型双模式,配置来自外部 toml) |
+| — | `live/cli_e2e.sh` + `live/cli_e2e_scenarios/` + `e2e_gateway/run.sh` | 双轨全链路端到端演练(8 组 20 场景:网关轨 `ZHUYE_E2E_GATEWAY=1` 经 `e2e-gateway` 进 CI 门禁;真模型轨 `ZHUYE_LIVE=1` 本地/夜间演练) |
 
 公共设施:`tui_pty.py`(pty 会话)、`conftest.py`、`mock_anthropic_server.py`、
 `assert_differential_report.py`。根级还有统一调度器 `runner.py`(三仓接口,
@@ -86,15 +88,15 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 3. `COVERAGE.md` 随能力增删同步:新增能力补「能力 × 覆盖层」行,移除入
    「未覆盖项」,缺陷记「已知缺陷」;目录结构变更同步 `README.md` 的目录表。
 4. CI 门禁:`.github/workflows/ci.yml` 的 `functional-suite` job 跑
-   `./tests/run_all.sh functional`;`nightly-quality` 含 TUI 差分 —— 改套件结构
-   先看这两个 job 的调用面。
-5. live 用例必须留在 `live/` 且默认 SKIP,不得混进离线套件。
-6. `live/cli_e2e.sh`(场景化端到端演练)是**本地专用**入口 —— 不进 CI、
-   不接 `run_all.sh` 门禁链,改它不触发四入口语义同步;模型配置来自外部
-   toml(`ZHUYE_E2E_TOML`,默认 ZhuYe 主仓 `tests/live/cli_e2e.toml`),
-   场景注册表是 `live/cli_e2e_scenarios/__init__.py` 的 `SCENARIOS`,
-   新增场景在注册表登记即被套件发现,`needs_model=False` 的场景必须带
-   mock 脚本(自检模式的确定性依据)。
+   `./tests/run_all.sh functional`、`coverage_audit.py --strict` 与 `./tests/run_all.sh e2e-gateway`;
+   `nightly-quality` 含 TUI 差分 —— 改套件结构先看这两个 job 的调用面。
+5. live 用例必须留在 `live/` 且真模型模式默认 SKIP,不得把需外网/额度的用例混进离线套件。
+6. `live/cli_e2e.sh`(双轨场景化全链路套件):真模型轨(`ZHUYE_LIVE=1`)配置来自外部
+   toml(`ZHUYE_E2E_TOML`,默认 `tests/live/cli_e2e.toml`,回退 `zhuye-agent/tests/live/cli_e2e.toml`),
+   网关轨(`ZHUYE_E2E_GATEWAY=1`)通过 `tests/live/tui_gateway.py` 只读复用 submodule
+   `ScriptedGateway` 走完整 HTTP/SSE wire 零 token 进 CI 门禁 `e2e-gateway`;
+   场景注册表是 `live/cli_e2e_scenarios/__init__.py` 的 `SCENARIOS`（8 组 20 场景）,
+   新增场景在注册表登记即被套件发现,非 `gateway_only` 场景须同时提供 `gateway_script`。
 
 ## 禁止事项
 
