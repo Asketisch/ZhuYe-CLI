@@ -15,6 +15,39 @@
   欢迎语保持不变。banner 单测(行数 / 点阵字形 / 金→深红渐变断言)与
   `test_boot.py` B2a 用例、`tests/COVERAGE.md` §B 已同步。
 
+### submodule 接线:引擎修复批次(9d7def3 → df4081d)
+
+引擎 4 提交(MCP 工具注册竞态收拢、配置监听虚假热重载消除、ToolError 线格式
+代理与 commands_registry 多目录合并、计数同步与门控补齐)经引擎门面透明受益;
+本仓镜像适配两处 —— bootstrap_mcp 启动注册收拢进 internal_rx 串行循环(消除
+「启动任务拿陈旧快照把已反注册工具插回」)、config_reload 补
+registry_cfg_changed 守卫(仅模型相关五段变化才重建 ModelRegistry 池,消除
+虚假热重载通知)。
+
+全量接线审计补齐七处此前「配置写了但引擎没吃到」的缺口:`memory` 工具注册
+(此前只有 /memory UI 面)、compact 主前缀槽、压缩阈值窗口联动、`[sandbox]`
+执行面(writable / network,此前死配置)、`[model].reasoning_effort` 初始思考
+强度、`[routing.main.complexity]` effort→模型分级路由、`tool_defer_enabled`
+映射 + models.dev 目录后台刷新。
+
+### 测试基建:双轨真实 HTTP/SSE 全链路套件(8 组 20 场景)
+
+- `tests/live/cli_e2e.sh` 升级为双轨套件:网关轨(`ZHUYE_E2E_GATEWAY=1`)经本地
+  假 provider 走 100% 真实 Provider + reqwest HTTP/SSE wire,零 token、零外网、
+  100% 确定性;真模型轨(`ZHUYE_LIVE=1`)对接真实端点。覆盖 plan 全生命周期、
+  交互审批、会话回放 / rewind、压缩与路由降级、目标与循环、子代理血缘、
+  persona、插件与 headless CLI 全链路等 8 组 20 场景。
+- 网关轨纳入 CI 门禁:`functional suite` job 在 macOS / Linux 跑
+  `./tests/run_all.sh e2e-gateway`;新增 `make test-e2e-gateway`,并纳入
+  `make release-check` 发版前审查。
+- 修复 e2e 驱动 `TuiDriver.turn()` 回合收尾判定在慢机上的单帧快拍误判(ubuntu
+  门禁首跑假红):屏上有待决弹窗不判收尾 + 收尾候选静置二次确认,U9a–U9c
+  离线回归锚定;失败细节改打 stderr 不再被吞。
+
+### 构建
+
+- CI 增加 develop 分支检查(push / PR 触发面与 main 对齐)。
+
 ## [0.1.3] - 2026-11-22
 
 ### 构建
