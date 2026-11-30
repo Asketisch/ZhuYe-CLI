@@ -1,29 +1,21 @@
 #!/usr/bin/env python3
-"""cli_e2e_lib.py —— TUI 端到端演练套件的共享库。
+"""cli_e2e_lib.py —— TUI 端到端全链路演练套件的共享库。
 
-被 `cli_e2e_run.py`(单场景执行器)与 `cli_e2e_scenarios/*`(各场景)使用:
+被 `cli_e2e_run.py`（单场景执行器）与 `cli_e2e_scenarios/*`（各场景）使用：
 
-- 配置:`load_config` 读模型配置 toml(默认 ZhuYe 主仓
-  `tests/live/cli_e2e.toml`:端点 / 模型 / 运行参数 / 任务与验收期望)
-  并应用 `ZHUYE_E2E_*` 环境变量按字段名覆盖;
-- 隔离环境:`make_env` 为单个场景生成独立的假 HOME(ZHUYE_HOME)、引擎
-  配置与工作区 —— 会话 rollout / traces / 产物全落临时目录,不碰真实
-  `~/.zhuye`;
-- TUI 驱动:`TuiDriver` 包装 `tui_pty.TuiSession`(pty + pyte 屏幕快照),
-  提供「发提示词 → 等回合收尾 → 自动应答弹层」的同步原语。断言口径是
-  本仓的「屏幕可见文本 / 落盘文件内容 / 进程退出码」,与 ZhuYe 主仓
-  同名套件(headless serve 的 wire 事件断言)互补;
-- 检查报告:`Checks` 收集结构化检查项(pass / fail / skip),由套件入口
-  逐项折成 tcase;
-- mock 自检:`ZHUYE_E2E_MOCK=1` 时用内置 mock provider(`ZHUYE_MODEL=
-  mock/mock-1` + `ZHUYE_MOCK_SCRIPT`)脚本化模型回复,不依赖任何端点
-  即可验证场景 harness 本身(与 functional/ 的离线口径一致)。
-
-与 ZhuYe 主仓 `cli_e2e_lib.py` 的关键差异:那边等 wire 事件
-(turn_complete / plan_ready / approval_request),这边只有屏幕 ——
-「回合收尾」= HUD 忙碌 spinner 消失(tui_pty.wait_idle 同源),「弹层
-待应答」= 屏幕出现 overlay 锚点文本(计划批准 `[1] Auto`、工具审批
-`APPROVAL NEEDED`),由轮询循环按序消化。
+- 配置：`load_config` 读取 `cli_e2e.toml` / `cli_e2e.example.toml`，并应用
+  `ZHUYE_E2E_*` 环境变量按字段名覆盖；
+- 隔离环境：`make_env` 为单个场景生成独立的假 HOME（`ZHUYE_HOME`）、引擎配置、
+  工作区与 git 身份 —— 会话 rollout / traces / 产物全落临时目录，不触碰真实 `~/.zhuye`；
+- 双轨模型来源：
+  1) **网关模式**（`ZHUYE_E2E_GATEWAY=1` / 执行器 `--gateway`）：通过
+     `tui_gateway.TuiScriptedGateway` 在本地起 HTTP 服务（只读复用 submodule
+     `ScriptedGateway`），`zhuye-cli` 走 100% 真实的 Provider + `reqwest` + SSE
+     解析与缓存/路由链路，零 token、零外网，纳入 `e2e-gateway` 门禁；
+  2) **真模型模式**（`ZHUYE_LIVE=1`）：直连 `cli_e2e.toml` 里的真实外部端点。
+- TUI 驱动：`TuiDriver` 包装 `tui_pty.TuiSession`（pty + pyte 屏幕快照），提供
+  「发提示词 → 等回合收尾 → 自动应答弹层」与 `send_slash` 等同步原语，并在同沙箱下
+  提供 `Env.run_cli` 串联 headless CLI 子命令。
 """
 
 from __future__ import annotations
@@ -36,11 +28,10 @@ import subprocess
 import sys
 import time
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Callable
 
-# 复用 functional/ 的 pty 设施与同目录 live_lane 的屏幕 / 落盘助手 ——
-# 两个 import 面都在本仓测试分层内,不在 Python 里复写轮子。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _FUNCTIONAL = os.path.join(os.path.dirname(_HERE), "functional")
 for _p in (_HERE, _FUNCTIONAL):
@@ -48,23 +39,22 @@ for _p in (_HERE, _FUNCTIONAL):
         sys.path.insert(0, _p)
 
 from live_lane import rate_limited, session_stats  # noqa: E402
+from tui_gateway import TuiScriptedGateway, make_aux_intercept  # noqa: E402
 from tui_pty import TuiSession  # noqa: E402
 
-# 工具审批 overlay 的屏幕锚点(composer 上方的审批面板)。真模型可能
-# 顺手调用任何需审批的工具,不兜底应答就把回合挂到超时 —— 与上游 lib
-# 的「approval_request 兜底批准」同口径。
+REPO_ROOT = os.path.abspath(os.path.join(_HERE, "..", ".."))
+
+# 工具审批与 Plan 审批 / 进入确认的屏幕锚点。
 APPROVAL_ANCHOR = "APPROVAL NEEDED"
-# 计划批准 overlay 的锚点(plan_ready 打开的审批面板,[1] 批准执行)。
 PLAN_ANCHOR = "[1] Auto"
+PLAN_ENTER_ANCHOR = "Enter Plan Mode"
+ASK_QUESTION_ANCHOR = "QUESTION "
+ASK_FREE_ANCHOR = "AGENT 等待你的回答"
 
-# 上游限流 / 配额耗尽的屏幕锚点(与 live_lane.RATE_LIMIT_MARKERS 同源,
-# 经 rate_limited() 判定)—— 限流判「跳过」而不是失败:测的是代码,不是配额。
+# HUD 忙碌 spinner 帧（与 tui_pty._BUSY_RE 同源）。
+_BUSY_RE = re.compile("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ")
 
-# 会话 rollout 记录形状(zhuye_protocol::RolloutRecord,见 live_lane 注释):
-# - `{"type":"token_count","usage":{...},"model":"<group>/<id>"}`;
-# - `{"type":"message","role":"assistant","content":...}`。
-
-# 标量配置:toml 字段 → 环境变量覆盖名(前缀 ZHUYE_E2E_)。
+# 标量配置：toml 字段 → 环境变量覆盖名（前缀 ZHUYE_E2E_）。
 _SCALAR_KEYS = (
     "BASE_URL",
     "API_KEY",
@@ -81,7 +71,7 @@ _SCALAR_KEYS = (
 # ── 配置 ────────────────────────────────────────────────────────────────────
 
 
-def scalars(cfg: dict) -> dict:
+def scalars(cfg: dict) -> dict[str, str]:
     """把 toml 的端点 / 运行参数 / 任务期望摊平成字符串字典。"""
     ep = cfg.get("endpoint") or {}
     run = cfg.get("run") or {}
@@ -100,7 +90,7 @@ def scalars(cfg: dict) -> dict:
 
 
 def load_config(toml_path: str, env: dict | None = None) -> dict:
-    """读取模型配置并应用字段级环境变量覆盖(环境变量优先于 toml)。"""
+    """读取模型配置并应用字段级环境变量覆盖（环境变量优先于 toml）。"""
     with open(toml_path, "rb") as f:
         cfg = tomllib.load(f)
     env = os.environ if env is None else env
@@ -121,52 +111,123 @@ def engine_config_toml(
     *,
     window: int | None = None,
     plugins: list[str] | None = None,
+    disabled_plugins: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
+    max_iterations: int | None = None,
+    model_windows: dict | None = None,
+    endpoint_override: dict | None = None,
+    credentials: list[dict] | None = None,
+    responses_api: bool = False,
+    extra_groups: list[dict] | None = None,
+    enable_hooks: bool = False,
+    active_extra: str = "",
     extra_toml: str = "",
 ) -> str:
-    """生成隔离 HOME 里的引擎配置(zhuye-config v2 模型组格式)。
+    """生成隔离 HOME 里的引擎配置（zhuye-config v2 模型组格式）。
 
-    最小独立面(不继承真实 ~/.zhuye 的插件 / MCP / hooks),演练结果只
-    取决于本配置 + 引擎默认。`extra_toml` 追加在末尾(场景专属片段)。
-    mock 自检模式下 ZHUYE_MODEL=mock/mock-1 优先于配置里的 model 字段
-    (zhuye-config 的解析优先级:env ZHUYE_MODEL > 组 model)。
+    默认关掉内置 hook（`[hooks] enabled = []`），确保纯文本回复不被 Stop hook
+    拦截，网关脚本与模型请求保持严格 1:1 确定性；不继承真实 `~/.zhuye`。
     """
     q = json.dumps
+    endpoint = {**scalars_, **(endpoint_override or {})}
+    scalars_ = {**scalars_, **endpoint}
+    model = scalars_.get("MODEL", "")
+    window = (
+        window
+        if window is not None
+        else (
+            int(scalars_["CONTEXT_WINDOW"])
+            if scalars_.get("CONTEXT_WINDOW", "").isdigit()
+            else None
+        )
+    )
+    plugins = plugins if plugins is not None else []
+    disabled_plugins = disabled_plugins if disabled_plugins is not None else []
+
     lines = [
-        "# 由 cli_e2e 套件生成 —— TUI 端到端演练的独立引擎配置。",
+        "# 由 cli_e2e 套件生成 —— TUI 全链路演练的独立引擎配置。",
         "[active]",
         'group = "e2e"',
+        *([f"max_iterations = {int(max_iterations)}"] if max_iterations else []),
+        *(
+            ["disallowed_tools = [" + ", ".join(q(t) for t in disallowed_tools) + "]"]
+            if disallowed_tools
+            else []
+        ),
+        *([active_extra.strip()] if active_extra.strip() else []),
         "",
+    ]
+    if not enable_hooks:
+        lines += [
+            "[hooks]",
+            "enabled = []",
+            "",
+        ]
+
+    lines += [
         "[[model_group]]",
         'id = "e2e"',
         f"endpoint = {q(scalars_.get('ENDPOINT') or 'openai')}",
         f"api_key = {q(scalars_.get('API_KEY', ''))}",
         f"base_url = {q(scalars_.get('BASE_URL', ''))}",
-        f"model = {q(scalars_.get('MODEL', ''))}",
-        "responses_api = false",
-        # 慢思考的流式响应不能被默认 HTTP 超时腰斩(与 live_lane 同口径)。
+        # 慢思考与网关延迟场景需要足够读超时预算。
         "timeout_secs = 300",
-        "credentials = []",
-        "",
+        f"model = {q(model)}",
+        f"responses_api = {'true' if responses_api else 'false'}",
     ]
-    window = window if window is not None else (
-        int(scalars_["CONTEXT_WINDOW"]) if scalars_.get("CONTEXT_WINDOW", "").isdigit() else None
-    )
-    if window is not None and scalars_.get("MODEL"):
+    if credentials:
+        lines.append("")
+        for cred in credentials:
+            lines += [
+                "[[model_group.credentials]]",
+                f"label = {q(cred['label'])}",
+                f"api_key = {q(cred.get('api_key', ''))}",
+                f"base_url = {q(cred.get('base_url', scalars_.get('BASE_URL', '')))}",
+                *([f"model = {q(cred['model'])}"] if "model" in cred else []),
+                *([f"weight = {int(cred['weight'])}"] if "weight" in cred else []),
+                *(
+                    [f"cooldown_override_secs = {int(cred['cooldown_override_secs'])}"]
+                    if "cooldown_override_secs" in cred
+                    else []
+                ),
+                "",
+            ]
+    else:
+        lines += ["credentials = []", ""]
+
+    for grp in extra_groups or []:
         lines += [
-            "[context_windows]",
-            f"{q(scalars_['MODEL'])} = {int(window)}",
+            "[[model_group]]",
+            f"id = {q(grp['id'])}",
+            f"endpoint = {q(grp.get('endpoint', 'openai'))}",
+            f"api_key = {q(grp.get('api_key', ''))}",
+            f"base_url = {q(grp['base_url'])}",
+            f"timeout_secs = {int(grp.get('timeout_secs', 300))}",
+            f"model = {q(grp.get('model', 'fallback-1'))}",
+            f"responses_api = {'true' if grp.get('responses_api') else 'false'}",
+            "credentials = []",
             "",
         ]
+
+    entries = {}
+    if window is not None and model:
+        entries[model] = int(window)
+    for spec, w in (model_windows or {}).items():
+        entries[spec] = int(w)
+    if entries:
+        lines += ["[context_windows.entries]"]
+        lines += [f"{q(spec)} = {int(w)}" for spec, w in sorted(entries.items())]
+        lines += [""]
+
     lines += [
         "[sandbox]",
         "os_level = true",
         "writable_dirs = []",
-        "# 任务夹具虽纯本地,但不人为限制 agent 的合法依赖。",
         "allow_network = true",
         "",
         "[plugins]",
-        "enabled_plugins = [" + ", ".join(q(p) for p in (plugins or [])) + "]",
-        "disabled_plugins = []",
+        "enabled_plugins = [" + ", ".join(q(p) for p in plugins) + "]",
+        "disabled_plugins = [" + ", ".join(q(p) for p in disabled_plugins) + "]",
         "",
     ]
     if extra_toml:
@@ -176,25 +237,65 @@ def engine_config_toml(
 
 @dataclass
 class Env:
-    """单个场景的隔离环境:假 HOME + 引擎配置 + 工作区 + 子进程 env。"""
+    """单个场景的隔离环境：假 HOME + 引擎配置 + 工作区 + 子进程 env + 网关句柄。"""
 
     work: str
     home: str
     ws: str
     zhuye_home: str
     proc_env: dict
+    bin: str = ""
+    gateway: TuiScriptedGateway | None = None
+    extra_gateways: list[Any] = field(default_factory=list)
+    check_rate_limit: bool = True
 
-    # ── 观测面:会话 rollout / traces(都在假 HOME 下)─────────────────────
+    def close_gateways(self) -> None:
+        """关闭本环境关联的主网关与附加网关。"""
+        for gw in [self.gateway, *self.extra_gateways]:
+            if gw is not None:
+                try:
+                    gw.close()
+                except Exception:  # noqa: BLE001 - 清理尽力而为
+                    pass
+        self.gateway = None
+        self.extra_gateways = []
+
+    # ── 观测面：会话 rollout / traces / headless CLI（都在假 HOME 下）──────
 
     def session_files(self) -> list[str]:
-        """隔离 HOME 下的会话 JSONL 列表(与 live_lane 同口径)。"""
-        pat = os.path.join(self.zhuye_home, "sessions", "*", "*", "*", "*.jsonl")
+        """隔离 HOME 下的会话 JSONL 列表（排除 _names 等非会话文件）。"""
+        pat = os.path.join(self.zhuye_home, "sessions", "**", "*.jsonl")
         return sorted(glob.glob(pat, recursive=True))
 
-    def session_records(self) -> list[dict]:
-        """全部会话 rollout 记录(坏行跳过,统计不因单行失败)。"""
-        out: list[dict] = []
+    def session_metas(self) -> list[tuple[str, dict]]:
+        """返回 [(文件路径, 首行 session_meta 字典)]。"""
+        out: list[tuple[str, dict]] = []
         for path in self.session_files():
+            try:
+                with open(path, encoding="utf-8") as f:
+                    first = f.readline().strip()
+                if not first:
+                    continue
+                rec = json.loads(first)
+                if rec.get("type") == "session_meta":
+                    out.append((path, rec))
+            except (OSError, json.JSONDecodeError):
+                continue
+        return out
+
+    def parent_session_files(self) -> list[str]:
+        """不含 parent_session_id 的主会话 JSONL 文件列表。"""
+        return [p for p, meta in self.session_metas() if meta.get("parent_session_id") is None]
+
+    def child_session_files(self) -> list[str]:
+        """带 parent_session_id 的子代理 / fork 会话 JSONL 文件列表。"""
+        return [p for p, meta in self.session_metas() if meta.get("parent_session_id") is not None]
+
+    def session_records(self, *, include_children: bool = True) -> list[dict]:
+        """读取会话 rollout 记录（坏行跳过，统计不因单行失败）。"""
+        files = self.session_files() if include_children else self.parent_session_files()
+        out: list[dict] = []
+        for path in files:
             with open(path, encoding="utf-8") as f:
                 for line in f:
                     line = line.strip()
@@ -205,91 +306,233 @@ class Env:
                             pass
         return out
 
-    def assistant_texts(self) -> list[str]:
-        """已落盘的全部 assistant 消息文本(轮次收尾判据 / 回放断言用)。"""
-        texts = []
-        for rec in self.session_records():
+    def assistant_texts(self, *, include_children: bool = False) -> list[str]:
+        """已落盘的 assistant 消息文本（默认仅主会话，避免子代理提前触发收尾判定）。"""
+        texts: list[str] = []
+        for rec in self.session_records(include_children=include_children):
             if rec.get("type") == "message" and rec.get("role") == "assistant":
                 content = rec.get("content")
                 if isinstance(content, str):
                     texts.append(content)
                 elif isinstance(content, list):
-                    texts.append("".join(
-                        b.get("text") or ""
-                        for b in content
-                        if isinstance(b, dict) and b.get("type") == "text"
-                    ))
+                    texts.append(
+                        "".join(
+                            b.get("text") or ""
+                            for b in content
+                            if isinstance(b, dict) and b.get("type") == "text"
+                        )
+                    )
         return texts
 
+    def token_records(self) -> list[dict]:
+        """全部 token_count 落盘记录。"""
+        return [r for r in self.session_records() if r.get("type") == "token_count"]
+
+    def compaction_records(self) -> list[dict]:
+        """全部 compaction 落盘记录。"""
+        return [r for r in self.session_records() if r.get("type") == "compaction"]
+
+    def cached_tokens(self) -> int:
+        """累计缓存命中 token 数（token_count.usage.cached_tokens）。"""
+        total = 0
+        for rec in self.token_records():
+            u = rec.get("usage") or {}
+            total += int(u.get("cached_tokens") or 0)
+        return total
+
     def stats(self) -> dict:
-        """会话统计(token 用量 / 实际服务模型 / assistant 条数)。"""
+        """会话统计（token 用量 / 实际服务模型 / assistant 条数）。"""
         return session_stats([Path(p) for p in self.session_files()])
+
+    def model_io_requests(self) -> list[dict]:
+        """读取 traces/model-io/ 下按时间排序的请求体列表。"""
+        trace_dir = Path(self.zhuye_home) / "traces" / "model-io"
+        if not trace_dir.is_dir():
+            return []
+        files = sorted(trace_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+        out: list[dict] = []
+        for p in files:
+            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    out.append(rec.get("request") or {})
+                except json.JSONDecodeError:
+                    pass
+        return out
+
+    def trace_files(self) -> list[str]:
+        """traces/ 下的全部 jsonl 文件路径。"""
+        return sorted(glob.glob(os.path.join(self.zhuye_home, "traces", "**", "*.jsonl"), recursive=True))
+
+    def span_events(self, event_name: str) -> list[dict]:
+        """读取 traces/log/*.jsonl 中指定 event 名的全部 span 记录。"""
+        out: list[dict] = []
+        for path in sorted(glob.glob(os.path.join(self.zhuye_home, "traces", "log", "*.jsonl"))):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if rec.get("event") == event_name:
+                        out.append(rec)
+        return out
+
+    def run_cli(
+        self,
+        *args: str,
+        stdin_text: str | None = None,
+        timeout: float = 60.0,
+    ) -> subprocess.CompletedProcess[str]:
+        """在同一隔离 HOME 与工作区下调用 `zhuye-cli` headless 子命令。"""
+        if not self.bin:
+            raise RuntimeError("Env.bin 未设置，无法调用 run_cli")
+        return subprocess.run(
+            [self.bin, *args],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=self.proc_env,
+            cwd=self.ws,
+        )
 
 
 def make_env(
     work: str,
     cfg: dict,
     *,
-    extra_toml: str = "",
-    env_extra: dict | None = None,
-    mock_script: list[str] | None = None,
+    bin_path: str = "",
     window: int | None = None,
     plugins: list[str] | None = None,
+    disabled_plugins: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
+    max_iterations: int | None = None,
+    model_windows: dict | None = None,
+    credentials: list[dict] | None = None,
+    responses_api: bool = False,
+    extra_groups: list[dict] | None = None,
+    enable_hooks: bool = False,
+    active_extra: str = "",
+    extra_toml: str = "",
+    env_extra: dict | None = None,
+    gateway_script: list[dict] | None = None,
+    gateway_router=None,
+    gateway_intercept=None,
+    gateway_dialect: str = "openai",
+    gateway_usage: dict | None = None,
+    gateway_delay: float = 0.0,
+    gateway_model: str = "gateway-1",
+    extra_gateways: list | None = None,
 ) -> Env:
-    """在 `work` 下生成隔离环境(假 HOME + 配置 + 工作区 + git 身份)。"""
+    """在 `work` 下生成隔离环境（假 HOME + 配置 + 工作区 + git 身份 + 可选本地网关）。"""
     home = os.path.join(work, "home")
     ws = os.path.join(work, "ws")
     zhuye_home = os.path.join(home, ".zhuye")
     os.makedirs(zhuye_home, exist_ok=True)
     os.makedirs(ws, exist_ok=True)
+
+    scalars_ = cfg["_scalars"]
+    gateway = None
+    endpoint_override = None
+    use_gateway = (
+        gateway_script is not None
+        or gateway_router is not None
+        or gateway_intercept is not None
+        or gateway_delay > 0
+    )
+    if use_gateway:
+        gateway = TuiScriptedGateway(
+            dialect=gateway_dialect,
+            script=gateway_script or [],
+            usage=gateway_usage,
+            router=gateway_router,
+            response_delay=gateway_delay,
+            intercept=gateway_intercept or make_aux_intercept(),
+        )
+        endpoint_override = {
+            "BASE_URL": gateway.base_url,
+            "ENDPOINT": gateway_dialect,
+            "API_KEY": "",
+            "MODEL": gateway_model,
+        }
+        if credentials:
+            credentials = [
+                {**c, "base_url": c.get("base_url") or gateway.base_url}
+                for c in credentials
+            ]
+
+    config_text = engine_config_toml(
+        scalars_,
+        window=window,
+        plugins=plugins,
+        disabled_plugins=disabled_plugins,
+        disallowed_tools=disallowed_tools,
+        max_iterations=max_iterations,
+        model_windows=model_windows,
+        endpoint_override=endpoint_override,
+        credentials=credentials,
+        responses_api=responses_api,
+        extra_groups=extra_groups,
+        enable_hooks=enable_hooks,
+        active_extra=active_extra,
+        extra_toml=extra_toml,
+    )
     with open(os.path.join(zhuye_home, "config.toml"), "w", encoding="utf-8") as f:
-        f.write(engine_config_toml(
-            cfg["_scalars"], window=window, plugins=plugins, extra_toml=extra_toml,
-        ))
-    # git 身份经假 HOME 的 .gitconfig 提供(任务场景的 git init/commit 全走它)。
+        f.write(config_text)
+
+    # git 身份经假 HOME 的 .gitconfig 提供（Plan/Workspace 等 git 操作不碰宿主配置）。
     with open(os.path.join(home, ".gitconfig"), "w", encoding="utf-8") as f:
         f.write(
             "[user]\n"
             "    name = zhuye-e2e\n"
             "    email = zhuye-e2e@example.com\n"
+            "[init]\n"
+            "    defaultBranch = main\n"
             "[commit]\n"
             "    gpgsign = false\n"
         )
+
     proc_env = dict(os.environ)
     proc_env["HOME"] = home
-    # ZHUYE_HOME 指向数据目录本身(其下直接放 config.toml,不拼 .zhuye)。
     proc_env["ZHUYE_HOME"] = zhuye_home
-    # 不让宿主的引擎环境变量渗进演练(与 tests/lib.sh make_isolated_env 同口径)。
     for name in list(proc_env):
         if name.startswith("ZHUYE_") and name != "ZHUYE_HOME":
             del proc_env[name]
     for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OLLAMA_API_KEY"):
         proc_env.pop(key, None)
-    # 屏蔽启动期 GitHub releases 探测 —— 离线/内网环境不卡启动。
     proc_env["ZHUYE_TUI_UPDATE_CHECK"] = "0"
-    # crossterm 在 TERM=dumb / 缺省下不渲染(non-ANSI terminal)。
     if not proc_env.get("TERM") or proc_env["TERM"] == "dumb":
         proc_env["TERM"] = "xterm-256color"
+
+    if gateway is not None:
+        # 组 id 前缀 = 模型 spec 前缀；关闭 models.dev 刷新确保离线零外网。
+        proc_env["ZHUYE_MODEL"] = f"e2e/{gateway_model}"
+        proc_env["ZHUYE_MODELS_DEV_REFRESH"] = "0"
     if env_extra:
         proc_env.update(env_extra)
-    if mock_script is not None:
-        script_path = os.path.join(work, "mock-script.jsonl")
-        with open(script_path, "w", encoding="utf-8") as f:
-            for reply in mock_script:
-                f.write(reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False))
-                f.write("\n")
-        proc_env["ZHUYE_MODEL"] = "mock/mock-1"
-        proc_env["ZHUYE_MOCK_SCRIPT"] = script_path
-    return Env(work=work, home=home, ws=ws, zhuye_home=zhuye_home, proc_env=proc_env)
+
+    return Env(
+        work=work,
+        home=home,
+        ws=ws,
+        zhuye_home=zhuye_home,
+        proc_env=proc_env,
+        bin=bin_path,
+        gateway=gateway,
+        extra_gateways=list(extra_gateways or []),
+        check_rate_limit=(gateway is None),
+    )
 
 
 class _EnvShim:
-    """把 `Env` 适配成 `TuiSession(sandbox=...)` 需要的最小接口。
-
-    TuiSession 只用 `sandbox.cwd` 与 `sandbox.env(env)`;这里**不能**走
-    `Sandbox.env()` —— 它以 os.environ 为底,宿主凭据会渗进隔离 env。
-    本垫片直接返回 make_env 产出的已清洗 env(HOME / 凭据都已处理)。
-    """
+    """把 `Env` 适配成 `TuiSession(sandbox=...)` 需要的最小接口。"""
 
     def __init__(self, env: Env):
         self.cwd = env.ws
@@ -306,7 +549,7 @@ class _EnvShim:
 
 
 class Checks:
-    """结构化检查项。fail 任一 → 场景 FAIL;全部 skip → 场景 SKIP。"""
+    """结构化检查项。fail 任一 → 场景 FAIL；全部 skip → 场景 SKIP。"""
 
     def __init__(self) -> None:
         self.items: list[dict] = []
@@ -327,7 +570,7 @@ class Checks:
         return "PASS"
 
 
-# ── TUI 驱动 ────────────────────────────────────────────────────────────────
+# ── TUI 驱动与可复用交互算子 ──────────────────────────────────────────────────
 
 
 class WaitTimeout(Exception):
@@ -339,34 +582,85 @@ class TuiDied(Exception):
 
 
 class RateLimited(Exception):
-    """上游限流 / 配额耗尽(屏幕锚点命中)—— 整场景判 SKIP 的信号。"""
-
-
-# HUD 忙碌 spinner 帧(tui_pty._BUSY_RE 同源):忙碌时状态行以
-# `<帧> ` 开头,空闲时无 —— 与 wait_idle 的判定一致。
-_BUSY_RE = re.compile("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ")
+    """上游限流 / 配额耗尽（真模型轨整场景判 SKIP 的信号）。"""
 
 
 def screen_text(s: TuiSession) -> str:
-    """读屏幕归一化文本;pyte 偶发解析异常**不**带崩用例(与 live_lane.safe_text
-    同口径:读不到就当这一轮没变化,下一轮继续)。"""
+    """读屏幕归一化文本；pyte 偶发解析异常不带崩用例。"""
     try:
         return s.normalized()
     except Exception:  # noqa: BLE001 - 读屏尽力而为
         return ""
 
 
+def on_plan_approve(choice: str = "1", log: list[str] | None = None):
+    """Plan 审批浮层（`[1] Auto`）自动应答算子。"""
+
+    def _handler(driver: "TuiDriver", screen: str) -> bool:
+        if PLAN_ANCHOR in screen:
+            if log is not None:
+                log.append(screen)
+            driver.approvals_seen.append("plan:" + choice)
+            driver.s.type_text(choice)
+            time.sleep(0.8)
+            return True
+        return False
+
+    return _handler
+
+
+def on_plan_enter(choice: str = "1", log: list[str] | None = None):
+    """进入 Plan 模式确认条（`Enter Plan Mode`）自动应答算子。"""
+
+    def _handler(driver: "TuiDriver", screen: str) -> bool:
+        if PLAN_ENTER_ANCHOR in screen:
+            if log is not None:
+                log.append(screen)
+            driver.s.type_text(choice)
+            driver.s.key("enter")
+            time.sleep(0.8)
+            return True
+        return False
+
+    return _handler
+
+
+def on_ask_question(choice: str = "1", log: list[str] | None = None):
+    """`ask_user_question` 面板自动勾选并回车确认算子。"""
+
+    def _handler(driver: "TuiDriver", screen: str) -> bool:
+        if ASK_QUESTION_ANCHOR in screen:
+            if log is not None:
+                log.append(screen)
+            driver.s.type_text(choice)
+            driver.s.key("enter")
+            time.sleep(0.8)
+            return True
+        return False
+
+    return _handler
+
+
+def on_ask_free_text(answer: str, log: list[str] | None = None):
+    """`ask_user` 自由文本输入条自动填写并回车算子。"""
+
+    def _handler(driver: "TuiDriver", screen: str) -> bool:
+        if ASK_FREE_ANCHOR in screen:
+            if log is not None:
+                log.append(screen)
+            driver.s.type_text(answer)
+            driver.s.key("enter")
+            time.sleep(0.8)
+            return True
+        return False
+
+    return _handler
+
+
 class TuiDriver:
-    """一个 TUI 进程的同步驱动:发提示词 → 等回合收尾 → 自动应答弹层。
+    """一个 TUI 进程的同步驱动：发提示词 → 等回合收尾 → 自动应答弹层。"""
 
-    处理器签名统一为 `(driver, screen) -> bool`(True = 已消费):等待
-    循环每 0.5s 读一次屏,先让处理器消化需要即时应答的 overlay(计划
-    批准 / 工具审批),再判空闲。未被处理器消费的审批 overlay 由
-    `_auto_answers` 兜底放行 —— 真模型可能顺手调用任何需审批的工具,
-    不兜底就把回合挂到超时(与上游 lib 的 approval_request 兜底批准同口径)。
-    """
-
-    def __init__(self, session: TuiSession, env: "Env"):
+    def __init__(self, session: TuiSession, env: Env):
         self.s = session
         self.env = env
         self.approvals_seen: list[str] = []
@@ -375,10 +669,9 @@ class TuiDriver:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        # 异常路径也要收掉 pty 进程,不留孤儿 TUI(tui_pty 同口径)。
         if exc is not None:
             try:
-                self.s._proc  # noqa: B018 - 存在性检查,失败随它去
+                self.s._proc  # noqa: B018 - 存在性检查
                 os.killpg(os.getpgid(self.s._proc.pid), 9)
             except Exception:  # noqa: BLE001 - 收尾尽力而为
                 pass
@@ -389,16 +682,28 @@ class TuiDriver:
         return self.s.alive()
 
     def send(self, text: str) -> None:
-        """整段写入提示词并回车(等价真实粘贴/快速输入)。"""
-        self.s.type_text(text)
+        """写入提示词并回车（超长文本按 1024 字节切片，避免 macOS PTY 缓冲区截断）。"""
+        raw = text.encode("utf-8")
+        if len(raw) <= 1024:
+            self.s.type_text(text)
+        else:
+            for offset in range(0, len(raw), 1024):
+                self.s._send(raw[offset : offset + 1024])
+                time.sleep(0.01)
+            time.sleep(0.1)
         self.s.key("enter")
 
-    def _auto_answers(self, screen: str) -> bool:
-        """兜底应答:审批面板出现 → 输入 y 放行。返回 True 表示已消费。
+    def send_slash(self, cmd: str, *, settle: float = 0.6) -> None:
+        """安全发送 slash 命令：等空闲 → Ctrl+U 清残余草稿 → 整串提交避开弹窗误选。"""
+        self.wait_idle(timeout=30.0, what=f"发送 {cmd} 前等待空闲")
+        self.s.key("ctrl+u")
+        time.sleep(0.15)
+        self.s.type_text(cmd)
+        self.s.key("enter")
+        time.sleep(settle)
 
-        计划批准 overlay **不**兜底 —— 批准与否是场景语义的一部分,
-        由场景自带处理器(先于本兜底消费)决定。
-        """
+    def _auto_answers(self, screen: str) -> bool:
+        """兜底应答：工具审批面板出现 → 输入 y 放行（Plan 审批不兜底）。"""
         if APPROVAL_ANCHOR in screen:
             self.approvals_seen.append(screen)
             self.s.type_text("y")
@@ -406,20 +711,19 @@ class TuiDriver:
             return True
         return False
 
+    def _maybe_check_rate_limit(self, screen: str) -> None:
+        if self.env.check_rate_limit and rate_limited(screen):
+            raise RateLimited(screen[:200])
+
     def wait_idle(
         self,
         timeout: float,
         respond=None,
         what: str = "回合收尾",
+        *,
+        auto_approve: bool = True,
     ) -> str:
-        """等回合收尾(spinner 消失)并返回当时屏幕文本。
-
-        与 tui_pty.wait_idle 的差异:轮询途中先跑 `respond` 处理器与
-        兜底应答(消化 overlay),并监视上游限流与进程死亡。TUI 在
-        幂等状态下(如刚启动、弹层打开)也满足「无 spinner」,所以
-        「等回合」必须先 `send` 再 `wait_idle`,与 wire 侧 turn() 的
-        「先投递再等终态」同序。
-        """
+        """等回合收尾（spinner 消失）并返回当时屏幕文本。"""
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -432,30 +736,56 @@ class TuiDriver:
                     if handler(self, screen):
                         consumed = True
                         break
-            if not consumed:
+            if not consumed and auto_approve:
                 consumed = self._auto_answers(screen)
-            if rate_limited(screen):
-                raise RateLimited(screen[:200])
+            self._maybe_check_rate_limit(screen)
             if not consumed and not _BUSY_RE.search(screen):
                 return screen
             if not self.s.alive():
                 raise TuiDied("TUI 进程在等待回合收尾时退出")
-            time.sleep(0.5)
+            time.sleep(0.4)
 
-    def wait_screen(self, needle: str, timeout: float) -> str:
-        """等屏幕出现 `needle`(归一化子串匹配),返回当时屏幕文本。"""
+    def wait_screen(
+        self,
+        needle: str,
+        timeout: float,
+        *,
+        respond=None,
+        auto_approve: bool = False,
+    ) -> str:
+        """等屏幕出现 `needle`（归一化子串匹配），期间可选执行 `respond` / 审批兜底。"""
         deadline = time.monotonic() + timeout
         while True:
             screen = screen_text(self.s)
             if needle in screen:
                 return screen
-            if rate_limited(screen):
-                raise RateLimited(screen[:200])
+            if respond:
+                for handler in respond:
+                    if handler(self, screen):
+                        break
+            elif auto_approve:
+                self._auto_answers(screen)
+            self._maybe_check_rate_limit(screen)
             if not self.s.alive():
                 raise TuiDied(f"TUI 进程在等待「{needle}」时退出")
             if time.monotonic() > deadline:
-                raise WaitTimeout(f"等待「{needle}」超时({timeout:.0f}s)")
-            time.sleep(0.5)
+                tail = "\n".join(self.s.display_lines()[-10:])
+                raise WaitTimeout(f"等待「{needle}」超时({timeout:.0f}s)\n--- 屏幕尾部 ---\n{tail}")
+            time.sleep(0.4)
+
+    def wait_busy(self, timeout: float = 15.0) -> str:
+        """等屏幕出现 HUD 忙碌 spinner（确认回合确已启动）。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            screen = screen_text(self.s)
+            if _BUSY_RE.search(screen):
+                return screen
+            self._maybe_check_rate_limit(screen)
+            if not self.s.alive():
+                raise TuiDied("TUI 进程在等待忙碌状态时退出")
+            if time.monotonic() > deadline:
+                raise WaitTimeout(f"等待忙碌 spinner 超时({timeout:.0f}s)")
+            time.sleep(0.15)
 
     def turn(
         self,
@@ -463,58 +793,64 @@ class TuiDriver:
         *,
         timeout: float,
         respond=None,
+        auto_approve: bool = True,
+        check_echo: bool = True,
     ) -> str:
-        """投递一条提示词并等**回合真正收尾**,返回收尾后的屏幕文本。
-
-        收尾信号是双重的:忙碌 spinner 消失 **且** 落盘 assistant 消息数
-        增加 —— 只看 spinner 会撞上「提交还没起回合就轮询到空闲」的竞态
-        (mock 回复近即时,spinner 存活 <1s;与 practice.py 的收尾判据同
-        口径)。收尾后再静置 0.8s:历史行定型与落盘的先后有毫秒级窗口,
-        返回的屏幕文本要能直接做子串断言。
-        """
-        baseline = len(self.env.assistant_texts())
+        """投递提示词并等回合真正收尾（spinner 消失且主会话落盘 assistant 消息递增）。"""
+        baseline = len(self.env.assistant_texts(include_children=False))
+        echo_needle = " ".join(text[:24].split())
         self.send(text)
-        # 提交回显守卫:提示词若被吞(composer 未就绪等),快速失败而不是
-        # 拖到阶段超时 —— 回显出现在 composer 预览或历史 ▶ 行,归一化后
-        # 必含提示词前缀。
-        echo_needle = " ".join(text[:80].split())
-        try:
-            self.wait_screen(echo_needle, timeout=min(timeout, 45.0))
-        except WaitTimeout as e:
-            raise WaitTimeout(f"提示词未被提交(输入回显未出现):{e}") from e
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
+        activity_seen = not check_echo or not echo_needle
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 tail = "\n".join(self.s.display_lines()[-10:])
                 raise WaitTimeout(
                     f"等待回合收尾超时({timeout:.0f}s;基线 {baseline} 条,已落盘 "
-                    f"{len(self.env.assistant_texts())} 条)\n--- 屏幕尾部 ---\n{tail}"
+                    f"{len(self.env.assistant_texts(include_children=False))} 条)\n--- 屏幕尾部 ---\n{tail}"
                 )
             screen = screen_text(self.s)
+            if not activity_seen:
+                # 回合已开始（回显 / spinner / 审批或提问浮层 / 落盘）任一成立即视为提交成功，
+                # 防止高并发工具调用秒弹审批面板把短回显顶出视口而卡死等待。
+                if (
+                    echo_needle in screen
+                    or _BUSY_RE.search(screen)
+                    or APPROVAL_ANCHOR in screen
+                    or PLAN_ANCHOR in screen
+                    or PLAN_ENTER_ANCHOR in screen
+                    or ASK_QUESTION_ANCHOR in screen
+                    or ASK_FREE_ANCHOR in screen
+                    or len(self.env.assistant_texts(include_children=False)) > baseline
+                ):
+                    activity_seen = True
+                elif time.monotonic() - started > min(timeout, 25.0):
+                    tail = "\n".join(self.s.display_lines()[-10:])
+                    raise WaitTimeout(f"提示词未被提交(25s 内无输入回显或回合活动)\n--- 屏幕尾部 ---\n{tail}")
             consumed = False
             if respond:
                 for handler in respond:
                     if handler(self, screen):
                         consumed = True
                         break
-            if not consumed:
+            if not consumed and auto_approve:
                 consumed = self._auto_answers(screen)
-            if rate_limited(screen):
-                raise RateLimited(screen[:200])
+            self._maybe_check_rate_limit(screen)
             if not self.s.alive():
                 raise TuiDied("TUI 进程在等待回合收尾时退出")
             if (
                 not consumed
                 and not _BUSY_RE.search(screen)
-                and len(self.env.assistant_texts()) > baseline
+                and len(self.env.assistant_texts(include_children=False)) > baseline
             ):
-                time.sleep(0.8)
+                time.sleep(0.6)
                 return screen_text(self.s)
             time.sleep(0.4)
 
     def quit(self) -> None:
-        """礼貌退出(双击 Ctrl-C,SIGTERM 兜底)。"""
+        """礼貌退出（双击 Ctrl-C，SIGTERM 兜底）。"""
         self.s.close()
 
 
@@ -522,120 +858,202 @@ class TuiDriver:
 
 
 class Scenario:
-    """一个端到端场景的注册信息。
+    """一个全链路端到端场景的注册信息。
 
-    - `run(cx)`:场景主体,经 `cx.env()` 生成隔离环境、`cx.tui(env)` 起
-      TUI 驱动、`cx.checks.add/skip` 登记检查项;
-    - `needs_model=True`:本质依赖真实模型(真实任务的全链路:出 plan /
-      批准执行 / git 提交),mock 自检模式下整场景 SKIP;
-    - `mock_script(params)`:mock 自检用的脚本化模型回复(每次模型调用
-      一行,与 functional/ 的 ZHUYE_MOCK_SCRIPT 行格式一致);`needs_model
-      =False` 的场景必须提供,否则自检跳过该场景;
-    - `defaults`:可被 toml `[scenarios.<name>]` 覆盖的参数默认值。
+    - `run(cx)`：场景主体；
+    - `gateway_only=True`：依赖网关确定性构造（如 HTTP 429 / 小窗口 / Anthropic SSE），
+      在真模型轨下自动 SKIP；
+    - `gateway_script(params)`：网关轨下默认使用的脚本化响应序列；
+    - `gateway_router(params)` / `gateway_dialect`：可选动态路由与线缆方言。
     """
 
     def __init__(
         self,
         name: str,
         title: str,
-        run,
+        run: Callable[["Ctx"], None],
         *,
-        needs_model: bool = False,
+        gateway_only: bool = False,
+        effort: str | None = None,
         defaults: dict | None = None,
-        mock_script=None,
+        gateway_script: Callable[[dict], list[dict]] | None = None,
+        gateway_router: Callable[[dict], Callable[[dict, int], list[dict] | None]] | None = None,
+        gateway_dialect: str = "openai",
     ):
         self.name = name
         self.title = title
         self.run = run
-        self.needs_model = needs_model
+        self.gateway_only = gateway_only
+        self.effort = effort
         self.defaults = defaults or {}
-        self.mock_script = mock_script
+        self.gateway_script = gateway_script
+        self.gateway_router = gateway_router
+        self.gateway_dialect = gateway_dialect
 
 
 class Ctx:
-    """单个场景的执行上下文:参数、检查表、TUI 生命周期、观测面。"""
+    """单个场景的执行上下文：参数、检查表、TUI 与网关生命周期管理、观测面。"""
 
-    def __init__(self, scenario: Scenario, cfg: dict, params: dict, work: str, bin: str, mock: bool):
+    def __init__(
+        self,
+        scenario: Scenario,
+        cfg: dict,
+        params: dict,
+        work: str,
+        bin: str,
+        *,
+        gateway: bool,
+    ):
         self.scenario = scenario
         self.cfg = cfg
         self.params = params
         self.work = work
         self.bin = bin
-        self.mock = mock
+        self.gateway = gateway
         self.checks = Checks()
         self.tuis: list[TuiDriver] = []
-        self.metrics: dict = {}
+        self.envs: list[Env] = []
+        self.metrics: dict[str, Any] = {}
         os.makedirs(work, exist_ok=True)
 
     def p(self, key: str, default=None):
-        """取场景参数;空串 / None 视为「未设置」回落 default —— 与 shell 的
-        `ZHUYE_E2E_*` 覆盖语义一致(`if override` 把空串当未设),否则
-        defaults 里的空串哨兵会顶掉场景内置默认值,发出空提示词。"""
+        """取场景参数；空串 / None 视为未设置并回落 `default`。"""
         value = self.params.get(key)
         if value is None or value == "":
             return default
         return value
 
-    def timeout(self, default: float = 600.0) -> float:
-        """阶段超时:场景参数 `phase_timeout` > 全局 run.phase_timeout。"""
+    def timeout(self, default: float = 180.0) -> float:
+        """阶段超时：网关模式给确定性短预算，真模型模式取配置 phase_timeout。"""
         value = self.params.get("phase_timeout")
         if value:
             return float(value)
-        return float(self.cfg["_scalars"].get("PHASE_TIMEOUT") or default)
+        if self.gateway:
+            return float(default)
+        return float(self.cfg["_scalars"].get("PHASE_TIMEOUT") or 600.0)
 
     def effort(self) -> str:
-        """思考强度:场景参数 `effort` > 全局 run.effort(TUI `/effort` 可设)。"""
-        return str(self.params.get("effort") or self.cfg["_scalars"].get("EFFORT") or "high")
+        """思考强度：场景覆盖 > 注册默认 > 全局 run.effort。"""
+        return str(
+            self.params.get("effort")
+            or self.scenario.effort
+            or self.cfg["_scalars"].get("EFFORT")
+            or "high"
+        )
 
-    def env(self, *, extra_toml: str = "", env_extra: dict | None = None,
-            window: int | None = None, plugins: list[str] | None = None,
-            setup=None, mock_script: list[str] | None = None) -> Env:
-        """生成本场景的隔离环境(`setup(ws)` 可布置工作区夹具)。
-
-        `mock_script` 传脚本行列表可覆盖场景注册的默认脚本(同一场景内
-        需要多段不同回复时用,如 session_resume 的两段);None = 用场景
-        注册的 `mock_script(params)`。仅 mock 自检模式消费。
-        """
-        script = None
-        if self.mock:
-            script = mock_script if mock_script is not None else (
-                self.scenario.mock_script(self.params) if self.scenario.mock_script else []
+    def env(
+        self,
+        *,
+        window: int | None = None,
+        plugins: list[str] | None = None,
+        disabled_plugins: list[str] | None = None,
+        disallowed_tools: list[str] | None = None,
+        max_iterations: int | None = None,
+        model_windows: dict | None = None,
+        credentials: list[dict] | None = None,
+        responses_api: bool = False,
+        extra_groups: list[dict] | None = None,
+        enable_hooks: bool = False,
+        active_extra: str = "",
+        extra_toml: str = "",
+        env_extra: dict | None = None,
+        setup: Callable[[str], None] | None = None,
+        script_override: list[dict] | None = None,
+        router_override=None,
+        intercept_override=None,
+        dialect: str | None = None,
+        usage: dict | None = None,
+        delay: float = 0.0,
+        gateway_model: str = "gateway-1",
+        extra_gateways: list | None = None,
+    ) -> Env:
+        """生成隔离环境并在工作区运行 `setup(ws)`；网关轨自动启动 `TuiScriptedGateway`。"""
+        gw_script = None
+        gw_router = None
+        if self.gateway:
+            gw_script = (
+                script_override
+                if script_override is not None
+                else (
+                    self.scenario.gateway_script(self.params)
+                    if self.scenario.gateway_script is not None
+                    else []
+                )
             )
+            gw_router = (
+                router_override
+                if router_override is not None
+                else (
+                    self.scenario.gateway_router(self.params)
+                    if self.scenario.gateway_router is not None
+                    else None
+                )
+            )
+
         env = make_env(
             self.work,
             self.cfg,
-            extra_toml=extra_toml,
-            env_extra=env_extra,
-            mock_script=script,
+            bin_path=self.bin,
             window=window,
             plugins=plugins,
+            disabled_plugins=disabled_plugins,
+            disallowed_tools=disallowed_tools,
+            max_iterations=max_iterations,
+            model_windows=model_windows,
+            credentials=credentials,
+            responses_api=responses_api,
+            extra_groups=extra_groups,
+            enable_hooks=enable_hooks,
+            active_extra=active_extra,
+            extra_toml=extra_toml,
+            env_extra=env_extra,
+            gateway_script=gw_script,
+            gateway_router=gw_router,
+            gateway_intercept=intercept_override,
+            gateway_dialect=dialect or self.scenario.gateway_dialect,
+            gateway_usage=usage,
+            gateway_delay=delay,
+            gateway_model=gateway_model,
+            extra_gateways=extra_gateways,
         )
+        self.envs.append(env)
         if setup:
             setup(env.ws)
         return env
 
-    def tui(self, env: Env, *, args: list[str] | None = None, label: str = "main",
-            cols: int = 130, rows: int = 44) -> TuiDriver:
-        """在隔离环境里起一个 TUI 进程并等到稳定首屏。"""
+    def tui(
+        self,
+        env: Env,
+        *,
+        args: list[str] | None = None,
+        cols: int = 130,
+        rows: int = 44,
+        wait_boot: bool = True,
+    ) -> TuiDriver:
+        """在隔离环境里起一个 `zhuye-cli` TUI 进程并等到稳定首屏。"""
         driver = TuiDriver(
-            TuiSession(_EnvShim(env), args=args, env=None, cols=cols, rows=rows,
-                       binary=Path(self.bin)),
+            TuiSession(
+                _EnvShim(env),
+                args=args,
+                env=None,
+                cols=cols,
+                rows=rows,
+                binary=Path(self.bin),
+            ),
             env,
         )
         self.tuis.append(driver)
-        try:
-            driver.s.wait_boot(timeout=90.0)
-            # boot 锚点出现后 composer 可能还没就绪(实测:立即输入会被吞,
-            # 与 practice.py / test_workflow_live.py 的 wait_stable 惯例对齐)。
-            driver.s.wait_stable(max_wait=12.0, quiet=0.4)
-        except AssertionError as e:
-            raise TuiDied(f"TUI 启动未到稳定首屏:{e}") from e
+        if wait_boot:
+            try:
+                driver.s.wait_boot(timeout=90.0)
+                driver.s.wait_stable(max_wait=12.0, quiet=0.4)
+            except AssertionError as e:
+                raise TuiDied(f"TUI 启动未到稳定首屏:{e}") from e
         return driver
 
     def set_effort(self, driver: TuiDriver, level: str) -> None:
-        """经 `/effort` 设置思考强度(best-effort:发完稍候,不锚定回显)。"""
-        driver.send(f"/effort {level}")
-        time.sleep(2.0)
+        """经 `/effort` 设置思考强度（网关模式省略等待以加速）。"""
+        driver.send_slash(f"/effort {level}", settle=0.8)
 
     def close_all(self) -> None:
         for d in self.tuis:
@@ -644,6 +1062,9 @@ class Ctx:
             except Exception:  # noqa: BLE001 - 收尾尽力而为
                 pass
         self.tuis = []
+        for env in self.envs:
+            env.close_gateways()
+        self.envs = []
 
     # ── 工作区 / git 观测面 ────────────────────────────────────────────────
 
@@ -657,8 +1078,12 @@ class Ctx:
     def exists(self, ws: str, rel: str) -> bool:
         return os.path.exists(os.path.join(ws, rel))
 
+    def read_file(self, ws: str, rel: str) -> str:
+        with open(os.path.join(ws, rel), encoding="utf-8") as f:
+            return f.read()
+
     def commit_subjects(self, ws: str) -> list[str]:
-        """工作区 git 仓库的全部提交主题行(任务场景的验收断言用)。"""
+        """工作区 git 仓库的全部提交主题行。"""
         proc = subprocess.run(
             ["git", "log", "--format=%s"],
             cwd=ws,
@@ -672,23 +1097,19 @@ class Ctx:
 
 
 def skip_all(cx: Ctx, names: list[str], reason: str) -> None:
-    """把一组检查项标为 skip。
-
-    真模型自由发挥:未必按提示词调用指定工具 / 走预期路径。这种
-    「模型没按预期走」判**跳过**而非失败 —— TUI 链路本身没问题,
-    缺的是模型配合(确定性自检由 mock 模式覆盖)。
-    """
+    """真模型未按提示走预期路径时，将依赖该路径的检查项标记为 skip。"""
     for name in names:
         cx.checks.skip(name, reason)
 
 
-def wait_for_file(env: Env, rel: str, timeout: float, driver: TuiDriver | None = None,
-                  respond=None) -> bool:
-    """等工作区产物出现;期间继续驱动 TUI(消化审批 overlay / 监视限流)。
-
-    真模型的开发阶段可能多次请求审批,等文件不能干等 —— `driver` 给了
-    就边等边泵。返回文件是否在时限内出现。
-    """
+def wait_for_file(
+    env: Env,
+    rel: str,
+    timeout: float,
+    driver: TuiDriver | None = None,
+    respond=None,
+) -> bool:
+    """等工作区产物落盘；期间继续泵屏幕以消化审批弹层。"""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if os.path.exists(os.path.join(env.ws, rel)):
@@ -705,9 +1126,8 @@ def wait_for_file(env: Env, rel: str, timeout: float, driver: TuiDriver | None =
                         break
             if not consumed:
                 consumed = driver._auto_answers(screen)
-            if rate_limited(screen):
-                raise RateLimited(screen[:200])
-            time.sleep(1.0)
-        else:
+            driver._maybe_check_rate_limit(screen)
             time.sleep(0.5)
+        else:
+            time.sleep(0.3)
     return os.path.exists(os.path.join(env.ws, rel))

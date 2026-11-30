@@ -1,0 +1,113 @@
+# cli_e2e.example.toml —— ZhuYe-CLI TUI 全链路演练套件配置模板。
+#
+# 使用：复制为同目录 `cli_e2e.toml`（该文件名已加入 .gitignore，真实端点与密钥不会入库），
+# 按注释填写后运行：
+#
+#   # 1) 网关模式（本地 TuiScriptedGateway 走真实 HTTP/SSE wire，零 token、100% 确定性）
+#   ZHUYE_E2E_GATEWAY=1 bash tests/live/cli_e2e.sh
+#
+#   # 2) 真模型模式（需要下方的外部端点可达）
+#   ZHUYE_LIVE=1 bash tests/live/cli_e2e.sh
+#
+# 顶层标量字段均可用 `ZHUYE_E2E_*` 环境变量按名覆盖（环境变量优先于本文件）。
+
+# ── 端点与模型 ──────────────────────────────────────────────────────────────
+[endpoint]
+base_url = "http://127.0.0.1:8000/v1"
+api_key = "anything"
+model = "your-model-name"
+# 线缆方言：openai / anthropic / google（网关轨会按场景自动覆盖为本地网关地址）
+endpoint = "openai"
+# 可选上下文窗口（token）；不填时由模型目录静态表 / 128K 兜底推导
+# context_window = 128000
+
+# ── 运行参数 ────────────────────────────────────────────────────────────────
+[run]
+# 思考强度：low / medium / high / xhigh
+effort = "high"
+# 真模型模式下的单阶段超时秒数（秒）
+phase_timeout = 900
+
+# ── 真实任务（plan_dev_commit 场景消费）────────────────────────────────────
+[task]
+prompt = """
+阅读本工作区的 README.md，为「烽火 Fanfire」制作一个单页介绍站：创建 index.html（内联 CSS 的原生单文件，不引任何外部依赖），内容需包含产品名、定位一句话、三个特性、快速开始命令。完成后把工作区初始化为 git 仓库（git init -b main）并把 README.md 与 index.html 一起提交（提交信息用「feat: 烽火介绍单页」；git 身份用 -c user.name/-c user.email 参数传入，不要依赖全局配置）。不要做 README 之外的事。
+"""
+continue_prompt = """
+如果 git init / commit 尚未完成请继续完成它（index.html 与 README.md 都要在提交里）；已全部完成则直接给出最终答复。
+"""
+expect_artifact = "index.html"
+expect_commit_subject = "feat: 烽火介绍单页"
+
+# ── 场景参数覆盖（不写则使用各场景内置默认值）────────────────────────────────
+
+# 1. 基础轮次与多方言
+[scenarios.turn_basic]
+# prompt = ""
+
+[scenarios.turn_tool_approve]
+# prompt = ""
+
+[scenarios.turn_anthropic_wire]
+# gateway_only 场景（Anthropic Messages SSE + input_json_delta 工具分片）
+
+# 2. Plan 全生命周期
+[scenarios.plan_dev_commit]
+max_continue_turns = 2
+
+[scenarios.plan_revise]
+# prompt = ""
+
+[scenarios.plan_readonly]
+# prompt = ""
+
+# 3. 交互控制与恢复
+[scenarios.interact_approval_deny]
+# prompt = ""
+
+[scenarios.interact_ask_user]
+# prompt = ""
+
+[scenarios.interact_interrupt_recover]
+delay_secs = 5.0
+
+# 4. 会话持久化与回退
+[scenarios.session_resume]
+# prompt = ""
+# continue_prompt = ""
+
+[scenarios.session_rewind]
+# prompt = ""
+
+# 5. 压缩与路由韧性
+[scenarios.compact_manual]
+window = 5000
+big_chars = 12000
+turn2_chars = 6000
+
+[scenarios.routing_failover_cache]
+# gateway_only 场景（HTTP 429 凭据/跨组 failover + cached_tokens 采集）
+
+# 6. 编排与定时循环
+[scenarios.goal_lifecycle]
+# goal = "在当前目录生成 goal_done.txt"
+
+[scenarios.loop_schedule]
+interval_secs = 3
+
+[scenarios.subagent_lineage]
+# prompt = ""
+
+# 7. 个性化与热重载
+[scenarios.persona_preference_loop]
+# key = "e2e_verbosity"
+
+[scenarios.config_hot_reload]
+# prompt = ""
+
+# 8. 插件与 Headless CLI 全家桶
+[scenarios.plugin_slash_and_gates]
+# prompt = ""
+
+[scenarios.cli_headless_full_chain]
+# prompt = ""

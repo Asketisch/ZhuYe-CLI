@@ -1,110 +1,108 @@
 #!/usr/bin/env bash
-# tests/live/cli_e2e.sh —— TUI 真模型端到端演练套件(本地专用)。
+# tests/live/cli_e2e.sh —— ZhuYe-CLI 双轨真实 Wire 全链路演练套件。
 #
-# ## 定位:本地专用,不进 CI
+# ## 双轨定位：本地多方言网关回放（进门禁） + 真模型在线演练
 #
-# **只用于本地人工触发,不进 CI、不接 run_all.sh 门禁链**:真模型场景
-# 依赖本机可达的端点,CI 环境没有。默认跳过(ZHUYE_LIVE=1)是双保险。
-# 与同目录的 live/run.sh(Kilo 免费车道 × pytest 用例)互补:这里参考
-# ZhuYe 主仓 `tests/live/cli_e2e.sh` 的**场景化演练**形态 —— 每个场景
-# 一组结构化检查项、一个独立进程,覆盖 TUI 的端到端全链路:
+#   1) 网关模式（ZHUYE_E2E_GATEWAY=1）：zhuye-cli 走 100% 真实的 Provider +
+#      reqwest HTTP/SSE 代码路径，对端由本地 TuiScriptedGateway（复用
+#      submodule ScriptedGateway）回放预置响应数据 —— 零 token、零外网、
+#      100% 确定性，经 `tests/e2e_gateway/run.sh` 纳入门禁。
+#   2) 真模型模式（ZHUYE_LIVE=1）：对接 `cli_e2e.toml` 配置的真实推理端点，
+#      验证真实模型的工具决策、Plan 编排与多轮交互（手动/夜间触发）。
 #
-#   真实任务(plan 模式出 plan / 批准执行 / 产物落盘 / git 提交)
-#   单轮问答(回合收尾 / assistant 消息落盘 / token 用量)
-#   工具调用(审批放行 / 工具成功行 / 输出可见)
-#   会话续作(--resume 回放重建 scrollback / 续作再落盘)
+# 每个场景一个独立进程（崩溃 / 超时 / 沙箱互相隔离）；每个检查项折成一条 tcase。
 #
-# 与 ZhuYe 主仓套件的差异:那边驱动 headless `zhuye serve`(JSONL wire,
-# 断言协议事件形状);这边驱动**终端 TUI**(pty + pyte 屏幕快照),断言
-# 口径落在本仓的「屏幕可见文本 / 落盘文件内容 / 进程退出码」。
+# ## 用法
 #
-# ## 两种跑法
+#   # 默认跳过（不发任何网络请求，退出码 0）
+#   bash tests/live/cli_e2e.sh
 #
-#   # 1) 自检模式(mock provider,离线、不发网络请求):验证场景脚本本身
-#   ZHUYE_E2E_MOCK=1 bash tests/live/cli_e2e.sh
+#   # 1) 网关模式（真实 HTTP/SSE wire，零 token）
+#   ZHUYE_E2E_GATEWAY=1 bash tests/live/cli_e2e.sh
 #
-#   # 2) 真模型模式(需要配置 toml 里的端点可达)
+#   # 2) 真模型模式（需要 cli_e2e.toml 端点可达）
 #   ZHUYE_LIVE=1 bash tests/live/cli_e2e.sh
 #
-# 常用环境变量:
-#   ZHUYE_E2E_TOML      —— 模型配置路径。默认依次找:本目录 cli_e2e.toml
-#                          → ZhuYe 主仓 tests/live/cli_e2e.toml(端点 /
-#                          模型 / 任务与验收期望都从这份配置读)
-#   ZHUYE_E2E_BIN       —— zhuye-cli 二进制(默认 release 产物,缺失则构建)
-#   ZHUYE_E2E_SCENARIOS —— 只跑指定场景(空格分隔,默认全部)
-#   ZHUYE_E2E_KEEP=1    —— 保留临时目录(屏幕快照 / 运行日志)供翻查
-#   ZHUYE_E2E_TIMEOUT   —— 单场景超时秒数(默认 1500;xhigh 思考留余量)
-#
-# ## 断言口径
-#
-# 每个场景是一组**结构化检查项**(屏幕结构标记 / 落盘产物存在性 /
-# 终态语义),由 cli_e2e_run.py 逐项产出。不断言模型自由文本内容
-# (模型自由发挥,文本断言不可靠);「模型没按预期走」判 skip 而非 fail。
-#
-# ## 隔离
-#
-# 每个场景一个独立临时目录:假 HOME(+ ZHUYE_HOME)+ 独立引擎配置 +
-# 独立工作区 —— 会话 rollout / traces 全落临时目录,不读、不写真实
-# ~/.zhuye。git 身份经假 HOME 的 .gitconfig 提供。
+# 常用环境变量：
+#   ZHUYE_E2E_TOML      —— 模型配置路径（网关模式默认读 cli_e2e.example.toml；
+#                          真模型模式依次找 cli_e2e.toml → zhuye-agent/tests/live/cli_e2e.toml）
+#   ZHUYE_E2E_BIN       —— zhuye-cli 二进制（默认走 ensure_release_binary 对齐源码）
+#   ZHUYE_E2E_SCENARIOS —— 空格分隔的场景过滤列表（默认跑全量 8 组 20 场景）
+#   ZHUYE_E2E_KEEP=1    —— 保留临时目录（运行日志 / 会话落盘 / result.json）供排障
+#   ZHUYE_E2E_TIMEOUT   —— 单场景墙钟超时秒数（网关默认 180，真模型默认 1500）
 
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/../lib.sh"
 
-# ── 0. 二进制 ──────────────────────────────────────────────────────────────
-# 与 run_all.sh 各入口同口径:ensure_release_binary 保证产物与源码一致
-# (外部 ZHUYE_CLI_BIN 则信任用户自带,不代跑 cargo)。
-ensure_release_binary
-BIN="$ZHUYE_CLI_BIN"
-[ -x "$BIN" ] || { tcase "zhuye-cli 二进制可执行" false; tfinish; exit 1; }
-
-# ── 1. 配置与模式 ──────────────────────────────────────────────────────────
-MOCK="${ZHUYE_E2E_MOCK:-0}"
-TIMEOUT="${ZHUYE_E2E_TIMEOUT:-1500}"
-KEEP="${ZHUYE_E2E_KEEP:-0}"
-
-if [ "$MOCK" != "1" ] && [ "${ZHUYE_LIVE:-}" != "1" ]; then
-    echo "  [SKIP] TUI 端到端演练套件 —— 未设 ZHUYE_LIVE=1(真模型)且未设 ZHUYE_E2E_MOCK=1(自检),默认不发网络请求"
+# ── 1. 模式门控（先判定跳过，避免默认空跑触发构建或网络请求）──────────────────
+GATEWAY="${ZHUYE_E2E_GATEWAY:-0}"
+LIVE="${ZHUYE_LIVE:-0}"
+if [ "$GATEWAY" != "1" ] && [ "$LIVE" != "1" ]; then
+    echo "  [SKIP] TUI 全链路演练套件 —— 未设 ZHUYE_E2E_GATEWAY=1（网关）或 ZHUYE_LIVE=1（真模型），默认不发网络请求"
     exit 0
 fi
 
 if ! require_cmd python3; then
-    echo "  [SKIP] 未找到 python3;演练套件跳过"
+    echo "  [SKIP] 未找到 python3；演练套件跳过"
     exit 0
 fi
 if ! python3 -c "import pyte" 2>/dev/null; then
-    echo "  [SKIP] 未安装 pyte(pip install pyte);演练套件跳过"
+    if [ "$GATEWAY" = "1" ]; then
+        echo "  [INFRA] 网关门禁需要 pyte（pip install pyte）" >&2
+        exit 2
+    fi
+    echo "  [SKIP] 未安装 pyte（pip install pyte）；演练套件跳过"
     exit 0
 fi
 
-# 配置解析顺序:显式 env → 本目录 cli_e2e.toml → ZhuYe 主仓同款配置。
-# 主仓那份带着端点 / 模型 / 任务与验收期望([task] 段),真模型模式的
-# 任务场景直接消费它;本目录若放了本地副本则本地优先。
-TOML="${ZHUYE_E2E_TOML:-}"
-if [ -z "$TOML" ] && [ -f "$HERE/cli_e2e.toml" ]; then
-    TOML="$HERE/cli_e2e.toml"
+# ── 2. 被测二进制校验 ──────────────────────────────────────────────────────
+if [ -n "${ZHUYE_E2E_BIN:-}" ]; then
+    BIN="$ZHUYE_E2E_BIN"
+elif [ "$GATEWAY" = "1" ]; then
+    # 网关模式先看 ZHUYE_CLI_BIN 或 release 产物；直接由 run.sh 呼叫时外部已校验。
+    ensure_release_binary
+    BIN="$ZHUYE_CLI_BIN"
+else
+    ensure_release_binary
+    BIN="$ZHUYE_CLI_BIN"
 fi
-if [ -z "$TOML" ] && [ -f "$ROOT/../ZhuYe/tests/live/cli_e2e.toml" ]; then
-    TOML="$ROOT/../ZhuYe/tests/live/cli_e2e.toml"
-fi
-if [ "$MOCK" != "1" ] && [ -z "$TOML" ]; then
-    echo "  [SKIP] TUI 端到端演练套件 —— 找不到模型配置(设 ZHUYE_E2E_TOML 指向 cli_e2e.toml)"
-    exit 0
-fi
-# mock 自检不需要端点;给 runner 一个存在的占位路径,场景脚本里的
-# toml 读取才不会因缺文件炸掉(字段全走默认值)。
-if [ "$MOCK" = "1" ] && [ -z "$TOML" ]; then
-    TOML="$(mktemp "${TMPDIR:-/tmp}/zhuye-cli-e2e-selfcheck.XXXXXX")"
-    printf '[endpoint]\nbase_url = ""\napi_key = ""\nmodel = ""\n' > "$TOML"
+[ -x "$BIN" ] || { tcase "zhuye-cli 二进制可执行：$BIN" false; tfinish; exit 1; }
+
+# ── 3. 配置与超时加载 ──────────────────────────────────────────────────────
+KEEP="${ZHUYE_E2E_KEEP:-0}"
+if [ "$GATEWAY" = "1" ]; then
+    TIMEOUT="${ZHUYE_E2E_TIMEOUT:-180}"
+    TOML="${ZHUYE_E2E_TOML:-$HERE/cli_e2e.example.toml}"
+else
+    TIMEOUT="${ZHUYE_E2E_TIMEOUT:-1500}"
+    TOML="${ZHUYE_E2E_TOML:-}"
+    if [ -z "$TOML" ] && [ -f "$HERE/cli_e2e.toml" ]; then
+        TOML="$HERE/cli_e2e.toml"
+    fi
+    if [ -z "$TOML" ] && [ -f "$ROOT/zhuye-agent/tests/live/cli_e2e.toml" ]; then
+        TOML="$ROOT/zhuye-agent/tests/live/cli_e2e.toml"
+    fi
+    if [ -z "$TOML" ]; then
+        if [ -f "$HERE/cli_e2e.example.toml" ]; then
+            cp "$HERE/cli_e2e.example.toml" "$HERE/cli_e2e.toml"
+            echo "  [SKIP] 已从模板生成 $HERE/cli_e2e.toml —— 请填写真实模型端点后重跑 ZHUYE_LIVE=1"
+            exit 0
+        fi
+        echo "  [SKIP] 找不到模型配置（请设 ZHUYE_E2E_TOML 指向 cli_e2e.toml）"
+        exit 0
+    fi
 fi
 
-# ── 2. 场景清单(来自注册表;可用 ZHUYE_E2E_SCENARIOS 过滤)──────────────
+[ -f "$TOML" ] || { tcase "测试配置可读：$TOML" false; tfinish; exit 1; }
+
+# ── 4. 场景清单（来自注册表；可用 ZHUYE_E2E_SCENARIOS 过滤）────────────────
 SCENARIOS=$(python3 - "$HERE" << 'PYEOF'
 import sys
 sys.path.insert(0, sys.argv[1])
 from cli_e2e_scenarios import SCENARIOS
-print(" ".join(sorted(SCENARIOS)))
+print(" ".join(SCENARIOS.keys()))
 PYEOF
 )
 if [ -n "${ZHUYE_E2E_SCENARIOS:-}" ]; then
@@ -115,51 +113,54 @@ if [ -z "$SCENARIOS" ]; then
     tfinish
     exit 1
 fi
-echo "  模式:$([ "$MOCK" = "1" ] && echo '自检(mock provider,离线)' || echo '真模型')"
-echo "  配置:$TOML"
-echo "  场景:$SCENARIOS"
 
-# ── 3. 逐场景执行(一个进程一场景:崩溃 / 超时互相隔离)────────────────────
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/zhuye-cli-e2e-suite.XXXXXX")"
+if [ "$GATEWAY" = "1" ]; then
+    echo "  模式：网关（真实 HTTP/SSE wire + TuiScriptedGateway 确定性回放，零 token）"
+else
+    echo "  模式：真模型（外部真实端点）"
+fi
+echo "  配置：$TOML"
+echo "  二进制：$BIN"
+echo "  场景：$SCENARIOS"
+
+# ── 5. 逐场景执行（一场景一进程：崩溃 / 超时互不牵连）────────────────────────
+SUITE_WORK="$(mktemp -d "${TMPDIR:-/tmp}/zhuye-cli-e2e-suite.XXXXXX")"
 cleanup() {
     if [ "$KEEP" = "1" ]; then
-        echo "  [keep] 临时目录保留:$WORK"
+        echo "  [keep] 临时目录保留：$SUITE_WORK"
     else
-        rm -rf "$WORK"
+        rm -rf "$SUITE_WORK"
     fi
 }
 trap cleanup EXIT
 
 for scenario in $SCENARIOS; do
     echo
-    echo "  ── 场景:$scenario ──"
-    SC_DIR="$WORK/$scenario"
+    echo "  ── 场景：$scenario ──"
+    SC_DIR="$SUITE_WORK/$scenario"
     RESULT="$SC_DIR/result.json"
     mkdir -p "$SC_DIR"
 
-    # macOS 无 timeout;lib.sh 的 run_with_timeout 用后台 pid + kill 模拟,
-    # 超时返回 124(与 GNU timeout 语义对齐)。
-    run_with_timeout "$TIMEOUT" python3 "$HERE/cli_e2e_run.py" \
-        --scenario "$scenario" --bin "$BIN" --work "$SC_DIR/ws-root" \
-        --toml "$TOML" --result "$RESULT" \
-        $([ "$MOCK" = "1" ] && echo --mock) \
+    ARGS=(--scenario "$scenario" --bin "$BIN" --work "$SC_DIR/ws-root"
+          --toml "$TOML" --result "$RESULT")
+    [ "$GATEWAY" = "1" ] && ARGS+=(--gateway)
+
+    run_with_timeout "$TIMEOUT" python3 "$HERE/cli_e2e_run.py" "${ARGS[@]}" \
         > "$SC_DIR/run.out" 2> "$SC_DIR/run.err"
     rc=$?
     if [ "$rc" = "124" ]; then
-        # 超时既可能是端点排队(xhigh 思考 + 全套连跑),也可能是 TUI
-        # 挂死 —— 都该被看见,所以判 FAIL;日志尾巴给出定位线索。
         tcase "$scenario · 场景执行未超时(${TIMEOUT}s)" bash -c \
-            'printf "超时 %ss:可能是端点排队/慢;也翻 run.err / 屏幕 JSON 确认不是 TUI 挂死\n" "$1"; exit 1' _ "$TIMEOUT"
-        tail -5 "$SC_DIR/run.err" 2>/dev/null | sed 's/^/         │ /'
+            'printf "超时 %ss：可能是端点慢或 TUI 阻塞，请翻 run.err 与 result.json\n" "$1"; exit 1' _ "$TIMEOUT"
+        tail -10 "$SC_DIR/run.err" 2>/dev/null | sed 's/^/         │ /'
         continue
     fi
     if [ "$rc" != "0" ] && [ "$rc" != "2" ] && [ ! -s "$RESULT" ]; then
         tcase "$scenario · 场景执行器正常产出结果" false
-        tail -20 "$SC_DIR/run.err" | sed 's/^/         │ /'
+        tail -20 "$SC_DIR/run.err" 2>/dev/null | sed 's/^/         │ /'
         continue
     fi
 
-    # 逐个检查项折成一条 tcase(名称带场景前缀,便于定位)。
+    # 将每个检查项折算为一条 tcase（带场景名前缀便于定位）。
     while IFS=$'\t' read -r status name detail; do
         [ -z "$name" ] && continue
         case "$status" in
@@ -189,5 +190,5 @@ PYEOF
 done
 
 echo
-echo "  结果 JSON 目录:$WORK"
+echo "  结果 JSON 目录：$SUITE_WORK"
 tfinish

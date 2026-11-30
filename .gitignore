@@ -21,6 +21,7 @@ Thumbs.db
 # ── Local config / runtime ──
 .zhuye/
 *.local.toml
+tests/live/cli_e2e.toml
 
 # ── Coverage / profiling ──
 *.profraw
