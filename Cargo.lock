@@ -6843,6 +6843,7 @@ dependencies = [
  "zhuye-config",
  "zhuye-core",
  "zhuye-discussion",
+ "zhuye-exec",
  "zhuye-fs",
  "zhuye-git",
  "zhuye-goal",
@@ -6988,6 +6989,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "zhuye-exec"
+version = "0.1.3"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "clap",
+ "futures",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "uuid",
+ "zhuye-agent-def",
+ "zhuye-ast",
+ "zhuye-compact",
+ "zhuye-config",
+ "zhuye-core",
+ "zhuye-git",
+ "zhuye-goal",
+ "zhuye-hooks",
+ "zhuye-llm",
+ "zhuye-lsp",
+ "zhuye-mcp",
+ "zhuye-memory",
+ "zhuye-notes",
+ "zhuye-permissions",
+ "zhuye-plugin",
+ "zhuye-prompt",
+ "zhuye-protocol",
+ "zhuye-recovery",
+ "zhuye-rollout",
+ "zhuye-sandbox",
+ "zhuye-sanitize",
+ "zhuye-skills",
+ "zhuye-stream",
+ "zhuye-subagent",
+ "zhuye-task",
+ "zhuye-telemetry",
+ "zhuye-tools",
+]
+
+[[package]]
 name = "zhuye-fs"
 version = "0.1.3"
 dependencies = [
@@ -7044,6 +7094,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
@@ -7148,6 +7199,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
+ "toml",
  "tracing",
  "uuid",
  "zhuye-bm25",
@@ -7381,6 +7433,7 @@ dependencies = [
  "zhuye-core",
  "zhuye-hooks",
  "zhuye-llm",
+ "zhuye-prompt",
  "zhuye-protocol",
  "zhuye-recovery",
  "zhuye-rollout",

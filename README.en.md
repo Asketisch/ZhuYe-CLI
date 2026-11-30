@@ -135,6 +135,33 @@ zhuye-cli traces show <id-or-prefix>
 
 Data comes from `~/.zhuye/traces/model-io-sess_<session_id>.jsonl` (written by zhuye-telemetry).
 
+### `preference` — user preference approval gate
+
+User preferences the model observes in a session via the `preference` tool
+(e.g. "likes concise answers") start as **pending: not injected, not
+effective**. This command is the only confirmation entry — the model cannot
+confirm itself. Confirmed (active) preferences are injected into the system
+prompt of subsequent sessions.
+
+```bash
+# List all preferences and states (pending / active / rejected)
+zhuye-cli preference ls
+
+# Accept (pending → active, effective on the next turn)
+zhuye-cli preference accept <key>
+
+# Reject (the key is no longer learned)
+zhuye-cli preference reject <key>
+
+# Forget ("forget this one")
+zhuye-cli preference forget <key>
+```
+
+State persists in `~/.zhuye/preferences.json` (shared by the TUI preference
+tool and the injection side). The persona profile is written by hand to
+`<workspace>/.zhuye/persona.toml` or `~/.zhuye/persona.toml` (workspace
+takes precedence); `[active].persona = false` disables injection entirely.
+
 ## Build, Test, and Release
 
 ```bash

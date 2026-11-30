@@ -85,6 +85,19 @@ src/ 约 497 个 `.rs`、18 万行,其中 `tui_core/` 约占 82% —— 真正�
     guard 经 `resolve_prompt_guard_enabled`(env `ZHUYE_PROMPT_GUARD` >
     `[prompt_guard] enabled` > 默认开)挂 `tools.set_prompt_guard` +
     `cfg.prompt_guard/guard_stats`,依赖 `zhuye-sanitize`(根清单已镜像)。
+13. **F19 Persona / 偏好接线**(指针 2eb2937 起,`bootstrap_wiring::build_m4`):
+    四件同源,改任一处必须四件同步 —— ① `M4Deps` 三新字段
+    (`persona_enabled = [active].persona.unwrap_or(true)`、`persona_paths`
+    工作区在前用户级在后取第一个存在者、`preferences_path =
+    $ZHUYE_HOME/preferences.json`);② `zhuye_exec::PreferenceTool` 注册
+    (observe 过审批门记 pending,与注入侧读同一份文件;**依赖本 crate 对
+    zhuye-exec 的 path 依赖**,该 crate 是工具唯一导出源);③ 审批门用户侧
+    headless 子命令 `preference`([cli 篇](src/cli/AGENTS.md)),没有它
+    pending 永远无法转 active,注入循环断链;④ `build_m5` explorer 兜底
+    `system_prompt` 为**空串**(v1.13 起工厂按子代理实际模型在 spawn 时
+    解析 `subagent.explorer`,启动期焊死文案即失去按模型切换能力)。
+    引擎侧语义(状态机 / 注入渲染 / 审批)在 zhuye-memory + zhuye-core,
+    本仓只做装配,不本地复刻。
 
 ## 桩层
 

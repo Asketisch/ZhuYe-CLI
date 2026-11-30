@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 from tui_pty import text_reply, tool_call, tool_call_delta
@@ -270,3 +271,66 @@ def test_tool_args_streamed_into_call_line(tui, mock_script) -> None:
         assert not s.has_panic(), f"不应 panic:\n{s.raw_output()[-600:]}"
         # 参数摘要进调用行:`*.rs` 是 glob 工具的 pattern 参数。
         txt = s.wait_text("*.rs", timeout=30)
+
+
+def _system_prompt_tokens(tui, mock_script, sandbox) -> int:
+    """起一次会话跑一轮,返回 `/status` 组成分解里 system_prompt 的 token 数。
+
+    组成计量(engine model_call 的 `ContextComposition` 六类估算)在每次
+    请求组装后刷新,`/status` 渲染 `<snake_case> · <N> token(s)`;估算走
+    全局 tiktoken 估算器,同二进制同内容 → 计数确定,可跨启动做基线对照。
+    """
+    script = mock_script([text_reply("COMPOSE_DONE")])
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("go")
+        s.key("enter")
+        s.wait_text("COMPOSE_DONE", timeout=30)
+        s._pump(settle=1.0, max_wait=2.0)
+        s.type_text("/status")
+        s.key("enter")
+        txt = s.wait_text("context composition:", timeout=30)
+    m = re.search(r"system_prompt · (\d+) token", txt)
+    assert m, f"组成分解应含 system_prompt 行:\n{txt[-800:]}"
+    return int(m.group(1))
+
+
+def test_persona_toml_injected_into_system_prompt(tui, mock_script, sandbox) -> None:
+    """persona 注入(引擎 F19,指针 2eb2937 接线):`<workspace>/.zhuye/
+    persona.toml` 的档案进 system prompt,以 /status 组成计量作锚。
+
+    system prompt 不上屏(rollout 也不落 system 块),echo 类回显又远超
+    视口必然滚出 —— 故用**同沙箱基线对照**:不写 persona.toml 与写之后
+    各跑一轮,system_prompt token 计数应**严格增大**(估算器确定,同内容
+    计数相同;增量为 persona 段本身)。这同时锚定本仓 build_m4 的
+    `persona_enabled` / `persona_paths` 接线端到端成立。
+    """
+    baseline = _system_prompt_tokens(tui, mock_script, sandbox)
+    ws_zhuye = sandbox.cwd / ".zhuye"
+    ws_zhuye.mkdir(parents=True, exist_ok=True)
+    (ws_zhuye / "persona.toml").write_text(
+        'name = "T15_MARKER_NAME"\n'
+        'voice = "concise"\n'
+        'principles = ["no fabrication"]\n'
+    )
+    injected = _system_prompt_tokens(tui, mock_script, sandbox)
+    assert injected > baseline, (
+        f"persona.toml 应使 system_prompt 计量增大:基线 {baseline} → 注入后 {injected}"
+    )
+
+
+def test_persona_disabled_by_active_config(tui, mock_script, sandbox) -> None:
+    """`[active] persona = false` 显式关闭:persona.toml 存在也不注入
+    (config schema `ActiveSection.persona`,与 agents_md 同口径 ——
+    None = 默认开启,Some(false) = 不读文件)。锚点同上:基线对照**相等**。
+    """
+    baseline = _system_prompt_tokens(tui, mock_script, sandbox)
+    cfg = sandbox.home / ".zhuye" / "config.toml"
+    cfg.write_text(cfg.read_text() + "[active]\npersona = false\n")
+    ws_zhuye = sandbox.cwd / ".zhuye"
+    ws_zhuye.mkdir(parents=True, exist_ok=True)
+    (ws_zhuye / "persona.toml").write_text('name = "T16_DISABLED_MARKER"\n')
+    disabled = _system_prompt_tokens(tui, mock_script, sandbox)
+    assert disabled == baseline, (
+        f"显式关闭后不得注入:基线 {baseline} → 实测 {disabled}"
+    )

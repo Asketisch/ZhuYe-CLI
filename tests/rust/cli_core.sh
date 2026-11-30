@@ -72,7 +72,7 @@ assert_exit_nonzero "未知参数非 0 退出" "$LAST_RC"
 
 # ── 3. 子命令层级 ─────────────────────────────────────────────────────────
 
-for sub in session traces workspace discussion security; do
+for sub in session traces workspace discussion security preference; do
     run_cli "$TMP/${sub}_help.txt" "$sub" --help
     assert_contains "$sub --help 含 usage" "Usage:" "$TMP/${sub}_help.txt"
 done
@@ -131,6 +131,17 @@ assert_contains "security 列出 audit" "audit" "$TMP/security_help.txt"
 
 run_cli "$TMP/security_audit_help.txt" security audit --help
 assert_contains "security audit 列出 --workspace" "--workspace" "$TMP/security_audit_help.txt"
+
+# v1.x F19 接线:用户偏好审批门(引擎 3a7a493 同款,个性化面)。只锁参数面,
+# 语义断言在 functional/test_cli.py(空态 / no-op / 状态翻转)。
+run_cli "$TMP/preference_help.txt" preference --help
+assert_contains "preference 列出 ls" "ls" "$TMP/preference_help.txt"
+assert_contains "preference 列出 accept" "accept" "$TMP/preference_help.txt"
+assert_contains "preference 列出 reject" "reject" "$TMP/preference_help.txt"
+assert_contains "preference 列出 forget" "forget" "$TMP/preference_help.txt"
+
+run_cli "$TMP/preference_accept_help.txt" preference accept --help
+assert_contains "preference accept 列出 key 参数" "key" "$TMP/preference_accept_help.txt"
 
 # 注:不实际跑 `security audit` —— cargo-audit 存在时要联网拉 advisory
 # 数据库,会让本套件(全程离线的参数面门禁)变慢且不稳定。这里只锁参数面。

@@ -142,6 +142,10 @@ zhuye-notes    = { workspace = true }
 zhuye-recovery = { workspace = true }
 zhuye-lsp      = { workspace = true }
 zhuye-prompt   = { workspace = true }
+# v1.x F19 接线:`PreferenceTool`(`preference` observe/list)仅在 zhuye-exec
+# 导出,与 M4Deps 的 `preferences_path` 注入侧同源(同读 `$ZHUYE_HOME/
+# preferences.json`),随 bootstrap 一并注册(与 exec bootstrap_m4 同口径)。
+zhuye-exec     = { workspace = true }
 syntect             = "5"
 # v0.4.x markdown 渲染:把 Agent/User 文本的 CommonMark 结构(标题/强调/
 # 列表/引用/表格/代码块)渲染成带样式的 ratatui `Line`。代码块仍走 syntect。

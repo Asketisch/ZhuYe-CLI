@@ -66,6 +66,33 @@ enum Command {
         #[command(subcommand)]
         action: SecurityAction,
     },
+    /// 用户偏好确认与查看(个性化审批门;状态持久化在 `preferences.json`)。
+    Preference {
+        #[command(subcommand)]
+        action: PreferenceAction,
+    },
+}
+
+/// `preference` 二级子命令(个性化审批门的用户侧)。
+#[derive(Debug, Subcommand)]
+enum PreferenceAction {
+    /// 列全部偏好与状态(pending 项待用户确认,active 项参与注入)。
+    Ls,
+    /// 确认偏好(pending → active;模型经 preference 工具观察的项在此放行)。
+    Accept {
+        /// 偏好 key。
+        key: String,
+    },
+    /// 拒绝偏好(该 key 不再被学习)。
+    Reject {
+        /// 偏好 key。
+        key: String,
+    },
+    /// 删除偏好(「忘掉这条」)。
+    Forget {
+        /// 偏好 key。
+        key: String,
+    },
 }
 
 /// `discussion` 二级子命令。
@@ -230,6 +257,12 @@ fn main() -> anyhow::Result<()> {
         },
         Some(Command::Security { action }) => match action {
             SecurityAction::Audit { workspace } => zhuye_cli::cli::security::audit(workspace),
+        },
+        Some(Command::Preference { action }) => match action {
+            PreferenceAction::Ls => zhuye_cli::cli::preference::ls(),
+            PreferenceAction::Accept { key } => zhuye_cli::cli::preference::accept(&key),
+            PreferenceAction::Reject { key } => zhuye_cli::cli::preference::reject(&key),
+            PreferenceAction::Forget { key } => zhuye_cli::cli::preference::forget(&key),
         },
         Some(Command::Traces { action }) => match action {
             TracesAction::Ls { limit } => zhuye_cli::cli::traces::ls(limit),

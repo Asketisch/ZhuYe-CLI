@@ -48,17 +48,18 @@
 | 启动 / 渲染锚点 / 退出生命周期 / 全屏模式 / model 解析 | B1–B15 | cli_core(`--help`/`--version`) | — |
 | slash 命令面(86 条命令) | S1–S8 | — | ✅ 全覆盖门禁 |
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
-| 对话轮次 / 流式 / 工具 / 统计 | T1–T11(T10b 上下文组成分解,v1.12) | — | — |
+| 对话轮次 / 流式 / 工具 / 统计 | T1–T11(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
-| headless CLI 语义 | C1–C12(C11/C12 子会话血缘,v1.12) | cli_modules(traces) | — |
+| headless CLI 语义 | C1–C12(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19) | cli_modules(traces) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
-| 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入) | W1–W16 | — | — |
+| 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入) | W1–W17(W17 preference observe→accept 注入循环,F19) | — | — |
 | 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现) | H1–H7 | — | — |
 | TUI 版本差分(rollout / 副作用 / 屏幕标记 / panic;3 场景 × 双二进制,另有发布版到候选版恢复与续写) | D 组(`test_differential.py`,需 ZHUYE_DIFF=1) | — | — |
 | ANSI 解析 / 文本截断 / JSON 紧凑化不变量(任意输入不 panic、可见文本保持、字素上限、幂等、JSON 语义保持) | —(Rust 属性测试:`ansi_escape::tests` + `text_formatting::property_tests`,proptest) | — | — |
 | 引擎 additive 诊断事件族投影(流恢复 `StreamRecovery*` ×4 / 缓存保温 `CacheWarming` / MCP 交互请求 `McpElicitation` / 恢复时结果未知的工具执行 `ToolExecutionUncertain` → Notice 行;回合级预算遥测 `TaskBudgetSnapshot` → 有意丢弃无消费面;`convert_event` 无通配臂,E0004 即接线门) | —(Rust 单测:`tui/conversion.rs` tests,锚定文案关键字;差集辅助函数 `removed_mcp_tools` 同) | — | — |
 | v1.x 特性段装配(`[tool_journal]` / `[turn_scheduling]` / `[task_budget]` / `[dynamic_context]` / `[provenance]` / `[cache_warming]` / `[tool_results]` → `AgentConfig`,与 exec 同口径;F01 prompt 注入 guard 默认开) | —(Rust 单测:`bootstrap_wiring::tests` apply_feature_sections ×3;热重载段比 `config_reload::tests` v1x 段名清单) | — | — |
+| F19 个性化装配(指针 2eb2937:`M4Deps` persona 三字段(`[active].persona` 默认开 / persona.toml 工作区优先 / `$ZHUYE_HOME/preferences.json`)+ `zhuye_exec::PreferenceTool` 注册 + explorer 兜底空串按子代理模型解析;引擎侧语义在 zhuye-memory / zhuye-core,本仓只装配) | 功能层:T12 / T13(persona 注入与关闭)、W17(observe 审批→pending 不注入→accept 同会话注入,trace 落盘锚点)、C13–C15(preference CLI 门) | cli_core(preference 参数面) | — |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -163,6 +164,8 @@
 | T10 | 回合后 HUD 用量段 | `context left` |
 | T10b | `/status` 上下文组成分解(v1.12) | 一轮对话后 `context composition:` + 六类至少一类(`<snake_case> · N token(s)`;引擎指纹去重,首回合必发) |
 | T11 | 工具参数分片下发 | 调用行带参数摘要(`✓ glob (…) · *.rs`) |
+| T12 | persona 注入(F19,指针 2eb2937) | `<workspace>/.zhuye/persona.toml` → 同沙箱基线对照 `/status` 组成计量 `system_prompt` token **严格增大**(system 不上屏,组成计量是屏上唯一稳定锚;估算器确定可跨启动对照) |
+| T13 | persona 显式关闭(F19) | `[active] persona = false` → persona.toml 存在也不注入,计量与基线**相等**(`ActiveSection.persona` 与 agents_md 同口径:None 默认开) |
 
 > **mock provider 的语义(测试必须知道)**:
 > `ZHUYE_MOCK_SCRIPT` 是 JSONL,**每次模型调用消费一行**
@@ -210,6 +213,9 @@
 | C10 | `session show` 不存在的 id | 非 0 + 可读错误 |
 | C11 | `session ls` 子会话血缘(v1.12) | `session_meta.parent_session_id` 的会话行以 `↳` 前缀标注,主会话行无前缀(六列布局不变) |
 | C12 | `session show` 子会话 Parent 行(v1.12) | 子会话显示 `Parent:  <parent_id>`,主会话无该行 |
+| C13 | `preference ls` 空库(F19) | 文件不存在按空库(NotFound → 空库不算错):`(no preferences recorded)` + 退出 0 |
+| C14 | `preference accept` 未知 key(F19) | `no-op` + 退出 0 + **不写盘** |
+| C15 | `preference` 状态机循环(F19) | seeded 库 `ls` 表列 pending → `reject` 翻 rejected → `forget` 删除 → 回空库占位句(种子形态 = `PreferenceStore` 的 `{"prefs": {…}}` 映射) |
 
 ### K 组 键盘交互(`test_keys.py`)
 
@@ -269,6 +275,7 @@
 | W14 | 离线子代理真实派发 | 父模型 `call_explorer` → 子模型结果回填工具行 → 父模型继续收尾,TUI 存活;**v1.12 血缘断言**:子会话独立 JSONL(`session_meta.parent_session_id` + 继承父 workspace)+ 父 rollout Fork 记录回填 `child_session_id` |
 | W15 | 工具输出 ANSI/OSC 注入 | 清屏 / 标题 / OSC 8 链接序列被剥离;`W15_BEFORE`、`W15_LINK`、`W15_AFTER` 可见,恶意 URL 不进入 raw 输出 |
 | W16 | 越界写强制审批(引擎 ca7cc68,指针 31aeaba 接入) | `$HOME` 下目标(全部写根之外)→ `⚠ APPROVAL NEEDED` + `Tool: write({…})`(按键提示在状态行 `[y/n]`,条内无 [Y]es/[N]o 按钮)→ y → `✓ write` + 文件落盘工作区外;旧行为 PathEscape 硬拒不可能落盘 |
+| W17 | preference 全链路(F19,指针 2eb2937) | observe 走审批门(`APPROVAL NEEDED` + `Tool: preference` → y → `✓ preference`)→ preferences.json 落 pending + 证据,accept 前 model-io trace 全部请求**无**偏好段 → `zhuye-cli preference accept`(headless 子命令)→ 同会话下一 turn 请求含 `## 用户偏好(从使用中学习,已确认)` + `- <key>: <value>`(trace 异步刷写,轮询读取) |
 
 > W5 的 stop 需要**空闲窗口**:busy 期间 composer 的提交会被吞且草稿
 > 保留(§6 D10),用例内先等 HUD spinner 消失再提交(带重试)。
@@ -329,7 +336,7 @@
 
 ---
 
-## 3. CLI 子命令(14 个,不含 help)
+## 3. CLI 子命令(15 个,不含 help)
 
 | 子命令 | 参数矩阵(bash) | 语义断言(Python) |
 |---|---|---|
@@ -347,6 +354,7 @@
 | `workspace clone` | cli_core | — |
 | `discussion run` | cli_core | — |
 | `security audit` | cli_core | — |
+| `preference ls/accept/reject/forget`(F19) | cli_core | C13, C14, C15(注入循环 E2E 见 W17) |
 
 顶层:`--help` / `-h` / `--version` / `--cwd` / `-C` / TUI 参数
 (`--prompt` / `-c` / `-r` / `--resume` / `--plan-mode` /
@@ -365,6 +373,7 @@
 | Task / Team 工具 | `bootstrap.rs:168` | `/tasks` 面板的 Tasks 分区 |
 | Skills 工具 | `bootstrap_wiring.rs:313-320` | `/skills`(当前未接线) |
 | Session note 工具 | `bootstrap_wiring.rs:332-334` | 工具行 |
+| Preference 工具 + Persona 注入(F19,指针 2eb2937) | `bootstrap_wiring.rs::build_m4`(`M4Deps` persona 三字段 + `zhuye_exec::PreferenceTool`)+ `cli/preference.rs`(审批门用户侧) | 工具行 + `preferences.json` 落盘 + 注入循环(T12/T13/W17/C13–C15) |
 | 子代理 `call_<role>` | `bootstrap_wiring.rs:487-511` | `/subagents` 面板 + `[子代理 <role>]` 通知 |
 | MCP 资源 / Prompts 工具 | `bootstrap.rs:392-407` | `/mcp` 面板 |
 | Plan 工具组 | `bootstrap.rs:130-140` | Plan 审批条 + `.zhuye/plan/*.md` |
@@ -467,18 +476,18 @@
 | `functional/test_slash.py` | 96 条(89 行命令矩阵覆盖 86 条命令 + 7 条独立用例) |
 | `functional/test_overlay.py` | 20 条(10 条可达弹层 + 9 条不可达弹层反向门禁 + 1 条鼠标反向门禁) |
 | `functional/test_boot.py` | 15 条(含 2 条全屏模式 + 3 条 model 解析) |
-| `functional/test_flow.py` | 18 条(审批(含 W16 越界写强制审批)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入) |
-| `functional/test_turn.py` | 13 条(T10b 为 v1.12 上下文组成) |
+| `functional/test_flow.py` | 19 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入) |
+| `functional/test_turn.py` | 15 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
-| `functional/test_cli.py` | 12 条(C11/C12 为 v1.12 子会话血缘) |
+| `functional/test_cli.py` | 15 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门) |
 | `functional/test_render.py` | 9 条(渲染与视觉) |
 | `functional/test_pty_helpers.py` | 8 条 |
 | `functional/test_session.py` | 9 条 |
 | `functional/test_plugin.py` | 6 条(G1–G4 插件 e2e 依赖示例插件,缺失 SKIP;G5/G6 门控恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 7 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现) |
-| **能力覆盖层合计** | **227 条** |
-| `rust/cli_core.sh` | 45 断言(含退出码) |
+| **能力覆盖层合计** | **233 条** |
+| `rust/cli_core.sh` | 74 断言(含退出码;含 F19 preference 参数面) |
 | `rust/cli_modules.sh` | 56 断言(含退出码) |
 | `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
 | 另有 `cargo test --workspace` / clippy / fmt / doc | 既有基线 |

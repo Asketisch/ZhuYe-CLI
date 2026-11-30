@@ -137,6 +137,31 @@ zhuye-cli traces show <id-or-prefix>
 
 数据来自 `~/.zhuye/traces/model-io-sess_<session_id>.jsonl`(由 zhuye-telemetry 写入)。
 
+### `preference`(用户偏好审批门)
+
+模型在会话中经 `preference` 工具观察到的用户偏好(如「喜欢简短回答」)
+默认 **pending:不注入、不生效**。本命令是唯一的确认入口 —— 模型不能
+自我确认。确认后的 active 偏好注入后续会话的 system prompt。
+
+```bash
+# 列全部偏好与状态(pending 待确认 / active 生效 / rejected 已拒绝)
+zhuye-cli preference ls
+
+# 确认(pending → active,下一轮对话生效)
+zhuye-cli preference accept <key>
+
+# 拒绝(该 key 不再被学习)
+zhuye-cli preference reject <key>
+
+# 删除(「忘掉这条」)
+zhuye-cli preference forget <key>
+```
+
+状态持久化在 `~/.zhuye/preferences.json`(与 TUI 的 preference 工具、
+注入侧三方共用同一份文件)。人格档案另行手写 `<workspace>/.zhuye/persona.toml`
+或 `~/.zhuye/persona.toml`(工作区优先),`[active].persona = false`
+可整体关闭注入。
+
 ## 构建、测试与发布
 
 ```bash

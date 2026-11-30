@@ -290,3 +290,67 @@ def test_session_show_prints_parent_line_for_child_session(sandbox, seeded) -> N
     r2 = run_cli(sandbox, "session", "show", seeded)
     assert r2.returncode == 0, f"rc={r2.returncode}: {r2.stderr}"
     assert "Parent:" not in r2.stdout, f"主会话不得显示 Parent 行:\n{r2.stdout}"
+
+
+# ── v1.x F19:preference(个性化审批门的用户侧)────────────────────────────
+
+def test_preference_ls_empty_shows_placeholder(sandbox) -> None:
+    """空库(文件不存在):`preference ls` 打印占位句、退出 0 ——
+    缺文件按空库处理(load_preferences NotFound → 空库),不算错。"""
+    r = run_cli(sandbox, "preference", "ls")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "(no preferences recorded)" in r.stdout, f"空库应有占位句:\n{r.stdout}"
+
+
+def test_preference_accept_unknown_key_is_noop(sandbox) -> None:
+    """不存在的 key:accept 打印 no-op、退出 0、不写盘。"""
+    prefs = sandbox.home / ".zhuye" / "preferences.json"
+    r = run_cli(sandbox, "preference", "accept", "never_observed")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "no-op" in r.stdout, f"未知 key 应报 no-op:\n{r.stdout}"
+    assert not prefs.exists(), "no-op 不得写盘"
+
+
+def test_preference_ls_reject_forget_cycle(sandbox) -> None:
+    """seeded 库全状态翻转:ls 表列 pending → reject 翻 rejected →
+    forget 删除 → 回到空库占位句。
+
+    种子形态与引擎落盘一致(`PreferenceStore` 的 `{"prefs": {…}}` 映射,
+    persona.rs);状态字面量走 `PreferenceStatus::as_str()`(pending /
+    active / rejected)。
+    """
+    prefs = sandbox.home / ".zhuye" / "preferences.json"
+    prefs.parent.mkdir(parents=True, exist_ok=True)
+    prefs.write_text(
+        json.dumps(
+            {
+                "prefs": {
+                    "cli_cycle": {
+                        "key": "cli_cycle",
+                        "value": "pnpm",
+                        "observations": 2,
+                        "status": "pending",
+                        "evidence": ["C 组种子"],
+                    }
+                }
+            }
+        )
+    )
+
+    r = run_cli(sandbox, "preference", "ls")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "cli_cycle" in r.stdout and "pending" in r.stdout, (
+        f"ls 应列出 key 与状态:\n{r.stdout}"
+    )
+
+    r = run_cli(sandbox, "preference", "reject", "cli_cycle")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "rejected" in r.stdout, f"reject 应确认翻转:\n{r.stdout}"
+    r = run_cli(sandbox, "preference", "ls")
+    assert "rejected" in r.stdout, f"ls 应反映 rejected:\n{r.stdout}"
+
+    r = run_cli(sandbox, "preference", "forget", "cli_cycle")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "forgotten" in r.stdout, f"forget 应确认删除:\n{r.stdout}"
+    r = run_cli(sandbox, "preference", "ls")
+    assert "(no preferences recorded)" in r.stdout, f"删除后应回空库:\n{r.stdout}"

@@ -356,6 +356,15 @@ pub(crate) fn build_m4(
         Arc::new(zhuye_notes::AddSessionNoteTool::new(note_store.clone()));
     tools.register_runtime_tool(note_tool);
 
+    // v1.x F19:用户偏好观察工具 —— 与 pre_loop 注入侧共用
+    // `$ZHUYE_HOME/preferences.json`(工具 observe 写、注入每 turn 读,
+    // CLI `zhuye-cli preference accept` 在另一进程改状态)。审批门在用户侧:
+    // 工具只能记 pending,模型不能自我确认(与 exec bootstrap_m4 同口径)。
+    let preferences_path = data_dir.join("preferences.json");
+    let preference_tool: Arc<dyn zhuye_tools::Tool> =
+        Arc::new(zhuye_exec::PreferenceTool::new(&preferences_path));
+    tools.register_runtime_tool(preference_tool);
+
     // post-compact 活跃文件恢复 + 已完成子代理调用注册表(防 LLM 重复 spawn)。
     let file_recovery = Arc::new(zhuye_recovery::ActiveFileRecovery::new(Arc::from(
         workspace.to_path_buf(),
@@ -444,6 +453,15 @@ pub(crate) fn build_m4(
         // 与 exec bootstrap 同口径注入。
         skill_dirs: skill_dirs_owned,
         bundled_skills: cfg.active.bundled_skills,
+        // v1.x F19:Persona / 偏好注入源。persona.toml 工作区在前、用户级
+        // 在后(取第一个存在者 —— 工作区是更具体的局,局部覆盖全局);
+        // `[active].persona` 未表态默认开启(文件不存在零变化)。
+        persona_enabled: cfg.active.persona.unwrap_or(true),
+        persona_paths: vec![
+            workspace.join(".zhuye").join("persona.toml"),
+            data_dir.join("persona.toml"),
+        ],
+        preferences_path: Some(preferences_path),
     }
 }
 
@@ -506,9 +524,11 @@ pub(crate) fn build_m5(
             name: "Explorer".into(),
             role: "explorer".into(),
             model: None,
-            system_prompt:
-                "You are an explorer subagent. Inspect the codebase and return a concise summary."
-                    .into(),
+            // v1.13:system_prompt 留空,由 subagent 工厂在 spawn 时按
+            // **子代理实际模型**从提示词库解析 `subagent.explorer`(换模型
+            // 角色提示词跟随);section 缺失时工厂回落通用兜底句。与 exec
+            // bootstrap_m5 同口径 —— 空串让工厂接管,不再启动期焊死文案。
+            system_prompt: String::new(),
             allowed_tools: vec!["bash".into(), "read".into(), "grep".into(), "glob".into()],
             allowed_skills: vec![],
             max_turns: None,

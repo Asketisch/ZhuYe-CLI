@@ -155,6 +155,121 @@ def test_out_of_workspace_write_asks_forced_approval(tui, mock_script, sandbox) 
     outside.unlink(missing_ok=True)
 
 
+def test_preference_observe_pending_then_accept_injects_next_turn(
+    tui, mock_script, sandbox
+) -> None:
+    """W17 preference 全链路(引擎 F19,指针 2eb2937 接线):observe 过审批
+    门 → pending 落盘且**不注入** → CLI accept → **同一会话**下一 turn
+    注入生效。
+
+    锚点口径:
+    - observe 写盘走 `PermissionMode::Prompt` → 与 W1 同一条审批链路
+      (`APPROVAL NEEDED` + `Tool: preference`,批准 → `✓ preference`);
+    - 「注入与否」断言走 model-io trace(`~/.zhuye/traces/model-io/`,
+      C 组已有读 traces 先例):每个请求的 `request.system` 落盘可查,
+      accept 前的请求无偏好段、accept 后的请求有 `## 用户偏好(从使用中
+      学习,已确认)` + 条目 —— system prompt 不上屏,这是唯一不受屏上
+      旧文本干扰的落盘锚点(/status 面板是历史行,旧拷贝会被 wait_text
+      误配,不可作二次读数);
+    - `zhuye-cli preference accept <key>`(审批门用户侧,headless 子命令)
+      在另一进程翻状态,注入侧每 turn 重读同一份文件(AgentState 每 turn
+      新建,persona_section_cache 天然 turn 作用域)。
+
+    行数口径:沙箱无 `[hooks]` 配置 = 内置 Stop hook 全启用,纯文本收尾
+    被连否 3 次,回合消耗脚本行数不固定(见 T7 注释同款容忍)——observe
+    后垫足文本行,断言不锁精确行数。
+    """
+    import json as _json
+
+    key = "w17_verbosity"
+    observe_script = mock_script(
+        [
+            tool_call(
+                "preference",
+                {
+                    "action": "observe",
+                    "key": key,
+                    "value": "concise",
+                    "evidence": "W17 用户明确要求简短",
+                },
+            ),
+        ]
+        + [text_reply("W17_AFTER_OK")] * 24
+    )
+    prefs_path = sandbox.home / ".zhuye" / "preferences.json"
+
+    def model_io_requests():
+        """读全部 model-io trace 请求(按文件 mtime 最新者优先)。"""
+        out = []
+        for p in sorted(
+            (sandbox.home / ".zhuye" / "traces" / "model-io").glob("*.jsonl"),
+            key=lambda p: p.stat().st_mtime,
+        ):
+            for line in p.read_text().splitlines():
+                out.append(_json.loads(line).get("request") or {})
+        return out
+
+    with tui(script=observe_script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("please remember i like short answers")
+        s.key("enter")
+        txt = s.wait_text("APPROVAL NEEDED", timeout=20)
+        assert "Tool: preference" in txt, f"observe 应弹审批条并展示工具名:\n{txt[-300:]}"
+        s.type_text("y")
+        s.wait(lambda t: "✓ preference" in t, timeout=20, label="✓ preference")
+        s.wait_idle(timeout=30)
+
+        # ① pending 不注入:accept 前的全部请求无偏好段。
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not model_io_requests():
+            time.sleep(0.5)
+        assert model_io_requests(), "observe 会话应有 model-io trace 落盘"
+        assert all(
+            "用户偏好" not in _json.dumps(req, ensure_ascii=False)
+            for req in model_io_requests()
+        ), "pending 不得进 system prompt(accept 前的请求应无偏好段)"
+        # 落盘状态:pending + 证据在案($ZHUYE_HOME/preferences.json)。
+        store = _json.loads(prefs_path.read_text())
+        pref = store["prefs"][key]
+        assert pref["status"] == "pending", f"observe 后应为 pending:{pref}"
+        assert pref["evidence"] == ["W17 用户明确要求简短"], f"证据应落盘:{pref}"
+
+        # ② 审批门用户侧:headless 子命令 accept(另一进程改状态,注入侧
+        # 每 turn 重读同一份文件)。
+        proc = subprocess.run(
+            [str(ZHUYE_CLI_BIN), "preference", "accept", key],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=sandbox.env(),
+            cwd=str(sandbox.cwd),
+        )
+        assert proc.returncode == 0, f"accept 应退出 0:{proc.stdout}{proc.stderr}"
+        assert "accepted" in proc.stdout, f"accept 应确认放行:{proc.stdout}"
+
+        # ③ 同会话下一 turn(脚本已耗尽,走兜底回复):active 偏好注入。
+        # model-io trace 异步刷写,wait_idle 后未必已落盘 —— 轮询等待。
+        s.type_text("any update?")
+        s.key("enter")
+        s.wait_idle(timeout=30)
+        injected: list[str] = []
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            injected = [
+                _json.dumps(req, ensure_ascii=False)
+                for req in model_io_requests()
+                if "用户偏好" in _json.dumps(req, ensure_ascii=False)
+            ]
+            if injected:
+                break
+            time.sleep(0.5)
+        assert injected, "accept 后的请求应含偏好注入段"
+        assert f"- {key}: concise" in injected[-1], (
+            f"注入段应含条目本身:{injected[-1][-400:]}"
+        )
+        assert not s.has_panic(), f"不应 panic:\n{s.raw_output()[-600:]}"
+
+
 # ── AskUser 面板 ──────────────────────────────────────────────────────────
 
 

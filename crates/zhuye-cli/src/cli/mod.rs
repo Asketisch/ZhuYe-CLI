@@ -8,6 +8,7 @@
 //! 参照:`zhuye-agent/crates/runtime/zhuye-cli/src/{session,traces}.rs`。
 
 pub mod discussion;
+pub mod preference;
 pub mod security;
 pub mod session;
 pub mod traces;
