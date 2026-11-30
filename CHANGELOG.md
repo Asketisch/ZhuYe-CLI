@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+(无)
+
+## [0.1.4] — 2026-12-01
+
 ### 变更
 
 - 启动 banner 的 braille 装饰区从莫比乌斯环换为 logo(`zhuye-agent/res/clear-logo.png`)
