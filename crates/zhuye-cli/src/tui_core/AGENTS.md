@@ -5,7 +5,7 @@
 
 ## 模块概述
 
-本目录约 15 万行、占 src 约 82%,是本仓库自包含的呈现原语集合:大量代码
+本目录约 15 万行、占 src 约 81%,是本仓库自包含的呈现原语集合:大量代码
 **vendored 自上游 TUI**(ChatWidget / bottom_pane / history_cell 等),行为以
 本仓库代码为准,第三方来源与许可证见 [NOTICE](../../../../NOTICE)。
 真实依赖边界:**不引用 `crate::tui`**,但依赖四个桩层(契约见
@@ -17,7 +17,7 @@
 | 目录 | 职责一句话 |
 |---|---|
 | `bottom_pane/`(约 5.4 万行) | composer 输入区(textarea / slash 输入 / vim / 附件)与各类 footer |
-| `chatwidget/`(约 2.3 万行) | 上游 ChatWidget 全量移植,含 embed 模式 slash 分发(`slash_dispatch.rs`) |
+| `chatwidget/`(约 2.4 万行) | 上游 ChatWidget 全量移植,含 embed 模式 slash 分发(`slash_dispatch.rs`) |
 | `history_cell/` | 上游历史单元与 markdown 渲染缓存 |
 | `markdown_render/` / `diff_render/` | markdown 渲染器 / diff 视图(各自带快照) |
 | `streaming/` | 流式管线(StreamState / controller / chunking / commit_tick),队列顺序不变量 |
@@ -61,12 +61,12 @@
    insta 实际读写的落点再清理。
 7. **unsafe 集中区**:`clipboard_copy.rs`(macOS pasteboard)、`pets/image_protocol.rs`
    (env)、`ide_context/`(Win32 named pipe 约 20 处 / Unix socket `SO_PEERCRED`)——
-   `ide_context` 新增 import 必须同步 `crates/zhuye-cli/Cargo.toml:177-186` 的
+   `ide_context` 新增 import 必须同步 `crates/zhuye-cli/Cargo.toml:180-188` 的
    windows-sys feature 面(注释明说「一一对应」)。
 8. `history_cell/markdown_render_cache.rs:37` 对中毒锁 `unwrap_or_else(PoisonError::into_inner)`
    恢复 —— 改缓存结构时保持该恢复语义。
 9. **平铺根文件 = 移植形态,不按功能重组**:本目录根的约 70 个平铺 `.rs` 与
-   21 个子目录是一次性移植的既有形态(上游即本仓库前代 ZhuYe-CLI,已更名
+   30 个子目录是一次性移植的既有形态(上游即本仓库前代 ZhuYe-CLI,已更名
    ZhuYe,无外部上游需 diff;`tui-upstream-tests` 门控点约 40 处、insta 快照按
    模块路径命名、`slash_command.rs` 是 `coverage_audit.py` 的路径钉死输入)。
    文件扇出 / 目录扇出信号经评估**接受为移植形态产物**:唯一可成簇的前缀族

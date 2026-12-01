@@ -10,7 +10,7 @@
 ## 1. Pre-Release Review
 
 Before a release, run one full review pass covering the **compile surface +
-behavior surface + coverage audit**:
+behavior surface + full-link gateway + coverage audit**:
 
 ```bash
 make release-check
@@ -22,7 +22,9 @@ It runs, in order:
    `clippy -D warnings` / `fmt` / `doc`) + the capability coverage layer
    (behavior assertions against the real binary over a pty + the CLI argument
    matrix);
-2. `tests/tools/coverage_audit.py --strict` — confirms that every declared
+2. `./tests/run_all.sh e2e-gateway` — the real HTTP/SSE full-link gateway gate
+   (local fake provider, 8 groups / 20 scenarios, zero tokens);
+3. `tests/tools/coverage_audit.py --strict` — confirms that every declared
    slash command has a behavior-level test case.
 
 If any of these fails, you **should not release**. Review and packaging are

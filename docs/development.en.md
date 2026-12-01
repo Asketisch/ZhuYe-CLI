@@ -16,7 +16,7 @@ cd ZhuYe-CLI
 make build                      # cargo build --release -p zhuye-cli
 ```
 
-- Rust stable, edition 2024, MSRV 1.85 (pinned by `rust-toolchain.toml`);
+- Rust stable, edition 2024, MSRV 1.89 (`rust-version` in the root `Cargo.toml`; `rust-toolchain.toml` pins the stable channel);
 - Offline development: `ZHUYE_MODEL=mock/mock-1` + an isolated HOME (mktemp),
   leaving the real `~/.zhuye/` untouched;
 - The capability coverage layer needs Python 3 + `pytest` + `pyte`

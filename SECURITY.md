@@ -46,5 +46,5 @@
 
 ## 已知取舍
 
-- pty 测试 harness（`test/`）与 mock provider 仅用于本地测试，
+- pty 测试 harness（`tests/`）与 mock provider 仅用于本地测试，
   不应暴露给不可信输入环境。

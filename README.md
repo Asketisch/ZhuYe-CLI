@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml/badge.svg)](https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%20%7C%20edition%202024-orange.svg)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-1.89%20%7C%20edition%202024-orange.svg)](Cargo.toml)
 
 > 注意:本仓库所有代码注释、commit message、PR 描述仍**强制使用中文**(详见 [CONTRIBUTING.md](CONTRIBUTING.md))。
 
@@ -52,7 +52,7 @@ make run
 ./target/release/zhuye-cli
 ```
 
-Rust 版本由 `rust-toolchain.toml` 锁定(stable,MSRV 1.85,edition 2024)。
+Rust 版本由 `rust-toolchain.toml` 锁定(stable,edition 2024;MSRV 1.89 见根 `Cargo.toml` `rust-version`)。
 
 ## TUI 启动参数
 
@@ -64,7 +64,7 @@ zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # 示例
-zhuye-cli "帮我重构这个模块"        # 直接带 prompt 启动
+zhuye-cli --prompt "帮我重构这个模块"  # 直接带 prompt 启动
 zhuye-cli --resume sess_abc123     # 恢复指定 session
 zhuye-cli -c                       # 继续上一次会话
 zhuye-cli -r 2                     # 恢复最近第 2 个 session

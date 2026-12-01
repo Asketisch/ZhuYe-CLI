@@ -14,7 +14,7 @@ cd ZhuYe-CLI
 make build                      # cargo build --release -p zhuye-cli
 ```
 
-- Rust stable,edition 2024,MSRV 1.85(`rust-toolchain.toml` 锁定);
+- Rust stable,edition 2024,MSRV 1.89(根 `Cargo.toml` `rust-version` 声明;`rust-toolchain.toml` 锁 stable);
 - 离线开发:`ZHUYE_MODEL=mock/mock-1` + 隔离 HOME(mktemp),不污染真实
   `~/.zhuye/`;
 - 能力覆盖层需要 Python 3 + `pytest` + `pyte`(`pip install pytest pyte`)。

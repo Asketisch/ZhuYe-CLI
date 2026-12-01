@@ -6,7 +6,7 @@
 
 ## 模块概述
 
-`tui/` 只有 `mod.rs`(约 6.7K 行)与 `conversion.rs`(约 1K 行):本地事件循环、
+`tui/` 只有 `mod.rs`(约 6.8K 行)与 `conversion.rs`(约 1.4K 行):本地事件循环、
 布局与 slash 枚举通道分发。依赖方向严格单向:`tui` → `tui_core` / `adapter` /
 `events` / `history_render` / `terminal`,**任何模块不得反向引用 `crate::tui`**。
 
@@ -14,17 +14,18 @@
 
 | 文件 | 职责 |
 |---|---|
-| `tui/mod.rs` | `run_async`(:43)事件循环入口;`handle_event`(:660);`handle_key`(:2691);`draw`(:4341)/ `draw_fullscreen`(:4535);`dispatch_slash_command`(:1756)/ 带参版(:1974);`mod conversion` 声明(:4781) |
+| `tui/mod.rs` | `run_async`(:43)事件循环入口;`handle_event`(:666);`handle_key`(:2715);`draw`(:4374)/ `draw_fullscreen`(:4568);`dispatch_slash_command`(:1762)/ 带参版(:1991);`mod conversion` 声明(:4814) |
 | `tui/conversion.rs` | 协议事件 → UI 事件的转换与内容格式化(从 mod.rs 抽出的唯一转换边界) |
 | `events.rs` | `UiState`(:152)、`LoopState`(:137)、`PendingApproval`(:20)、`PlanApprovalState`(:33) |
-| `adapter.rs` | `UiEventKind`(:56)、`UiEvent`(:241)、`UiHistoryItem`(:246)、状态归约器 `apply_event`(:359,返回需 flush 进 scrollback 的行) |
+| `adapter.rs` | `UiEventKind`(:56)、`UiEvent`(:258)、`UiHistoryItem`(:263)、状态归约器 `apply_event`(:376,返回需 flush 进 scrollback 的行) |
 | `term/terminal.rs` | `TerminalGuard` / `poll_event` / `is_exit_key`(fork 版 crossterm 封装) |
 
 ## 本地契约 / 同步点
 
 1. **枚举通道只实现部分命令**:`dispatch_slash_command` 对未接线命令落兜底文案
-   「/xxx: 此命令在当前构建中尚未接入分发」(无参 `:1961` / 带参 `:2147`;
-   `/skills` `:1941`、`/hooks` `:1946`、`/side` `:2129-2132` 为硬编码未接入)。
+   「/xxx: 此命令在当前构建中尚未接入分发」(无参 `:1978` / 带参 `:2167`,带参版
+   含「（带参数）」;`/skills` `:1956`、`/hooks` `:1961`、带参 `/side` / `/btw`
+   `:2139` 为硬编码「未接入」文案,无参 `/side` / `/btw` `:1949` 输出用法指引)。
    **该文案是 S 组 placeholder 断言锚点,改字必须同步
    `tests/functional/test_slash.py` 的 MATRIX**。
 2. **`UiState` 是共享可变状态**:`handle_event` / `dispatch_slash_command` /
@@ -33,8 +34,8 @@
    (live 区按 tool 边界切片成 `StreamedAgent`),勿随手重置。
 3. **`background_tasks: Mutex<JoinSet>`** 在主循环 spawn / abort,abort 时机与
    轮次中断语义绑定 —— 改动必须跑 W 组(中断 / 容错)用例。
-4. **legacy 通道分界**:文本提交路径走 `history_render::dispatch_slash`(`:3413`
-   调用点;`/clear` `:5673`、embed 的 `/prompt` `:2139` 另有调用),白名单与结局
+4. **legacy 通道分界**:文本提交路径走 `history_render::dispatch_slash`(`:3437`
+   调用点;带参 `/prompt` `:2159` 另有调用),白名单与结局
    契约单点在 [history_render 篇](../history_render/AGENTS.md);两条通道行为
    不一致,新增 / 改命令两边都要看(根篇关键约束 8)。
 5. **embed 模式**另有一条内嵌分发 `tui_core/chatwidget/slash_dispatch.rs`,

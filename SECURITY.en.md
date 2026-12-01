@@ -52,5 +52,5 @@ timeline with you before the fix lands.
 
 ## Known Trade-offs
 
-- The pty test harness (`test/`) and the mock provider are for local testing
+- The pty test harness (`tests/`) and the mock provider are for local testing
   only and should not be exposed to untrusted input environments.

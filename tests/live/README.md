@@ -98,9 +98,9 @@ dsh 车道 = 本仓用户自己的 `dsh-our-free-model` 实例(26 个模型,多�
 | L2 | `/goal set` / `/goal clear` | 目标模式进 / 出 |
 | L3 | 子代理派发 | 模型能派发 `call_explorer` 并拿到结果 |
 | L4 | Plan 模式 | 提 plan → `[3]` 修订 → **第二个 plan 浮层** → `[1]` 批准 → **真的写出文件**且含计划内容 |
-| L5 | 工具调用回合 | 模型调 `bash` → 审批条 → 批准 → 输出上屏 |
-| L6 | 会话落盘 | `~/.zhuye/sessions/**.jsonl` 含 assistant 消息 + token 记录 |
-| L7 | 多轮上下文 | 第二轮能引用第一轮给的信息 |
+
+> L 组现共 **4 条**(`test_workflow_live.py`)。工具调用回合、会话落盘、
+> 多轮上下文等其余真实链路由 **F 组**全功能实战组覆盖(见下节)。
 
 **不断言逐字回答文本** —— 真实模型的输出不确定,逐字断言只会制造假失败。
 模型**选择不调工具 / 不走 plan 流程**时按**跳过**处理(这些路径的接线已由
@@ -112,7 +112,7 @@ dsh 车道 = 本仓用户自己的 `dsh-our-free-model` 实例(26 个模型,多�
 
 | 域 | 内容 | 条数 |
 |---|---|---|
-| **slash 全量矩阵** | 直接复用 `tests/functional/test_slash.py` 的 `MATRIX`(单一事实源),逐条独立会话验证结局 | 85 |
+| **slash 全量矩阵** | 直接复用 `tests/functional/test_slash.py` 的 `MATRIX`(单一事实源),逐条独立会话验证结局 | 90 |
 | **弹层** | 可达 picker(Transcript / Diff / Tasks / Plugins / Rewind)+ 不可达 picker 的反向门禁 | 2 |
 | **真实轮次** | 流式上屏、真实 token 统计、工具调用 + 审批链、AskUser 面板(结构化)+ 自由文本条 | 4 |
 | **持久化 + headless CLI** | 真实会话落盘 → `session ls/show/export/stats` 读出真实模型与真实 token;`fork/rename/rm` 全链路 | 2 |
@@ -125,11 +125,7 @@ dsh 车道 = 本仓用户自己的 `dsh-our-free-model` 实例(26 个模型,多�
 | **slash 弹窗细节** | 未知命令静默拒绝 / 弹窗列命令 / 前缀过滤 / 带斜杠按普通文本 / 行首空格两条语义 | 6 |
 | **回退与中断** | `/rewind` 选择器(真模型回合后)/ Esc 中断真实回合(等 busy 再按) | 2 |
 
-> 合计 **134 条**(85 条矩阵 + 49 条专项)。
-
-> 合计 **53 条**(4 条矩阵 + 49 条专项)。
-
-合计 **134 条**(85 条矩阵 + 49 条专项)。
+合计 **139 条**(90 条矩阵 + 49 条专项)。
 
 ```bash
 ZHUYE_LIVE=1 ./tests/run_all.sh live-full     # 全功能实战(较重,约 20 分钟量级)
@@ -233,8 +229,8 @@ ZHUYE_E2E_GATEWAY=1 ZHUYE_E2E_SCENARIOS="plan_dev_commit cli_headless_full_chain
 | `run.sh` | 入口(未启用则整层 SKIP;额外 pytest 参数透传) |
 | `conftest.py` | pytest fixture:模型矩阵 / 降级链 / 隔离沙箱 / TUI 会话工厂 |
 | `live_lane.py` | 车道设施:清单发现 / 能力探测 / 配置注入 / 限流判定 / 会话统计 |
-| `test_workflow_live.py` | L 组 7 条真实链路用例 |
-| `test_full_feature_live.py` | F 组:全功能面在真模型下逐条跑(134 条) |
+| `test_workflow_live.py` | L 组 4 条真实链路用例 |
+| `test_full_feature_live.py` | F 组:全功能面在真模型下逐条跑(139 条 = 90 条矩阵 + 49 条专项) |
 | `practice.py` | 横向对比演练 driver(场景 × 模型 → Markdown) |
 | `tui_gateway.py` | 本地假 LLM 网关适配器(只读复用 submodule `ScriptedGateway`,补齐延迟/断连容忍/辅助旁路) |
 | `cli_e2e.example.toml` | 全链路场景套件配置模板(真模型模式复制为 `cli_e2e.toml` 填写端点) |

@@ -10,7 +10,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 - 单 crate workspace:仅 `crates/zhuye-cli`(lib `zhuye_cli` + thin binary `zhuye-cli`)
 - 核心引擎(AgentThread / StateGraph / 工具 / 协议)由 `zhuye-agent/` **git submodule** 提供,
   本 crate 只负责表现层:事件循环、布局、渲染、协议事件适配
-- Rust stable,edition 2024,MSRV 1.85(`rust-toolchain.toml` 锁定)
+- Rust stable,edition 2024,MSRV 1.89(根 `Cargo.toml` `rust-version` 声明;`rust-toolchain.toml` 锁 stable)
 - 用户数据目录:`~/.zhuye/`(config.toml / sessions/ / traces/);Plan 草稿写 `<workspace>/.zhuye/plan/`
 
 ## AGENTS.md 体系导航
@@ -84,7 +84,7 @@ make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(�
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
 | `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、slash legacy 通道 |
 | `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根平铺按功能归组:人读渲染/overlay 视图、终端基础设施、辅助函数、引擎桩、兼容垫片(旧路径经 lib.rs 垫片兼容;归组细节见 crate 篇) |
-| `cli/`(session / traces / discussion / security / workspace / preference) | headless 子命令实现(调 zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
+| `cli/`(session / traces / discussion / security / workspace / preference) | headless 子命令实现(调 zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
 
 ### 核心引擎(submodule,只读消费,勿改)
 

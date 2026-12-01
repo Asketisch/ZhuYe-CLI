@@ -17,14 +17,14 @@
 
 | 层 | 位置 | 测谁 | 依赖 SDK? | 规模 |
 |---|---|---|---|---|
-| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 222 条 |
+| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 250 条(收集;差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
-| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 17 个子命令的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 101 断言 |
+| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 18 个二级子命令(分属 6 个顶层子命令)的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 130 断言 |
 | 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清什么 / 保留什么;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 18 断言 |
-| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出的**语义**(列结构、预览条数、统计口径) | ❌ | 10 条 |
+| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出的**语义**(列结构、预览条数、统计口径) | ❌ | 15 条 |
 | **TUI 版本差分层** | `tests/functional/test_differential.py` | baseline/candidate 两个真二进制在同一 mock 场景下的**行为语义对比**(rollout / 副作用 / 屏幕标记 / panic);纯比较器自测始终运行,真实差分需 ZHUYE_DIFF=1 | ❌ | 自测 6 条 + 差分场景 3 条 + 跨版本恢复 1 条 |
-| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),新增 side-channel 转换 ×3 + CommandRunner 桥接 ×2 | — | 1450 条(lib,不含 vendored) |
-| live 端到端 | `tests/live/` | 真实 LLM + 真实工具(L 组 7 条 + F 组 134 条) | — | 手动跑 |
+| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),新增 side-channel 转换 ×3 + CommandRunner 桥接 ×2 | — | 1513 条通过 / 18 条 ignored(共 1531 条 lib,不含 vendored) |
+| live 端到端 | `tests/live/` | 真实 LLM + 真实工具(L 组 4 条 + F 组 139 条) | — | 手动跑 |
 | 双轨全链路演练 | `tests/e2e_gateway/` + `tests/live/cli_e2e.sh` + `cli_e2e_scenarios/` | 真实 HTTP/SSE Wire(网关轨 `ZHUYE_E2E_GATEWAY=1` 零 token 进 CI + 真模型轨 `ZHUYE_LIVE=1`)覆盖 TUI 与 6 大 Headless CLI 全链路 | — | 8 组 20 场景 |
 
 **判据**:
@@ -46,7 +46,7 @@
 | 能力域 | 能力覆盖层 | CLI 参数面 | 覆盖自审 |
 |---|---|---|---|
 | 启动 / 渲染锚点 / 退出生命周期 / 全屏模式 / model 解析 | B1–B15 | cli_core(`--help`/`--version`) | — |
-| slash 命令面(86 条命令) | S1–S8 | — | ✅ 全覆盖门禁 |
+| slash 命令面(87 条命令) | S1–S8 | — | ✅ 全覆盖门禁 |
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
 | 对话轮次 / 流式 / 工具 / 统计 | T1–T11(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
@@ -74,10 +74,10 @@
 | B1 | 启动到稳定首屏 | `ZhuYe` + `/help for commands` |
 | B2 | banner 块字形画 | `█` / `╗` |
 | B2a | banner 雄鸡点阵画(logo 配色,替代旧莫比乌斯环) | 点阵特征字形 `⣾` / `⣽` + 金橙族 SGR `\x1b[38;2;240;…`(cells.rs banner_cell) |
-| B3 | HUD identity 行 | `mock/mock-1` + `Ctrl+C to quit`(statusline.rs:218) |
-| B4 | HUD metrics 行 | `no tool calls yet`(statusline.rs:273) |
-| B5 | composer 占位符 | `Send a message… (shift+enter for newline)`(events.rs:593) |
-| B6 | 终端标题(OSC 0) | `ZhuYe · mock/mock-1 · …`(tui/mod.rs:958-971) |
+| B3 | HUD identity 行 | `mock/mock-1` + `Ctrl+C to quit`(statusline.rs:271) |
+| B4 | HUD metrics 行 | `no tool calls yet`(statusline.rs:326) |
+| B5 | composer 占位符 | `Send a message… (shift+enter for newline)`(events.rs:635) |
+| B6 | 终端标题(OSC 0) | `ZhuYe · mock/mock-1 · …`(tui/mod.rs:1252-1273) |
 | B7 | Ctrl+C 退出 | 退出码 0 + 无 panic |
 | B8 | Ctrl+D 退出 | 退出码 0 |
 | B9 | 窗口 resize 重绘 | 进程存活 + 无 panic |
@@ -90,28 +90,30 @@
 
 ### S 组 slash 命令面(`test_slash.py`,**数据驱动全量矩阵**)
 
-85 条命令逐条断言运行时结局(矩阵 86 行 —— `/side` 测了带参与不带参两种)。
+87 条命令逐条断言运行时结局(矩阵 90 行 —— `/side` `/model` `/goal`
+各测了带参与不带参两种)。
 矩阵是**单一事实源**,由 `tests/tools/coverage_audit.py` 静态核对「Rust 里
 声明的命令」与「矩阵覆盖的命令」,缺口直接判失败。
 
-四类结局(实测于 release 二进制):
+五类结局(实测于 release 二进制):
 
 | 类别 | 行数 | 运行时表现 | 断言 |
 |---|---|---|---|
-| `wired` | 25 | 有真实行为 | 屏幕出现指定文本 |
-| `placeholder` | 34 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
+| `wired` | 29 | 有真实行为 | 屏幕出现指定文本 |
+| `placeholder` | 33 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
 | `unrecognized` | 17 | 命令未被识别,提交被静默吞掉 | 输入留在框内 + **无任何 notice** |
-| `panel` | 8 | 打开弹层 | 面板标题出现 |
+| `panel` | 9 | 打开弹层 | 面板标题出现 |
 | `exit` | 2 | 退出 TUI | 退出码 0 |
 
-另有 7 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
-`/mode` 切权限模式 / 含 `/` 的名字不按命令解析 / 行首空格的两种结局。
+另有 8 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
+`/prompt` 选择器可选层存默认 / `/mode` 切权限模式 / 含 `/` 的名字
+不按命令解析 / 行首空格的两种结局。
 
 **关键机制(测试必须知道,否则会写错断言)**:
 
 1. **两条分发通道**。composer 敲下的命令名命中
    `is_legacy_passthrough_slash` 白名单(`help ? tasks agents cost
-   exit-plan exitplan mode effort ref rm-session`)→ 原样提交走
+   exit-plan exitplan mode effort ref rm-session split`)→ 原样提交走
    `history_render::dispatch_slash`;否则命中可见的 `SlashCommand`
    枚举 → 走 `tui/mod.rs` 的 `dispatch_slash_command`。
 2. **枚举通道只实现了部分命令**。其余落到兜底文案
@@ -143,8 +145,9 @@
 | O12 | 鼠标序列无副作用 | SGR/X10 鼠标序列注入后:进程存活、无 panic、composer 完好、无弹层打开 |
 
 > O11 / O12 是**反向门禁**:Image / Keymap / Statusline / Theme / Checkpoint /
-> Skills Hub / MCP / Traces / Sessions 八个弹层的渲染代码存在且有 Rust
-> 单测,但运行时不可达;鼠标则整体未接入(无 `EnableMouseCapture`)。
+> Skills Hub / MCP / Traces / Sessions 九个弹层的渲染代码存在且有 Rust
+> 单测,但运行时不可达;鼠标默认不启用(F49 开关默认关),测试夹具
+> 不开启捕获,鼠标序列注入后无副作用。
 > 将来接线后对应用例会失败并提醒更新矩阵。
 
 ### T 组 对话轮次(`test_turn.py`)
@@ -157,7 +160,7 @@
 | T3 | 流式逐行落 scrollback | 三个标记都在 |
 | T4 | 工具调用成功行 | `✓ echo (<N>ms)` + 输出正文 |
 | T5 | HUD metrics 更新 | `×1` |
-| T6 | 回合分隔线 | `─ ─ ─`(cells.rs:182) |
+| T6 | 回合分隔线 | `─ ─ ─`(cells.rs:272) |
 | T7 | 多轮保留 | 两轮回复都在 |
 | T8 | 脚本耗尽回退 | `Hello from mock LLM!`(v0.1.8 起自带「mock 固定回复」标记长文案) |
 | T9 | Esc 打断回合 | 回合收尾 / 中断提示 |
@@ -169,7 +172,7 @@
 
 > **mock provider 的语义(测试必须知道)**:
 > `ZHUYE_MOCK_SCRIPT` 是 JSONL,**每次模型调用消费一行**
-> (mock.rs:163 `script.pop_front()`);脚本耗尽回退
+> (mock.rs:291 `script.lock().pop_front()`);脚本耗尽回退
 > `Hello from mock LLM!`(v0.1.8 起加长为自带「zhuye mock 固定回复」标记
 > 的文案,防只断言非空的假绿)。一次用户提交会让引擎**多次**调用模型
 > (实测 4 次),所以:
@@ -336,7 +339,7 @@
 
 ---
 
-## 3. CLI 子命令(15 个,不含 help)
+## 3. CLI 子命令(18 个二级子命令,分属 6 个顶层子命令,不含 help)
 
 | 子命令 | 参数矩阵(bash) | 语义断言(Python) |
 |---|---|---|
@@ -369,26 +372,26 @@
 
 | 能力 | 接线位置 | 黑盒可观测点 |
 |---|---|---|
-| 内置工具(18 个) | `bootstrap.rs:119-142` | `✓ <tool> (<N>ms)` 行 |
-| Task / Team 工具 | `bootstrap.rs:168` | `/tasks` 面板的 Tasks 分区 |
-| Skills 工具 | `bootstrap_wiring.rs:313-320` | `/skills`(当前未接线) |
-| Session note 工具 | `bootstrap_wiring.rs:332-334` | 工具行 |
+| 内置工具(默认门控注册 27 个) | `bootstrap.rs:172-190`(单一事实源 `register_builtin_tools_with_gates`) | `✓ <tool> (<N>ms)` 行 |
+| Task / Team 工具 | `bootstrap.rs:233`(`zhuye_task::register_task_tools`) | `/tasks` 面板的 Tasks 分区 |
+| Skills 工具 | `bootstrap_wiring.rs:337-344` | `/skills`(当前未接线) |
+| Session note 工具 | `bootstrap_wiring.rs:371-373` | 工具行 |
 | Preference 工具 + Persona 注入(F19,指针 2eb2937) | `bootstrap_wiring.rs::build_m4`(`M4Deps` persona 三字段 + `zhuye_exec::PreferenceTool`)+ `cli/preference.rs`(审批门用户侧) | 工具行 + `preferences.json` 落盘 + 注入循环(T12/T13/W17/C13–C15) |
 | Memory 工具(指针 df4081d 批补缺口) | `build_m4` 经 `zhuye_memory::bootstrap_stack` + `zhuye_exec::MemoryTool::with_editor(...).with_session(...)` | 工具行 `✓ memory`;`/memory` slash 与模型读写同一 store(兼容 `ZHUYE_MEMORY_BACKEND=sqlite`) |
 | `[sandbox]` 执行面(指针 df4081d 批补缺口) | `bootstrap.rs` `OsSandbox::resolve` → `with_sandbox_default/writable/network` | `[sandbox]` 配置实际约束命令执行(此前只桥接 env 供 /status 展示);启动日志 `[sandbox] resolved` |
 | `[model].reasoning_effort` + `[routing.main.complexity]` 分级路由(同批补缺口) | `with_initial_effort` + `with_effort_model_routes` | 配置的初始思考强度与 effort→模型映射生效(此前死配置);`/effort` 可运行时覆盖 |
 | tool-defer 门控 + models.dev 目录刷新(同批补缺口) | `cfg.tool_defer_enabled = gates.tool_defer` + `zhuye_llm::refresh_if_stale` 后台任务 | 显式启用 tool-defer 插件不再落空;`/model` 清单窗口/档位信息按 TTL 保鲜(mock / `ZHUYE_MODELS_DEV_REFRESH=0` 跳过) |
 | MCP 注册竞态收拢 + 热重载重建守卫(指针 e5079d9 / df4081d 镜像) | `bootstrap_wiring.rs::sync_mcp_server_tools`(串行循环对账)+ `config_reload.rs::registry_cfg_changed` 守卫(单测锚定) | 启动与 list_changed 并发不再复活已下线工具;改 `[hooks]` 等无关段不再空重建连接池 |
-| 子代理 `call_<role>` | `bootstrap_wiring.rs:487-511` | `/subagents` 面板 + `[子代理 <role>]` 通知 |
-| MCP 资源 / Prompts 工具 | `bootstrap.rs:392-407` | `/mcp` 面板 |
-| Plan 工具组 | `bootstrap.rs:130-140` | Plan 审批条 + `.zhuye/plan/*.md` |
-| LSP 工具 | `bootstrap_wiring.rs:691-693` | `LSP server 'x' started` 通知 |
-| 插件能力 | `bootstrap.rs:409-426` | `Plugin 'x' loaded (…)` 通知 + `/plugin` 面板 |
+| 子代理 `call_<role>` | `bootstrap_wiring.rs:498-586`(`build_m5` / `CallSubAgentTool`) | `/subagents` 面板 + `[子代理 <role>]` 通知 |
+| MCP 资源 / Prompts 工具 | `bootstrap.rs:549-564` | `/mcp` 面板 |
+| Plan 工具组 | 随内置工具单一事实源注册(`bootstrap.rs:185`) | Plan 审批条 + `.zhuye/plan/*.md` |
+| LSP 工具 | `bootstrap_wiring.rs:810+`(`bootstrap_lsp`) | `LSP server 'x' started` 通知 |
+| 插件能力 | `bootstrap.rs:566-583`(`bootstrap_plugins`) | `Plugin 'x' loaded (…)` 通知 + `/plugin` 面板 |
 | Telemetry | `bootstrap_wiring.rs:75-129` | `~/.zhuye/traces/` 产物 + `traces spans` |
 | 压缩 | `bootstrap.rs` + `zhuye-compact` | `🗜 已压缩上下文:…` 通知 |
 | 权限模式 | `Op::CyclePermissionMode` | HUD `[prompt]` / `[plan]` 段 |
 | 工具参数流(`ToolCallArgsDelta`) | `tui/conversion.rs` + `adapter.rs` | 调用行参数摘要 `✓ glob (…) · *.rs` |
-| 会话恢复回放(任意日期 + 轮转副本 + 双 id) | `resume.rs::replay_all`(`zhuye_rollout::reader::replay`) | 旧日期会话 `--resume` 历史回填 + 续写原文件(P8);按内部 session id 恢复(P9) |
+| 会话恢复回放(任意日期 + 轮转副本 + 双 id) | `resume.rs::replay_all`(:32,`zhuye_rollout::reader::replay`) | 旧日期会话 `--resume` 历史回填 + 续写原文件(P8);按内部 session id 恢复(P9) |
 | 路由事件(failover / 冷却 / 跨模型降级) | `tui/conversion.rs` + `views/routing_status.rs` | `↻ 路由切换 · main: …` / `↘ 模型降级 · …` 通知行 |
 | 目标模式状态快照 | `tui/mod.rs`(`AgentThread::goal_snapshot`) | `/goal` 无参 → `目标模式 · 进行中` + 进度行 |
 | provider 模型清单 + 免费判定 | `zhuye_config::fetch_catalog` + `zhuye_llm::model_catalog` | `/model` 无参 → 清单行 + `免费` / `免费?` 标记 |
@@ -409,21 +412,22 @@
 ## 5. 已知产品限制(测试断言当前行为,防退化)
 
 - **大部分 slash 命令未接线**:枚举通道的 `dispatch_slash_command` 只实现了
-  少数命令,其余落到「尚未接入分发」兜底(36 条)。这是**当前构建的真实
-  状态**,不是测试缺陷。
-- **8 个弹层运行时不可达**(O11):渲染代码 + Rust 单测都在,但命令到不了。
+  少数命令,其余落到「尚未接入分发」兜底(33 条,另有 `/skills` / `/hooks` 与
+  带参 `/side` / `/btw` 输出独立「未接入」文案)。这是**当前构建的真实状态**,不是测试缺陷。
+- **9 个弹层运行时不可达**(O11):渲染代码 + Rust 单测都在,但命令到不了。
 - **`/theme` `/keymap` `/statusline` 等的配置持久化是桩**
   (`tui_core/legacy_core.rs:362-372` 的 `ConfigEditsBuilder`):`/theme` 的
   apply 只回写内存态并提示「display only」。
-- **feature flag 恒全关**(`crate_stubs/features.rs:22-31`):15 个 flag 的
+- **feature flag 恒全关**(`crate_stubs/features.rs:22-31`):17 个 flag 的
   `is_enabled` 恒 `false`,且**没有任何切换途径**(不读 config / env / CLI)。
 - **`crate_stubs/` 桩族(`login.rs` / `cloud_config.rs` / `models_manager.rs` /
   `connectors.rs` / `core_plugins.rs`)都是桩**:鉴权只有 API key 一条路径。
 - **`tui_core/chatwidget/` 整体不可达**:live TUI 只用 `tui_core` 的呈现
   原语;模型弹窗 / service tier / onboarding 都在未接线路径上。
   `tui_core/app.rs:1-5` 自述是「桩」。
-- **鼠标完全未接入**:全 crate 无 `EnableMouseCapture`,`Event::Mouse`
-  被 `handle_event` 的兜底分支静默吞掉。
+- **鼠标支持为 opt-in**(F49,`ZHUYE_TUI_MOUSE` / `[tui] mouse` 配置,默认
+  关):开启后滚轮/点击事件经 `handle_event` 消费;默认态鼠标序列无副作用
+  (O12 反向门禁锁定)。正向交互用例未设(哑 pty 无法开启捕获后仍可靠注入)。
 - **行首空格不阻止已知命令被解析**:`validate_submission` 的
   `input_starts_with_space` 只影响「未知命令」的拦截;legacy 通道的
   `dispatch_slash` 入口做了 `trim()`,所以 `" /clear"` 仍会弹二次确认。
@@ -440,9 +444,8 @@
   共享 `reader::replay` 具备同等定位能力(任意日期桶 + 轮转副本合并 +
   文件名/内部 id 双入口),workaround 已删除、消费点回归共享实现
   (P8、P9),恢复后的写入也续写原日期目录的原文件(writer 侧同步修复)。
-- **Shift+Tab 实际是三态循环**(Auto → AcceptEdits → Plan → Auto):
-  `keymap.rs` 注释宣称五模式(含 Prompt / Bypass),但循环到不了后两者
-  (K1 锁定,见 §6 D11)。
+- **Shift+Tab 是三段工作模式循环**(Auto → Prompt(Ask) → Plan → Auto,
+  核心 81776217 起,见 §6 D11;K1 锁定)。
 - **坏 `config.toml` 静默回落默认配置**:解析失败无任何用户可见告警,
   TUI 照常启动(W9 锁定「不崩」,见 §6 D9)。
   → **已修**:bootstrap 启动前显式体检 config.toml,解析失败即在终端打印
@@ -454,20 +457,20 @@
 
 | # | 缺陷 | 证据 | 状态 |
 |---|---|---|---|
-| D1 | **`session show` 对真实会话的消息预览恒为空**:`preview_message_body` 只认 `content` 为字符串 / `{text}` 对象,认不出 v1.2 起的 **ContentBlock 数组**形态 —— 而那正是引擎的实际落盘形态 | `crates/zhuye-cli/src/cli/session.rs:607`(修复前) | **已修**(`crates/zhuye-cli/src/cli/session.rs:607-641` + 4 条单测)。同款缺陷在 submodule `zhuye-cli` 亦存在,未同步修复 |
+| D1 | **`session show` 对真实会话的消息预览恒为空**:`preview_message_body` 只认 `content` 为字符串 / `{text}` 对象,认不出 v1.2 起的 **ContentBlock 数组**形态 —— 而那正是引擎的实际落盘形态 | `crates/zhuye-cli/src/cli/session.rs:686`(修复前) | **已修**(`crates/zhuye-cli/src/cli/session.rs:686-713` + 4 条单测)。同款缺陷在 submodule `zhuye-cli` 亦存在,未同步修复 |
 | D2 | **未知 slash 命令的拒绝提示被丢弃**:`chat_composer.rs:2801-2806` 发出的 `AppEvent::InsertHistoryCell("Unrecognized command '/x'")` 没有消费方(`ComposerInput::handle_app_events` 只处理 `StartFileSearch`),`src/tui/mod.rs` 也从不调 `take_app_events` | `tui_core/public_widgets/composer_input.rs:483-493` | 未修(记录)。用户只看到「输入还在框里、没发出去」 |
-| D3 | **`TurnAborted` 与 `TurnComplete` 折叠**:协议两者都映射 `UiEventKind::TurnCompleted`,屏幕无法区分「正常结束」与「被 Esc/Ctrl-C 中断」 | `tui/conversion.rs:53-54` | 未修(记录)。只能靠中断瞬间的 `⏹ 已发送中断请求…` notice 间接区分 |
-| D4 | **4 个协议事件被静默丢弃**:`McpToolInvoked` / `PermissionBubble` / `ConfigReloaded` / `CollabMessage` / `Routing` 在 `convert_event` 里返回 `None`,屏幕无任何痕迹 | `tui/conversion.rs:226-241` | 未修(记录) |
-| D5 | **picker 的 `Nop` 键位不吞键**:在 image/keymap/statusline/theme/skills_hub 里按 `j`/`k` 既移动选择又往 composer 输入框打字;keymap / skills_hub / statusline 的 `Enter` 也是 `Nop`(会提交草稿) | `tui/mod.rs:2594, 2721, 2737, 2772, 2788, 2804, 2848` | 未修(记录)。本套件一律用 `Esc` 关闭弹层以规避 |
+| D3 | **`TurnAborted` 与 `TurnComplete` 折叠**:协议两者都映射 `UiEventKind::TurnCompleted`,屏幕无法区分「正常结束」与「被 Esc/Ctrl-C 中断」 | `tui/conversion.rs:56-57` | 未修(记录)。只能靠中断瞬间的 `⏹ 已发送中断请求…` notice 间接区分 |
+| D4 | **5 个协议事件被静默丢弃**:`ToolExecutionRequest` / `ShutdownComplete` / `PermissionBubble` / `CollabMessage` / `McpToolInvoked` 在 `convert_event` 里返回 `None`,屏幕无任何痕迹(`ConfigReloaded` 与 `Routing` 此后已接线为 Notice / 事件臂;另有 `SideChannelStatus` :238、`TaskBudgetSnapshot` :332、`SubmissionClosed` :377 属查询应答 / 遥测 / serve 专用有意忽略,均不在本条) | `tui/conversion.rs:294, 321` | 未修(记录) |
+| D5 | **picker 的 `Nop` 键位不吞键**:在 image/keymap/statusline/theme/skills_hub 里按 `j`/`k` 既移动选择又往 composer 输入框打字;keymap / skills_hub / statusline 的 `Enter` 也是 `Nop`(会提交草稿) | `tui/mod.rs:3122, 3208, 3249, 3265, 3300, 3316, 3332, 3376` | 未修(记录)。本套件一律用 `Esc` 关闭弹层以规避 |
 | D6 | **`ZHUYE_TUI_UPDATE_CHECK` 无人读取**:旧 harness 设它以屏蔽启动期更新探测,但本 fork 的 `update_action.rs:29-33` 恒返回 `None` | `crates/zhuye-cli/src/tui_core/update_action.rs:29-33` | 未修(记录)。无害,但属残留 |
-| D7 | **mock provider 一次提交触发多次模型调用**:实测 4 次,导致脚本行与最终落盘的 assistant 消息不是一一对应 | `zhuye-agent/crates/abilities/zhuye-llm/src/providers/mock.rs:163` | 引擎侧行为,记录 |
+| D7 | **mock provider 一次提交触发多次模型调用**:实测 4 次,导致脚本行与最终落盘的 assistant 消息不是一一对应 | `zhuye-agent/crates/abilities/zhuye-llm/src/providers/mock.rs:291` | 引擎侧行为,记录 |
 | D8 | **`Ctrl+Shift+D` 快捷键在真实终端不可达**:终端无法区分 Ctrl+D 与 Ctrl+Shift+D(同为字节 `0x04`),crossterm 把 `0x04` 解析成 `Char('d') + CONTROL`(**不带 SHIFT**),而 `keymap.rs` 的 `OpenDiff` 分支要求 `CONTROL|SHIFT` —— 该分支永远命中不了,实际落到 `Ctrl+D → Exit` | `crates/zhuye-cli/src/term/keymap.rs:88-94`(要求 SHIFT)vs `:60-65`(Ctrl+D 排除 SHIFT);实测见 `test_overlay.py::test_ctrl_shift_d_is_unreachable_from_a_terminal` | 未修(记录)。diff overlay 的实际入口只有 `/diff` |
 | D9 | ~~**坏 `config.toml` 静默回落**~~:`this is [ not valid toml {{{` 这类非法内容不产生任何用户可见告警,TUI 以默认配置照常启动 —— 用户改了配置却不生效时无从得知 | W9 实证(2026-10):进程存活、无 panic、raw 无 config 相关输出 | **已修**:bootstrap 启动前显式体检 config.toml,解析失败在终端打印 `⚠ 警告:<路径> 解析失败(...)`,仍回落默认配置不挡启动 |
 | D10 | **busy 窗口内的 composer 提交被吞且草稿保留**:回合进行中按 Enter,提交内容不上传也不清框;`/loop stop` 在迭代 busy 窗口内提交即失效,且残留草稿会污染后续输入(与 `/loop` 的自动提交叠加尤其明显) | W5 调试实证(2026-10):第 2 轮触发后立刻 stop 无效,拖到空闲窗口才生效;残留草稿使后续 stop 拼成非法命令 | 未修(记录) |
 | D11 | ~~**Shift+Tab 权限模式循环与注释不符**~~:`keymap.rs` 注释宣称五模式循环,旧实测 HUD 可见循环只有三态 Auto → AcceptEdits → Plan → Auto,Prompt / Bypass 到不了 | K1 实证(2026-10):连续 6 次 Shift+Tab 交替出现 `[accept_edits]`/`[plan]`/无标记 | **已对齐**:核心 81776217 起三段工作模式,轮换即 Auto → Prompt(Ask)→ Plan → Auto(`next_in_ui_cycle`),accept_edits/deny/bubble/bypass 弃用、不进循环;CLI 侧注释与 `/mode` 帮助同步(b905335),K1 锚点已更新 |
 | D12 | **整段输入(paste-burst)会丢字符**:一次 `write` 写入的连续按键被当作 bracketed paste 处理,部分字符被吞 —— 实测 `/demo:hello` → `/emo:hello`、`/plugin` → `/lugin`,表现为 slash 弹窗不弹、命令不被识别 | G 组实证(2026-10):`test_plugin.py` 的 G2/G3/G4 在整组跑时**间歇**失败(单跑恒过),屏上可见缺字;与 submodule 升级无关(升级前后各复现一次,基线代码同样复现) | 未修(记录)。测试侧规避:分两段写入 + `_pump` 让出(G2/G3/G4 已按此改);产品侧 paste-burst 的字符丢弃待定 |
 | D13 | **满载下 Ctrl+G 按键间歇丢失**:套件满载连续跑时 `ctrl+g`(0x07)偶发未被处理 —— 编辑器未拉起、无任何通知、composer 草稿原样保留;单跑稳定复现不了 | K3 / K3b 实证(2026-10-27,合并 submodule `e4560bc` 后):全套件跑复现 2 次(K3+K3b 同批)+ 单跑复现 1 次,随后单跑连 7 次全过;失败批次均在 7 分钟连续 pty 压测的高负载窗口。 ede1639 长驻阻塞读取任务事件循环下出现,基线(每轮 spawn poll 任务)同批次未复现 | 未修(记录)。疑与高负载下 fork 版 crossterm poll/read 或输入通道交接时序有关;复现率低,先挂观察 |
-| D15 | **checkpoint 前缀随 submodule 更名,旧 tag 失联**:`9332aa9` 把 checkpoint 实现收编进 `zhuye_git::checkpoint` 时前缀从 `zhuye-checkpoint:` / `zhuye-cp/` 改名为 `zhuye-checkpoint:` / `zhuye-cp/`;`/checkpoint` 列表按新前缀过滤,**develop 接线前**创建的历史 checkpoint 不再显示、也无法 rewind(提交仍在仓库里,手工 `git reset` 可达) | `zhuye-agent/crates/resources/zhuye-git/src/checkpoint.rs:27-31`;`git tag \| grep zhuye-cp` 可列出失联旧 tag | 未修(记录)。更名是 submodule 的既定口径(烛夜更名),属一次性迁移代价 |
+| D15 | **checkpoint 前缀随 submodule 收编统一,旧 tag 失联**:`9332aa9` 把 checkpoint 实现收编进 `zhuye_git::checkpoint`,前缀统一为引擎侧的 `zhuye-checkpoint:` / `zhuye-cp/`(`checkpoint.rs:28-31`);`/checkpoint` 列表按该前缀过滤,**develop 接线前**创建的历史 checkpoint 不再显示、也无法 rewind(提交仍在仓库里,手工 `git reset` 可达) | `zhuye-agent/crates/resources/zhuye-git/src/checkpoint.rs:28-31`;`git tag` 可对照新前缀 `zhuye-cp/` 排查历史失联旧 tag | 未修(记录)。更名是 submodule 的既定口径(烛夜更名),属一次性迁移代价 |
 | D14 | **套件入口二进制新鲜度缺陷(假绿通道)**:`run_all.sh` / `functional/run.sh` 旧写法「release 二进制不存在才构建」,submodule 指针升级后旧二进制继续冒充新行为 —— v0.1.8 升级实证:本地与 CI macos job 全绿,唯 ubuntu(缓存冷、真重建)暴露行为回归 | `tests/run_all.sh:29-33`(修复前);复盘见 §T 组 mock 语义段 | **已修**:入口统一 `ensure_release_binary`(tests/lib.sh),每次 `cargo build --release --locked` 增量校验;外部 `ZHUYE_CLI_BIN` 覆盖时旁路信任 |
 | D16 | **MCP elicitation 无交互面,请求即时取消**:v1.x 起 MCP server 可经 `elicitation/create` 请求用户输入(form 表单 / url 引导),TUI 尚无表单 UI —— 宿主装配侧按 fail-closed 立即以 `cancel` 回执(不让 server 干等 exec 同款 300s TTL),屏幕仅 Notice 提示「谁在请求、请求什么、已取消」 | `bootstrap_wiring.rs`(Elicitation 臂,指针 e246299)+ `tui/conversion.rs` McpElicitation 臂(单测锚定) | 未修(记录)。补表单 UI 时改为登记 `approval_context.mcp_elicitations` 共享表 + TTL 兜底(对齐 exec `bootstrap_m6`,crate 篇契约 11) |
 | D17 | **resume 回填历史被 banner 点阵画挤出 34 行视口,首行历史假红**:恢复屏幕总高 = 回填历史 + 雄鸡点阵画(14 行)+ banner + composer ≈ 35 行 > 夹具 110×34,顶部用户消息行滚出屏顶 —— `test_session.py` 的 P3/P4/P8/P9 四条 resume 回填断言(断言用户消息在屏上)恒红;2026-11-28 定位:回填数据链路(preload/coalesce/渲染)完好,纯属视口高度问题,与 submodule 指针无关(新旧指针 A/B 同样失败) | 76667d4 提交信息「功能覆盖层 228 通过 + 4 失败为既有 banner 视口问题」;逐行屏幕 dump:第 0 行为用户单元尾随空行,第 1 行起为 assistant 行;engine 分片落盘 + `coalesce_turn_messages` 使同回合多条模型回复拼为一条长 assistant 行(引擎 D7),较旧行为多 3 行 | **已修**:恢复场景(-c / `--resume` 有回填历史,`prior_messages` 非空)收起点阵画 —— 恢复屏幕属于历史,点阵画是首屏装饰;全新启动 banner 照常(B1 / B2 / B2a 锚定不受影响)。P3 / P4 / P8 / P9 转绿,功能覆盖层回到全绿(`tui/mod.rs` banner push 加 `prior_messages.is_empty()` 条件,注释含修复说明) |
@@ -479,9 +482,9 @@
 
 | 文件 | 规模 |
 |---|---|
-| `functional/test_slash.py` | 96 条(89 行命令矩阵覆盖 86 条命令 + 7 条独立用例) |
+| `functional/test_slash.py` | 98 条(90 行命令矩阵覆盖 87 条命令 + 8 条独立用例) |
 | `functional/test_overlay.py` | 20 条(10 条可达弹层 + 9 条不可达弹层反向门禁 + 1 条鼠标反向门禁) |
-| `functional/test_boot.py` | 15 条(含 2 条全屏模式 + 3 条 model 解析) |
+| `functional/test_boot.py` | 16 条(含 2 条全屏模式 + 3 条 model 解析) |
 | `functional/test_flow.py` | 19 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入) |
 | `functional/test_turn.py` | 15 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
@@ -492,7 +495,8 @@
 | `functional/test_plugin.py` | 6 条(G1–G4 插件 e2e 依赖示例插件,缺失 SKIP;G5/G6 门控恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 7 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现) |
-| **能力覆盖层合计** | **233 条** |
+| `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
+| **能力覆盖层合计** | **250 条** |
 | `rust/cli_core.sh` | 74 断言(含退出码;含 F19 preference 参数面) |
 | `rust/cli_modules.sh` | 56 断言(含退出码) |
 | `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
@@ -520,7 +524,7 @@
 - **resize 后的具体版面**:V8 断言锚点仍可见,不断言行列位置。
 - **终端能力分支**(kitty 图形协议 / sixel 图片 / OSC 9 通知 / 真实
   alt-screen 语义):依赖真实终端;B11/B12 只验 `ESC[?1049h/l` 序列发出。
-- **鼠标正向交互**:鼠标整体未接入,O12 只做反向门禁。
+- **鼠标正向交互**:鼠标支持为 opt-in(F49,默认关),哑 pty 开启捕获后无法可靠注入交互事件,O12 仅锁定默认态鼠标序列无副作用的反向门禁。
 - **vendored 上游测试(约 760 条)**:受 feature `tui-upstream-tests` 门控,
   且测的是**运行时不可达**的 `tui_core/bottom_pane` / `chatwidget` 一族,
   不宜当作「已覆盖」。

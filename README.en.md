@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml/badge.svg)](https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%20%7C%20edition%202024-orange.svg)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/rust-1.89%20%7C%20edition%202024-orange.svg)](Cargo.toml)
 
 An interactive terminal client for ZhuYe (烛夜), designed for terminal-based AI agent workflows, built on [ratatui](https://github.com/ratatui-org/ratatui).
 
@@ -50,7 +50,7 @@ make run
 ./target/release/zhuye-cli
 ```
 
-The Rust toolchain is pinned by `rust-toolchain.toml` (stable, MSRV 1.85, edition 2024).
+The Rust toolchain is pinned by `rust-toolchain.toml` (stable, edition 2024; MSRV 1.89 is declared as `rust-version` in the root `Cargo.toml`).
 
 ## TUI Command-Line Flags
 
@@ -62,7 +62,7 @@ zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # Examples
-zhuye-cli "refactor this module for me"   # launch with an initial prompt
+zhuye-cli --prompt "refactor this module for me"  # launch with an initial prompt
 zhuye-cli --resume sess_abc123            # resume a specific session
 zhuye-cli -c                              # continue the last session
 zhuye-cli -r 2                            # resume the 2nd most recent session

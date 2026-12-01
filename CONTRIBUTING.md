@@ -43,7 +43,7 @@ python3 tests/tools/coverage_audit.py --strict   # 覆盖自审
 
 - `./tests/run_all.sh functional` 起真实的 `zhuye-cli` 进程，用 pty +
   屏幕快照断言「用户真的看到了什么、真的落了什么盘」，并覆盖全部
-  84 条 slash 命令的运行时结局。详见 [tests/README.md](tests/README.md)。
+  87 条声明的 slash 命令的运行时结局。详见 [tests/README.md](tests/README.md)。
 - `coverage_audit.py` 从 Rust 源码解析出声明的 slash 命令，与测试矩阵做
   差集 —— **新增命令忘了加用例，这里直接失败**。改 slash 命令时，
   `tests/functional/test_slash.py` 的 `MATRIX` 要同步补一行。
@@ -148,7 +148,7 @@ git add zhuye-agent && git commit            # 指针与代码适配一起提交
 
 ## 发布前审查
 
-发版前跑一次全量审查，覆盖**编译面 + 行为面 + 覆盖自审**：
+发版前跑一次全量审查，覆盖**编译面 + 行为面 + 全链路网关 + 覆盖自审**：
 
 ```bash
 make release-check
@@ -157,8 +157,9 @@ make release-check
 它依次执行：
 
 1. `./tests/run_all.sh` —— Rust 编译面（`cargo test` / `clippy -D warnings` /
-   `fmt` / `doc`）+ 能力覆盖层（真二进制 + pty 的 215 条行为断言 + CLI 参数矩阵）；
-2. `tests/tools/coverage_audit.py --strict` —— 确认「声明的 slash 命令」
+   `fmt` / `doc`）+ 能力覆盖层（真二进制 + pty 的 250 条收集用例，其中 4 条差分场景默认 SKIP，+ CLI 参数矩阵）；
+2. `./tests/run_all.sh e2e-gateway` —— 真实 HTTP/SSE 全链路网关门禁（本地假 provider，8 组 20 场景，零 token）；
+3. `tests/tools/coverage_audit.py --strict` —— 确认「声明的 slash 命令」
    全部有行为级用例。
 
 三者任一失败即**不应发版**。功能覆盖矩阵（含已知产品限制、已知缺陷、

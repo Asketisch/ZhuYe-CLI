@@ -40,7 +40,7 @@ zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # Examples
-zhuye-cli "refactor this module for me"   # launch with an initial prompt
+zhuye-cli --prompt "refactor this module for me"  # launch with an initial prompt
 zhuye-cli --resume sess_abc123            # resume a specific session
 zhuye-cli -c                              # continue the last session
 zhuye-cli -r 2                            # resume the 2nd most recent session

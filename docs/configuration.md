@@ -37,7 +37,7 @@ zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # 示例
-zhuye-cli "帮我重构这个模块"        # 直接带 prompt 启动
+zhuye-cli --prompt "帮我重构这个模块"  # 直接带 prompt 启动
 zhuye-cli --resume sess_abc123     # 恢复指定 session
 zhuye-cli -c                       # 继续上一次会话
 zhuye-cli -r 2                     # 恢复最近第 2 个 session

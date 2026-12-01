@@ -8,7 +8,7 @@
 
 本 crate 是 ZhuYe 的 TUI 表现层(lib `zhuye_cli` + thin binary `zhuye-cli`),引擎
 (AgentThread / StateGraph / 工具 / 协议)全部经 path 依赖来自 `zhuye-agent/` submodule。
-src/ 约 497 个 `.rs`、18 万行,其中 `tui_core/` 约占 82% —— 真正的"层"在 src 模块
+src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正的"层"在 src 模块
 目录,不在 `crates/*`。全局约定见根 [AGENTS.md](../../AGENTS.md),验证矩阵
 单点在 [tests/AGENTS.md](../../tests/AGENTS.md)。
 
@@ -18,10 +18,10 @@ src/ 约 497 个 `.rs`、18 万行,其中 `tui_core/` 约占 82% —— 真正�
 |---|---|---|
 | `src/tui/`(mod.rs + conversion.rs) | 事件循环、按键路由、slash 枚举通道分发 | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
 | `src/events.rs` + `src/adapter.rs` | UiEvent / UiState 状态机、协议事件投影(契约与事件循环内聚,归 tui 篇) | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
-| `src/tui_core/` | vendored 上游呈现原语(占 src 约 82%) | [src/tui_core/AGENTS.md](src/tui_core/AGENTS.md) |
+| `src/tui_core/` | vendored 上游呈现原语(占 src 约 81%) | [src/tui_core/AGENTS.md](src/tui_core/AGENTS.md) |
 | `src/history_render.rs` + `src/history_render/` | 历史行渲染、statusline、slash legacy 通道 | [src/history_render/AGENTS.md](src/history_render/AGENTS.md) |
 | `src/cli/` + `src/bin/main.rs` | headless 子命令与 clap 路由 | [src/cli/AGENTS.md](src/cli/AGENTS.md) |
-| `src/picker/` | overlay 选择器(keymap / theme / model / traces 等 12 个) | 本篇 §picker |
+| `src/picker/` | overlay 选择器(checkpoint / copy-history / fork-rewind / image / keymap / mcp / plugin / skills-hub / statusline / theme / traces,共 11 个) | 本篇 §picker |
 | 桩层:`protocol_compat/`、`app_server_protocol/`、`config_compat/`、`app_server_client.rs`、`crate_stubs/`、`compat/` | 上游 crate 类型与本地桩的声明面,供 tui_core 消费 | 本篇 §桩层 |
 | `src/utils/` | 通用辅助函数族(原 src 根 `utils_*.rs` 12 个) | 本篇 |
 | `src/term/` | 终端基础设施(terminal / terminal_probe / viewport / keymap / theme) | 本篇 |
@@ -33,7 +33,7 @@ src/ 约 497 个 `.rs`、18 万行,其中 `tui_core/` 约占 82% —— 真正�
 1. **根 `[workspace.dependencies]` 必须完整声明**:嵌套 workspace 下核心 crate 的
    `workspace = true` 继承会解析到本仓库根清单(根篇关键约束 1)。升级 submodule 或
    核心 crate 新增依赖时同步补声明,缺一条即 manifest 加载失败。
-2. **`[patch.crates-io]` 固定 nornagon fork rev**(根 `Cargo.toml:183-185`,crossterm
+2. **`[patch.crates-io]` 固定 nornagon fork rev**(根 `Cargo.toml:191-193`,crossterm
    `87db8bfa…` / ratatui `9b2ad12…`):fork 暴露官方版没有的 unstable features,
    `tui_core/custom_terminal.rs` 与 `insert_history.rs` 深度依赖,不得改回 crates.io 官方版。
 3. **feature 面只有 `tui-upstream-tests`**(声明于 `Cargo.toml:15-20`):
@@ -141,7 +141,7 @@ model_provider_info / models_manager / otel / plugin / rollout / state),兜上�
 ## picker/
 
 overlay 选择器(checkpoint / copy-history / fork-rewind / image / keymap / mcp /
-plugin / skills-hub / statusline / theme / traces 等),`picker/mod.rs:1-4`:由
+plugin / skills-hub / statusline / theme / traces,共 11 个),`picker/mod.rs:1-4`:由
 `tui/mod.rs::draw` 叠加调用,依赖 tui_core + adapter / events。各 picker 的
 **标题字面量**是 `tests/tools/coverage_audit.py` 的解析输入之一,改标题前先看
 [tests/AGENTS.md](../../tests/AGENTS.md)。

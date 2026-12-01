@@ -13,7 +13,7 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 
 | 入口 | 语义 | 落点 |
 |---|---|---|
-| `functional`(默认之一) | 能力覆盖层 + Rust 参数面:真二进制 + pty 行为断言 | `functional/run.sh` → `rust/run.sh` |
+| `functional`(默认之一) | 能力覆盖层 + CLI 参数面:真二进制 + pty 行为断言(pytest)与参数矩阵脚本 | `functional/run.sh`(pytest + 直调 `rust/cli_core.sh` / `cli_modules.sh` / `build_tooling.sh`,不含 cargo 编译面) |
 | `rust`(默认之一) | cargo test / clippy / fmt / doc 四件套 + CLI 参数矩阵 | `rust/run.sh` |
 | `audit`(默认之一) | 覆盖自审:slash 命令 × 矩阵差集 | `tools/coverage_audit.py --strict` |
 | `e2e-gateway` | 真实 HTTP/SSE 全链路网关门禁(本地假 provider,8 组 20 场景,零 token,进 CI) | `e2e_gateway/run.sh` → `live/cli_e2e.sh` |

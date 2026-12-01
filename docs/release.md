@@ -7,7 +7,7 @@
 
 ## 1. 发版前审查
 
-发版前跑一次全量审查,覆盖**编译面 + 行为面 + 覆盖自审**:
+发版前跑一次全量审查,覆盖**编译面 + 行为面 + 全链路网关 + 覆盖自审**:
 
 ```bash
 make release-check
@@ -17,7 +17,9 @@ make release-check
 
 1. `./tests/run_all.sh` —— Rust 编译面(`cargo test` / `clippy -D warnings` /
    `fmt` / `doc`)+ 能力覆盖层(真二进制 + pty 的行为断言 + CLI 参数矩阵);
-2. `tests/tools/coverage_audit.py --strict` —— 确认「声明的 slash 命令」
+2. `./tests/run_all.sh e2e-gateway` —— 真实 HTTP/SSE 全链路网关门禁(本地假
+   provider,8 组 20 场景,零 token);
+3. `tests/tools/coverage_audit.py --strict` —— 确认「声明的 slash 命令」
    全部有行为级用例。
 
 三者任一失败即**不应发版**。审查与打包是两步:先 `make release-check`,
