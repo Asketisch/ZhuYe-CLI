@@ -77,6 +77,7 @@ zhuye-rollout  = { workspace = true }
 zhuye-telemetry = { workspace = true }
 zhuye-agent-def = { workspace = true }
 zhuye-plugin   = { workspace = true }
+zhuye-model-routing = { workspace = true }
 zhuye-ast      = { workspace = true }
 # v0.1.8-develop 接线:git 能力族(checkpoint / 分支 PR 探测 / 指令解析)
 # 与共享文件系统原语(原子写)由 submodule 提供,本仓库删除本地实现。

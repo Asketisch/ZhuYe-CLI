@@ -28,6 +28,8 @@ Workspace-local files (not part of user data):
 |------|------|
 | `<workspace>/.zhuye/plan/<name>.md` | Plan mode drafts (written by PlanWrite, read by ExitPlanMode) |
 | `<workspace>/.zhuye/prompts/*.md` | Session prompt layers (listed / switched via `/prompt`; `/prompt reload` rescans after edits) |
+| `<workspace>/.zhuye/commands/*.md` | Workspace-local custom slash commands (merged with `~/.zhuye/commands/*.md`) |
+| `<workspace>/.zhuye/permissions.toml` | Workspace-level permission persistence store (takes precedence over user store) |
 
 ## 2. CLI Flags
 
@@ -36,7 +38,7 @@ Launching without a subcommand starts the TUI. Common flags (see
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
-            [--plan-mode] [--fullscreen] [--auto-root]
+            [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # Examples
@@ -45,6 +47,7 @@ zhuye-cli --resume sess_abc123            # resume a specific session
 zhuye-cli -c                              # continue the last session
 zhuye-cli -r 2                            # resume the 2nd most recent session
 zhuye-cli --plan-mode                     # start in Plan mode
+zhuye-cli --full-auto                     # full-auto mode (Bubble, auto-approves non-critical ops; alias --yolo)
 zhuye-cli --fullscreen                    # alternate-screen fullscreen (also ZHUYE_CLI_FULLSCREEN=1)
 zhuye-cli --cwd /path/to/project          # set the working directory
 ```

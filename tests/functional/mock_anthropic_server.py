@@ -250,6 +250,22 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.request_keys.append(api_key)
         with self.server.request_model_lock:
             self.server.request_models.append(str(req.get("model", "")))
+        exhausted = api_key in self.server.exhausted_keys
+        if exhausted:
+            payload = json.dumps(
+                {
+                    "error": {
+                        "message": "Insufficient Balance",
+                        "code": "insufficient_balance",
+                    }
+                }
+            )
+            self.send_response(402)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload.encode())))
+            self.end_headers()
+            self.wfile.write(payload.encode())
+            return
         rate_limited = api_key in self.server.rate_limit_keys or (
             str(req.get("model", "")) in self.server.rate_limit_models
         )
@@ -350,6 +366,7 @@ class _Server(ThreadingHTTPServer):
         state: ScriptState,
         rate_limit_keys: set[str],
         rate_limit_models: set[str],
+        exhausted_keys: set[str],
     ):
         # _Handler 在响应阶段读 self.server.delay / self.server.state,
         # 两者必须挂在 httpd 实例上(而非外层包装对象)。
@@ -361,6 +378,7 @@ class _Server(ThreadingHTTPServer):
         self.request_models: list[str] = []
         self.request_model_lock = threading.Lock()
         self.rate_limit_models = rate_limit_models
+        self.exhausted_keys = exhausted_keys
         super().__init__(addr, _Handler)
 
 
@@ -381,6 +399,7 @@ class MockAnthropicServer:
         script_file: str = "",
         rate_limit_keys: set[str] | None = None,
         rate_limit_models: set[str] | None = None,
+        exhausted_keys: set[str] | None = None,
     ):
         self.state = ScriptState(load_script(script_file))
         self._httpd = _Server(
@@ -389,6 +408,7 @@ class MockAnthropicServer:
             self.state,
             rate_limit_keys or set(),
             rate_limit_models or set(),
+            exhausted_keys or set(),
         )
         self._thread = threading.Thread(
             target=self._httpd.serve_forever, name="mock-anthropic", daemon=True

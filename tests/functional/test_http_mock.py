@@ -358,3 +358,116 @@ def test_dynamic_free_model_resolves_from_real_openai_catalog(sandbox, monkeypat
             assert not s.has_panic()
     finally:
         _stop_server(server)
+
+
+def test_http_402_wallet_exhaustion_fails_over_to_fallback_group(sandbox, monkeypatch) -> None:
+    """H8 主组 402 insufficient_balance → 配额耗尽提示 + 跨组模型降级成功收尾(smart-switch)。"""
+    server = MockAnthropicServer(port=0, exhausted_keys={"sk-drained"})
+    try:
+        (sandbox.home / ".zhuye" / "config.toml").write_text(
+            "[active]\n"
+            'group = "group-a"\n'
+            "\n"
+            "[[model_group]]\n"
+            'id = "group-a"\n'
+            'endpoint = "anthropic"\n'
+            f'base_url = "{server.base_url}"\n'
+            'api_key = "sk-drained"\n'
+            'model = "primary-wallet"\n'
+            "\n"
+            "[[model_group]]\n"
+            'id = "group-b"\n'
+            'endpoint = "openai"\n'
+            f'base_url = "{server.base_url}"\n'
+            'api_key = "sk-backup"\n'
+            'model = "backup-wallet"\n'
+            "\n"
+            "[routing.main]\n"
+            'primary = "group-a/primary-wallet"\n'
+            'fallbacks = ["group-b/backup-wallet"]\n'
+        )
+        monkeypatch.delenv("ZHUYE_MODEL", raising=False)
+        with TuiSession(sandbox) as s:
+            s.wait_boot(timeout=30)
+            s.type_text("H8_WALLET_PROBE")
+            s.key("enter")
+            txt = s.wait_text("OPENAI MOCK REPLY", timeout=40)
+            assert "配额耗尽" in txt or "配额耗尽" in s.raw_output(), (
+                f"402 耗尽应显示配额耗尽提示:\n{txt[-800:]}"
+            )
+            assert "模型降级" in txt or "模型降级" in s.raw_output(), (
+                f"402 后应显示跨模型降级提示:\n{txt[-800:]}"
+            )
+            models = server.recorded_models()
+            assert "primary-wallet" in models and "backup-wallet" in models, models
+            assert not s.has_panic()
+    finally:
+        _stop_server(server)
+
+
+def test_http_model_routing_plugin_tiers_and_disable_gate(sandbox, monkeypatch) -> None:
+    """H9 `[plugins.config.model-routing]` tiers 自动分级切换,禁用插件后回归单模型。"""
+    server = MockAnthropicServer(port=0)
+    try:
+        (sandbox.home / ".zhuye" / "config.toml").write_text(
+            "[active]\n"
+            'group = "openai"\n'
+            "\n"
+            "[[model_group]]\n"
+            'id = "openai"\n'
+            'endpoint = "openai"\n'
+            f'base_url = "{server.base_url}"\n'
+            'api_key = "sk-tier"\n'
+            'model = "tier-standard"\n'
+            "\n"
+            "[plugins.config.model-routing]\n"
+            "auto_tier = true\n"
+            "hysteresis = 2\n"
+            "models_dev_refresh = false\n"
+            "[plugins.config.model-routing.tiers]\n"
+            'cheap = "openai/tier-cheap"\n'
+            'standard = "openai/tier-standard"\n'
+            'flagship = "openai/tier-flagship"\n'
+        )
+        monkeypatch.delenv("ZHUYE_MODEL", raising=False)
+        with TuiSession(sandbox) as s:
+            s.wait_boot(timeout=30)
+            s.type_text("请重构整个模块架构")
+            s.key("enter")
+            s.wait_text("OPENAI MOCK REPLY", timeout=40)
+            assert "tier-flagship" in server.recorded_models(), (
+                f"架构重构词应触发 flagship tier:{server.recorded_models()}"
+            )
+
+        # 禁用 model-routing 插件后同一复杂提示词不再切换 tier。
+        (sandbox.home / ".zhuye" / "config.toml").write_text(
+            "[active]\n"
+            'group = "openai"\n'
+            "\n"
+            "[[model_group]]\n"
+            'id = "openai"\n'
+            'endpoint = "openai"\n'
+            f'base_url = "{server.base_url}"\n'
+            'api_key = "sk-tier"\n'
+            'model = "tier-standard"\n'
+            "\n"
+            "[plugins]\n"
+            'disabled_plugins = ["model-routing"]\n'
+            "[plugins.config.model-routing]\n"
+            "auto_tier = true\n"
+            "models_dev_refresh = false\n"
+            "[plugins.config.model-routing.tiers]\n"
+            'flagship = "openai/tier-flagship"\n'
+        )
+        before = len(server.recorded_models())
+        with TuiSession(sandbox) as s:
+            s.wait_boot(timeout=30)
+            s.type_text("请重构整个模块架构")
+            s.key("enter")
+            s.wait_text("OPENAI MOCK REPLY", timeout=40)
+            after_models = server.recorded_models()[before:]
+            assert after_models and all(m == "tier-standard" for m in after_models), (
+                f"禁用 model-routing 后不应触发 tier 切换:{after_models}"
+            )
+    finally:
+        _stop_server(server)

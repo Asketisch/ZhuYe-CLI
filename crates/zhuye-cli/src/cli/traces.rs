@@ -12,10 +12,18 @@ use zhuye_telemetry::{
     resolve_traces_dir,
 };
 
+/// 解析 Telemetry 数据目录:优先读 `[telemetry].dir`,未配置则回退默认。
+fn traces_dir_from_config(cfg: &zhuye_config::ZhuyeConfig) -> std::path::PathBuf {
+    cfg.telemetry
+        .as_ref()
+        .and_then(|s| s.dir.clone())
+        .unwrap_or_else(|| resolve_traces_dir(None))
+}
+
 /// `zhuye-cli traces ls [-n <limit>]` —— 列出本地 LLM 调用 session(按最近
 /// 修改 desc,limit 默认 20)。
 pub fn ls(limit: usize) -> anyhow::Result<()> {
-    let base = resolve_traces_dir(None);
+    let base = traces_dir_from_config(&zhuye_config::load_default());
     let files = list_model_io_files(&base);
     if files.is_empty() {
         println!("(no traces found under {})", base.display());
@@ -67,7 +75,7 @@ pub fn ls(limit: usize) -> anyhow::Result<()> {
 /// `zhuye-cli traces show <id>` —— 显示某 session 的逐条 LLM 调用详情。
 /// `id` 可以是完整 UUID 或前 8 字符前缀。
 pub fn show(id: &str) -> anyhow::Result<()> {
-    let base = resolve_traces_dir(None);
+    let base = traces_dir_from_config(&zhuye_config::load_default());
     let path = resolve_model_io_path(&base, id)?;
     let recs = read_model_io_file(&path);
     if recs.is_empty() {
@@ -123,7 +131,7 @@ pub fn show(id: &str) -> anyhow::Result<()> {
 /// 此前 4 个失败路径全部直接返回,失败调用在 telemetry 里完全不可见。
 /// 本命令是其读取侧。
 pub fn spans(id: Option<&str>, days: usize) -> anyhow::Result<()> {
-    let base = resolve_traces_dir(None);
+    let base = traces_dir_from_config(&zhuye_config::load_default());
     render_spans(&base, id, days);
     Ok(())
 }
@@ -324,5 +332,19 @@ mod tests {
         render_spans(base, Some("sess-a"), 7);
         // 无命中(前缀不存在)→ 走空结果分支,不 panic。
         render_spans(base, Some("sess-zzz"), 7);
+    }
+
+    #[test]
+    fn traces_dir_from_config_honors_telemetry_dir() {
+        let mut cfg = zhuye_config::ZhuyeConfig::default();
+        assert_eq!(traces_dir_from_config(&cfg), resolve_traces_dir(None));
+        cfg.telemetry = Some(zhuye_config::TelemetrySection {
+            dir: Some(std::path::PathBuf::from("/tmp/custom-traces")),
+            ..Default::default()
+        });
+        assert_eq!(
+            traces_dir_from_config(&cfg),
+            std::path::PathBuf::from("/tmp/custom-traces")
+        );
     }
 }

@@ -733,9 +733,10 @@ impl ChatComposer {
     }
 
     /// 注入插件命令快照(slash 弹窗补全 / 命令查找 / 提交校验共用)。
-    /// 启动期注入一次;TUI 当前不接 `[plugins]` 热重载,会话内不变。
+    /// 启动期与热重载 `[plugins]` / `[routing]` 后均可调用。
     pub(crate) fn set_plugin_commands(&mut self, commands: Vec<PluginCommandEntry>) {
         self.plugin_commands = commands;
+        self.sync_popups();
     }
 
     pub fn set_goal_command_enabled(&mut self, enabled: bool) {

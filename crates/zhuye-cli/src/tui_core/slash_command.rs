@@ -183,6 +183,7 @@ impl SlashCommand {
             self,
             SlashCommand::Review
                 | SlashCommand::Rename
+                | SlashCommand::Compact
                 | SlashCommand::Plan
                 | SlashCommand::Goal
                 | SlashCommand::Loop

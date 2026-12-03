@@ -236,8 +236,8 @@ pub enum SlashOutcome {
     /// 切换 Vim 模式(由调用方对 composer 执行 toggle_vim_enabled,
     /// 本变体携带新状态供底部状态行回显)。
     ToggleVim { now_enabled: bool },
-    /// 压缩上下文:发送 Op::Compact 到 agent thread,清空历史。
-    Compact,
+    /// 压缩上下文:发送 Op::Compact 到 agent thread,可选附加聚焦指示。
+    Compact { instructions: Option<String> },
     /// `/retry`:重发上一条用户提示词(硬失败后的人工重试入口)。
     /// 调用方从 history 里找最近一条 `User` 项重新提交。
     Retry,
@@ -524,7 +524,15 @@ pub fn dispatch_slash(text: &str) -> SlashOutcome {
         },
         // `/retry` 重发上一条用户提示词(硬失败后的人工重试入口)。
         "/retry" => SlashOutcome::Retry,
-        "/compact" => SlashOutcome::Compact,
+        // `/compact [instructions]` 发送 Op::Compact 到 agent thread。
+        "/compact" => {
+            let instructions = trimmed
+                .split_once(char::is_whitespace)
+                .map(|(_, rest)| rest.trim())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            SlashOutcome::Compact { instructions }
+        }
         "/cost" => SlashOutcome::ShowCost,
         "/usage" => SlashOutcome::ShowUsage,
         // /model <name> 切换到指定模型;无参 → 列出 provider 的模型清单。
@@ -1135,14 +1143,20 @@ mod sanitize_tests {
 
     #[test]
     fn dispatch_slash_compact_produces_compact() {
-        match dispatch_slash("/compact") {
-            SlashOutcome::Compact => {}
-            other => panic!("/compact 应产出 Compact, 实为 {other:?}"),
-        }
-        match dispatch_slash("/COMPACT") {
-            SlashOutcome::Compact => {}
-            other => panic!("/COMPACT 大小写不敏感, 实为 {other:?}"),
-        }
+        assert_eq!(
+            dispatch_slash("/compact"),
+            SlashOutcome::Compact { instructions: None }
+        );
+        assert_eq!(
+            dispatch_slash("/COMPACT"),
+            SlashOutcome::Compact { instructions: None }
+        );
+        assert_eq!(
+            dispatch_slash("/compact keep only auth changes"),
+            SlashOutcome::Compact {
+                instructions: Some("keep only auth changes".into())
+            }
+        );
     }
 
     #[test]

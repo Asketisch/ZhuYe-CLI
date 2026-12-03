@@ -144,7 +144,10 @@ pub(crate) fn build_quota_tracker(
     use std::sync::Arc as StdArc;
     use zhuye_config::QuotaSource;
     use zhuye_llm::{
-        KimiQuotaProvider, MinimaxQuotaProvider, ZenmuxQuotaProvider, ZhipuQuotaProvider,
+        AihubmixQuotaProvider, DeepseekQuotaProvider, KimiQuotaProvider, MinimaxQuotaProvider,
+        MoonshotQuotaProvider, NewapiQuotaProvider, NovitaQuotaProvider, OpenrouterQuotaProvider,
+        SiliconflowQuotaProvider, StepfunQuotaProvider, ZenmuxQuotaProvider,
+        ZhipuBalanceQuotaProvider, ZhipuQuotaProvider,
     };
 
     let tracker = Arc::new(zhuye_llm::QuotaTracker::new());
@@ -163,6 +166,34 @@ pub(crate) fn build_quota_tracker(
             }
             QuotaSource::Zenmux => {
                 Some(StdArc::new(ZenmuxQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            // v1.12 智能切换:钱包余额类九家。
+            QuotaSource::Deepseek => {
+                Some(StdArc::new(DeepseekQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Moonshot => {
+                Some(StdArc::new(MoonshotQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Siliconflow => {
+                Some(StdArc::new(SiliconflowQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Stepfun => {
+                Some(StdArc::new(StepfunQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Openrouter => {
+                Some(StdArc::new(OpenrouterQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Novita => {
+                Some(StdArc::new(NovitaQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::ZhipuBalance => {
+                Some(StdArc::new(ZhipuBalanceQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Aihubmix => {
+                Some(StdArc::new(AihubmixQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
+            }
+            QuotaSource::Newapi => {
+                Some(StdArc::new(NewapiQuotaProvider) as Arc<dyn zhuye_llm::QuotaProvider>)
             }
             QuotaSource::Volcengine | QuotaSource::AnthropicUsage | QuotaSource::OpenAIUsage => {
                 None
@@ -184,6 +215,15 @@ pub(crate) fn build_quota_tracker(
                         QuotaSource::Volcengine => zhuye_llm::QuotaSource::Volcengine,
                         QuotaSource::AnthropicUsage => zhuye_llm::QuotaSource::AnthropicUsage,
                         QuotaSource::OpenAIUsage => zhuye_llm::QuotaSource::OpenAIUsage,
+                        QuotaSource::Deepseek => zhuye_llm::QuotaSource::Deepseek,
+                        QuotaSource::Moonshot => zhuye_llm::QuotaSource::Moonshot,
+                        QuotaSource::Siliconflow => zhuye_llm::QuotaSource::Siliconflow,
+                        QuotaSource::Stepfun => zhuye_llm::QuotaSource::Stepfun,
+                        QuotaSource::Openrouter => zhuye_llm::QuotaSource::Openrouter,
+                        QuotaSource::Novita => zhuye_llm::QuotaSource::Novita,
+                        QuotaSource::ZhipuBalance => zhuye_llm::QuotaSource::ZhipuBalance,
+                        QuotaSource::Aihubmix => zhuye_llm::QuotaSource::Aihubmix,
+                        QuotaSource::Newapi => zhuye_llm::QuotaSource::Newapi,
                     });
                     let rt = zhuye_llm::QuotaConfig {
                         window_secs: q.window_secs,
@@ -260,6 +300,39 @@ fn build_note_store(thread_id: ThreadId) -> Option<Arc<dyn zhuye_notes::NoteStor
     }
 }
 
+/// `[active] tools` / `[active] disallowed_tools` → 主 agent 定义的工具过滤字段。
+/// - `tools` 非空: `def.tools` 为空 → 直接采用;否则求交(两边都列才保留);
+/// - `disallowed_tools` 非空: 并集(排除是叠加语义)。
+pub(crate) fn apply_active_tool_filter(
+    mut def: AgentDefinition,
+    cfg: &zhuye_config::ZhuyeConfig,
+) -> AgentDefinition {
+    let allow = &cfg.active.tools;
+    let deny = &cfg.active.disallowed_tools;
+    if !allow.is_empty() {
+        if def.tools.is_empty() {
+            def.tools = allow.clone();
+        } else {
+            def.tools.retain(|t| allow.iter().any(|x| x == t));
+        }
+    }
+    if !deny.is_empty() {
+        for t in deny {
+            if !def.disallowed_tools.iter().any(|x| x == t) {
+                def.disallowed_tools.push(t.clone());
+            }
+        }
+    }
+    if !allow.is_empty() || !deny.is_empty() {
+        tracing::info!(
+            allow = ?allow,
+            deny = ?deny,
+            "[active] 工具裁切已应用(白名单 ∩ / 黑名单 ∪)"
+        );
+    }
+    def
+}
+
 /// 为当前 session 构造 M4 依赖项:agent 定义、skills、压缩器(LLM 摘要)、
 /// 记忆、prompt 构建器、session notes、post-compact 恢复、子代理调用注册表。
 ///
@@ -280,15 +353,12 @@ pub(crate) fn build_m4(
     tools: &Arc<ToolRegistry>,
     compact_prefix_slot: zhuye_core::config::CompactPrefixSlot,
 ) -> zhuye_core::config::M4Deps {
-    // Agent 定义:workspace + home 两个目录合并,同名时 workspace 覆盖 home。
-    let home = std::env::var("HOME").unwrap_or_default();
-    let home_path = std::path::Path::new(&home);
+    let data_dir = zhuye_config::data_path_or_relative(&[]);
 
     // v1.6:按模型匹配的外置提示词库(对齐 exec bootstrap_m4)。home 在前、
     // workspace 在后(workspace 同名层优先),另兼容旧版 `~/.zhuye/prompts.md`
     // 降级为 default 层。进程级全局句柄,pre_loop 每轮 resolve。
     let ws_prompts = workspace.join(".zhuye").join("prompts");
-    let data_dir = zhuye_config::data_dir().unwrap_or_else(|| home_path.join(".zhuye"));
     let home_prompts = data_dir.join("prompts");
     let legacy_prompts_md = data_dir.join("prompts.md");
     let legacy = std::fs::read_to_string(&legacy_prompts_md).ok();
@@ -301,7 +371,7 @@ pub(crate) fn build_m4(
     zhuye_prompt::init_library(&[&home_prompts, &ws_prompts], legacy.as_deref());
 
     let ws_agents = workspace.join(".zhuye").join("agents");
-    let home_agents = home_path.join(".zhuye").join("agents");
+    let home_agents = data_dir.join("agents");
     let mut agents = zhuye_agent_def::load_agents_dir(&ws_agents).unwrap_or_default();
     agents.extend(zhuye_agent_def::load_agents_dir(&home_agents).unwrap_or_default());
     #[allow(clippy::field_reassign_with_default)] // 与 exec 同款,耐字段增减
@@ -316,23 +386,22 @@ pub(crate) fn build_m4(
         d.source = zhuye_agent_def::SystemPromptSource::BuiltinDefault;
         d
     });
-    let active_def = Arc::new(active_def);
+    let active_def = Arc::new(apply_active_tool_filter(active_def, cfg));
 
-    // Skills:扫描 workspace + home skill 目录。内置 skill 包默认关闭,
-    // `[active] bundled_skills = true` 显式开启(与 exec bootstrap_m4 同口径);
-    // 同名 skill 以文件目录扫描结果优先(`merge_bundled` 内部守卫)。
-    let ws_skills = workspace.join(".zhuye").join("skills");
-    let home_skills = home_path.join(".zhuye").join("skills");
-    let skill_dirs: Vec<&std::path::Path> = vec![&ws_skills, &home_skills];
+    // Skills:扫描默认目录清单(workspace × {.zhuye,.agents} + home × 同),
+    // 顺序即同名优先级;内置 skill 包默认关闭,`[active] bundled_skills = true`
+    // 显式开启,同名 skill 以文件目录扫描结果优先(`merge_bundled` 内部守卫)。
+    let skill_dirs_owned = zhuye_config::default_skill_dirs(workspace);
+    let skill_dirs: Vec<&std::path::Path> = skill_dirs_owned
+        .iter()
+        .map(std::convert::AsRef::as_ref)
+        .collect();
     let skills_catalog = SkillsCatalog::new();
     skills_catalog.scan(&skill_dirs);
     if cfg.active.bundled_skills {
         zhuye_skills::merge_bundled(&skills_catalog);
     }
     let skills_catalog = Arc::new(skills_catalog);
-    // owned 目录序进 M4Deps:运行时 RescanExtensions 与 bootstrap 同源
-    // (scan 结束后 move,免 clone)。
-    let skill_dirs_owned = vec![ws_skills, home_skills];
 
     // 注册 `load_skill` + `read_skill_resource`(渐进披露第三级)。
     // 走 `register_runtime_tool` 应用 Runtime 源的 `Prompt` 安全 floor。
@@ -436,7 +505,19 @@ pub(crate) fn build_m4(
         "user" => Some(zhuye_memory::MemoryScope::User),
         _ => None,
     };
+    // sqlite 后端下 compact 固化(append_memories 文件旁路)在统一写入端口接管前保持禁用。
+    let consolidation_scope = match (consolidation_scope, memory_stack.backend) {
+        (Some(_), zhuye_memory::MemoryBackend::Sqlite) => {
+            tracing::info!("sqlite 记忆后端:compact 固化未接入统一变更端口,新模式下禁用");
+            None
+        }
+        (scope, _) => scope,
+    };
     let compactor_base = Compactor::new(compactor_cfg, summarizer);
+    compactor_base.set_trigger_policy(zhuye_core::config::compact_trigger_policy(
+        toml_trigger_tokens,
+        cfg.compact.trigger_ratio,
+    ));
     let compactor = match consolidation_scope {
         Some(scope) if registry.next_for(model, &[]).is_some() => {
             tracing::info!(?scope, "memory consolidation enabled");
@@ -541,10 +622,8 @@ pub(crate) fn build_m5(
     // 合并 subagent spec:优先级 TOML `[[subagents]]` > workspace
     // `.zhuye/subagents/*.md` > home `~/.zhuye/subagents/*.md` >
     // 硬编码 explorer(仅当全部为空时)。
-    let home = std::env::var("HOME").unwrap_or_default();
-    let home_path = std::path::Path::new(&home);
-    let home_md = zhuye_subagent::load_subagents_dir(&home_path.join(".zhuye").join("subagents"))
-        .unwrap_or_default();
+    let home_subagents = zhuye_config::data_path_or_relative(&["subagents"]);
+    let home_md = zhuye_subagent::load_subagents_dir(&home_subagents).unwrap_or_default();
     let ws_md = zhuye_subagent::load_subagents_dir(&workspace.join(".zhuye").join("subagents"))
         .unwrap_or_default();
     let toml_specs = initial_cfg.subagents.clone();
@@ -1037,6 +1116,357 @@ pub(crate) fn resolve_prompt_guard_enabled(zhuye: &zhuye_config::ZhuyeConfig) ->
     }
 }
 
+/// `[hooks]` 段的 `enabled` / `disabled` 差集 → 引擎级 enable/disable。
+pub(crate) fn apply_hook_toggles(
+    engine: &Arc<zhuye_hooks::HookEngine>,
+    old: &zhuye_config::HooksSection,
+    new: &zhuye_config::HooksSection,
+) {
+    let set = |opt: &Option<Vec<String>>| -> std::collections::HashSet<String> {
+        opt.as_deref().unwrap_or_default().iter().cloned().collect()
+    };
+    let (old_enabled, new_enabled) = (set(&old.enabled), set(&new.enabled));
+    let (old_disabled, new_disabled) = (set(&old.disabled), set(&new.disabled));
+    let mut toggles: Vec<(bool, String)> = Vec::new();
+    for name in new_disabled.difference(&old_disabled) {
+        toggles.push((false, name.clone()));
+    }
+    for name in old_disabled.difference(&new_disabled) {
+        toggles.push((true, name.clone()));
+    }
+    for name in old_enabled.difference(&new_enabled) {
+        toggles.push((false, name.clone()));
+    }
+    for name in new_enabled.difference(&old_enabled) {
+        toggles.push((true, name.clone()));
+    }
+    for (enable, name) in toggles {
+        let applied = if enable {
+            engine.enable(&name)
+        } else {
+            engine.disable(&name)
+        };
+        tracing::info!(hook = %name, enable, applied, "config reload: hook toggle");
+    }
+}
+
+/// 解析 cron/autopilot tick 间隔(秒),允许 env 在 `[1, 3600]` 范围覆盖。
+fn tick_secs_from_env(var: &str, default: u64) -> u64 {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(default, |secs: u64| secs.clamp(1, 3600))
+}
+
+/// 注册内置 `cron` 工具并启动受取消令牌托管的 session cron 调度器。
+pub(crate) fn spawn_cron_driver(
+    tools: &Arc<ToolRegistry>,
+    thread: &Arc<zhuye_core::AgentThread>,
+    thread_id: ThreadId,
+    cancel: CancellationToken,
+) {
+    let scheduler = {
+        let mut s = zhuye_stream::CronScheduler::new(Some(thread.submission_sender()), thread_id);
+        if let Some(base) = zhuye_stream::default_cron_base() {
+            s = s.with_store(zhuye_stream::store_path_for(&base, &thread_id));
+        }
+        Arc::new(s)
+    };
+    tools.register_with_source(
+        ToolSource::Builtin,
+        Arc::new(zhuye_exec::CronTool::new(scheduler.clone())),
+    );
+    let tick_secs = tick_secs_from_env("ZHUYE_CRON_TICK_SECS", 30);
+    let driver = (*scheduler).clone().start(tick_secs);
+    tokio::spawn(async move {
+        let _handle = driver;
+        cancel.cancelled().await;
+    });
+    tracing::info!(session_id = %thread_id, tick_secs, "cron scheduler started");
+}
+
+/// `goal-queue` 插件启用时注册 `goal` / `queue` 工具并启动队列调度 driver(默认关)。
+pub(crate) fn wire_goal_queue_plugin(
+    enabled: &[String],
+    disabled: &[String],
+    tools: &Arc<ToolRegistry>,
+    thread: &Arc<zhuye_core::AgentThread>,
+    goal_slot: Arc<parking_lot::RwLock<Option<Arc<zhuye_goal::GoalController>>>>,
+    thread_id: ThreadId,
+    cancel: CancellationToken,
+) {
+    if !zhuye_plugin::bundled_plugin_enabled("goal-queue", enabled, disabled) {
+        return;
+    }
+    let goal_status_to_probe = |status: zhuye_goal::GoalStatus| match status {
+        zhuye_goal::GoalStatus::Active => zhuye_stream::GoalProbeStatus::Active,
+        zhuye_goal::GoalStatus::Paused => zhuye_stream::GoalProbeStatus::Paused,
+        zhuye_goal::GoalStatus::Blocked => zhuye_stream::GoalProbeStatus::Blocked,
+        zhuye_goal::GoalStatus::BudgetLimited => zhuye_stream::GoalProbeStatus::BudgetLimited,
+        zhuye_goal::GoalStatus::Complete => zhuye_stream::GoalProbeStatus::Complete,
+    };
+    let scheduler = {
+        let thread_for_queue = Arc::clone(thread);
+        let submitter: zhuye_stream::TurnSubmitter = Arc::new(move |sub| {
+            let t = Arc::clone(&thread_for_queue);
+            Box::pin(async move { Some(t.submit(sub).await.into_receiver()) })
+        });
+        let probe_slot = goal_slot.clone();
+        let probe: zhuye_stream::GoalProbe = Arc::new(move || {
+            let controller = probe_slot.read().clone();
+            match controller.as_ref().and_then(|c| c.snapshot()) {
+                Some(state) => zhuye_stream::GoalProbeSnapshot {
+                    status: goal_status_to_probe(state.status),
+                    turns: state.turn_count,
+                },
+                None => {
+                    let controller = controller.as_ref();
+                    zhuye_stream::GoalProbeSnapshot {
+                        status: controller
+                            .and_then(|c| c.outcome())
+                            .map_or(zhuye_stream::GoalProbeStatus::None, goal_status_to_probe),
+                        turns: 0,
+                    }
+                }
+            }
+        });
+        let mut s = zhuye_stream::QueueScheduler::new(Some(thread.submission_sender()), thread_id)
+            .with_turn_submitter(submitter)
+            .with_goal_probe(probe);
+        if let Some(base) = zhuye_stream::default_queue_base() {
+            s = s.with_store(zhuye_stream::queue_store_path_for(&base, &thread_id));
+        }
+        Arc::new(s)
+    };
+    tools.register_with_source(
+        ToolSource::Builtin,
+        Arc::new(zhuye_exec::QueueTool::new(scheduler.clone())),
+    );
+    let queue_driver = (*scheduler).clone().start(2);
+    tokio::spawn(async move {
+        let _handle = queue_driver;
+        cancel.cancelled().await;
+    });
+    tools.register_with_source(
+        ToolSource::Builtin,
+        Arc::new(zhuye_exec::GoalTool::new(
+            thread.submission_sender(),
+            goal_slot,
+        )),
+    );
+    tracing::info!(session_id = %thread_id, "goal-queue plugin wired (queue + goal tools)");
+}
+
+/// 后台定期记忆整理任务(Markdown 后端启用;Sqlite 或 interval=0 时跳过)。
+pub(crate) fn spawn_memory_consolidation_task(
+    workspace: &Path,
+    agent_name: &str,
+    cancel: CancellationToken,
+) {
+    if zhuye_memory::backend_from_env() == zhuye_memory::MemoryBackend::Sqlite {
+        tracing::info!("sqlite 记忆后端:后台文件整理任务禁用");
+        return;
+    }
+    let secs = match std::env::var("ZHUYE_MEMORY_CONSOLIDATE_SECS") {
+        Ok(v) => v.trim().parse::<u64>().unwrap_or(300).min(86_400),
+        Err(_) => 300,
+    };
+    if secs == 0 {
+        return;
+    }
+    let user_data_dir = zhuye_config::data_path_or_relative(&[]);
+    let consolidator = Arc::new(zhuye_memory::Consolidator::new(
+        Arc::new(zhuye_memory::FileMemoryStore::with_user_data_dir(
+            workspace,
+            &user_data_dir,
+        )),
+        agent_name,
+    ));
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(secs));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    let c = consolidator.clone();
+                    let _ = tokio::task::spawn_blocking(move || c.run()).await;
+                }
+            }
+        }
+    });
+    tracing::info!(secs, agent = %agent_name, "memory consolidation task spawned");
+}
+
+/// Autopilot 常驻调度 driver(`~/.zhuye/autopilot/config.json` opt-in),到期注入回合并按 turn/side-channel 终态回填。
+pub(crate) fn spawn_autopilot_driver(
+    thread: &Arc<zhuye_core::AgentThread>,
+    cancel: CancellationToken,
+) {
+    use zhuye_protocol::{EventMsg, SideChannelEvent};
+    use zhuye_stream::autopilot::AutopilotRunStatus;
+
+    let manager = zhuye_stream::autopilot::shared_manager(zhuye_config::data_path_or_relative(&[
+        "autopilot",
+    ]));
+    let tx = thread.submission_sender();
+    let mut session_rx = thread.subscribe_session();
+    let tick = tick_secs_from_env("ZHUYE_AUTOPILOT_TICK_SECS", 30);
+
+    #[derive(Default)]
+    struct AutopilotInFlight {
+        turn_runs: std::collections::VecDeque<String>,
+        pending_side_subs: std::collections::HashMap<String, String>,
+        active_side_channels: std::collections::HashMap<String, String>,
+    }
+    let in_flight = Arc::new(std::sync::Mutex::new(AutopilotInFlight::default()));
+    let fire_manager = manager.clone();
+    let fire_in_flight = in_flight.clone();
+    let fire_cancel = cancel.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = fire_cancel.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(tick)) => {}
+        }
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(tick));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = fire_cancel.cancelled() => break,
+                _ = interval.tick() => {}
+            }
+            let Ok(Some((config, run))) = fire_manager.reserve_due_run() else {
+                continue;
+            };
+            if run.status != AutopilotRunStatus::InProgress {
+                continue;
+            }
+            let (sub, is_side_channel) = zhuye_stream::autopilot::submission_for_config(&config);
+            let sub_id = sub.id.clone();
+            {
+                let mut guard = fire_in_flight.lock().expect("in_flight lock poisoned");
+                if is_side_channel {
+                    guard
+                        .pending_side_subs
+                        .insert(sub_id.clone(), run.id.clone());
+                } else {
+                    guard.turn_runs.push_back(run.id.clone());
+                }
+            }
+            if tx.send(sub).await.is_err() {
+                let mut guard = fire_in_flight.lock().expect("in_flight lock poisoned");
+                if is_side_channel {
+                    guard.pending_side_subs.remove(&sub_id);
+                } else {
+                    guard.turn_runs.retain(|id| id != &run.id);
+                }
+                drop(guard);
+                let _ = fire_manager.finalize_run(
+                    &run.id,
+                    AutopilotRunStatus::Failed,
+                    Some("autopilot submission channel unavailable".into()),
+                );
+            }
+        }
+    });
+
+    let watcher_manager = manager;
+    let watcher_in_flight = in_flight;
+    tokio::spawn(async move {
+        let mut failure: Option<String> = None;
+        loop {
+            let ev = tokio::select! {
+                _ = cancel.cancelled() => break,
+                res = session_rx.recv() => match res {
+                    Some(ev) => ev,
+                    None => break,
+                }
+            };
+            match &ev.msg {
+                EventMsg::TurnComplete(_) => {
+                    let run_id = watcher_in_flight
+                        .lock()
+                        .expect("in_flight lock poisoned")
+                        .turn_runs
+                        .pop_front();
+                    let Some(run_id) = run_id else {
+                        continue;
+                    };
+                    let _ = watcher_manager.finalize_run(
+                        &run_id,
+                        if failure.is_none() {
+                            AutopilotRunStatus::Success
+                        } else {
+                            AutopilotRunStatus::Failed
+                        },
+                        failure.take(),
+                    );
+                }
+                EventMsg::TurnAborted(_) => {
+                    let run_id = watcher_in_flight
+                        .lock()
+                        .expect("in_flight lock poisoned")
+                        .turn_runs
+                        .pop_front();
+                    let Some(run_id) = run_id else {
+                        continue;
+                    };
+                    let _ = watcher_manager.finalize_run(
+                        &run_id,
+                        AutopilotRunStatus::Failed,
+                        Some("autopilot turn aborted".into()),
+                    );
+                }
+                EventMsg::Error(e) => {
+                    failure = Some(e.message.clone());
+                }
+                EventMsg::SideChannelStarted(SideChannelEvent::Started { id: side_id, .. }) => {
+                    let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
+                    if let Some(run_id) = guard.pending_side_subs.remove(&ev.id) {
+                        guard.active_side_channels.insert(side_id.clone(), run_id);
+                    }
+                }
+                EventMsg::SideChannelFinished(sc) => {
+                    let side_id = match sc {
+                        SideChannelEvent::Started { id, .. }
+                        | SideChannelEvent::Done { id, .. }
+                        | SideChannelEvent::Cancelled { id, .. }
+                        | SideChannelEvent::Error { id, .. } => id,
+                    };
+                    let run_id = {
+                        let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
+                        guard
+                            .active_side_channels
+                            .remove(side_id)
+                            .or_else(|| guard.pending_side_subs.remove(&ev.id))
+                    };
+                    let Some(run_id) = run_id else {
+                        continue;
+                    };
+                    let (status, err) = match sc {
+                        SideChannelEvent::Done { .. } => (AutopilotRunStatus::Success, None),
+                        SideChannelEvent::Cancelled { .. } => (
+                            AutopilotRunStatus::Failed,
+                            Some("autopilot side-channel cancelled".into()),
+                        ),
+                        SideChannelEvent::Error { message, .. } => {
+                            (AutopilotRunStatus::Failed, Some(message.clone()))
+                        }
+                        SideChannelEvent::Started { .. } => continue,
+                    };
+                    let _ = watcher_manager.finalize_run(&run_id, status, err);
+                }
+                _ => {}
+            }
+        }
+    });
+    tracing::info!(tick_secs = tick, "autopilot driver started");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1292,5 +1722,98 @@ mod tests {
             removed_mcp_tools(&registered, &new_names, "mcp__a__"),
             vec!["mcp__a__t1".to_string()]
         );
+    }
+
+    #[test]
+    fn build_quota_tracker_accepts_all_nine_wallet_sources() {
+        use zhuye_config::QuotaSource;
+        let sources = [
+            ("deepseek", QuotaSource::Deepseek),
+            ("moonshot", QuotaSource::Moonshot),
+            ("siliconflow", QuotaSource::Siliconflow),
+            ("stepfun", QuotaSource::Stepfun),
+            ("openrouter", QuotaSource::Openrouter),
+            ("novita", QuotaSource::Novita),
+            ("zhipu_balance", QuotaSource::ZhipuBalance),
+            ("aihubmix", QuotaSource::Aihubmix),
+            ("newapi", QuotaSource::Newapi),
+        ];
+        let groups = sources
+            .iter()
+            .map(|(id, src)| zhuye_config::ModelGroupSection {
+                id: (*id).into(),
+                endpoint: "openai".into(),
+                credentials: vec![zhuye_config::CredentialConfig {
+                    label: "wallet".into(),
+                    api_key: "sk-test".into(),
+                    base_url: Some("https://api.example.com/v1".into()),
+                    model: None,
+                    weight: 1,
+                    cooldown_override_secs: None,
+                    quota: Some(zhuye_config::QuotaConfig {
+                        window_secs: 300,
+                        max_tokens: 0,
+                        check_via: Some(src.clone()),
+                    }),
+                }],
+                ..Default::default()
+            })
+            .collect();
+        let cfg = zhuye_config::ZhuyeConfig {
+            model_group: groups,
+            ..Default::default()
+        };
+        let tracker = build_quota_tracker(&cfg).expect("九家钱包数据源均应创建 tracker");
+        for (id, _) in sources {
+            assert!(tracker.is_tracked(id, "wallet"), "{id} 未登记到 tracker");
+        }
+    }
+
+    #[test]
+    fn apply_active_tool_filter_intersects_allow_and_unions_deny() {
+        let mut def = AgentDefinition::default();
+        def.tools = vec!["read".into(), "write".into(), "bash".into()];
+        def.disallowed_tools = vec!["rm".into()];
+        let mut cfg = zhuye_config::ZhuyeConfig::default();
+        cfg.active.tools = vec!["read".into(), "bash".into()];
+        cfg.active.disallowed_tools = vec!["bash".into(), "rm".into()];
+        let filtered = apply_active_tool_filter(def, &cfg);
+        assert_eq!(filtered.tools, vec!["read".to_string(), "bash".to_string()]);
+        assert_eq!(
+            filtered.disallowed_tools,
+            vec!["rm".to_string(), "bash".to_string()]
+        );
+    }
+
+    #[test]
+    fn apply_hook_toggles_updates_engine_enabled_state() {
+        struct DummyHook(&'static str);
+        #[async_trait::async_trait]
+        impl zhuye_hooks::Hook for DummyHook {
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn events(&self) -> &[zhuye_hooks::HookEventKind] {
+                &[zhuye_hooks::HookEventKind::PreToolUse]
+            }
+            async fn handle(
+                &self,
+                _: &zhuye_hooks::HookEvent,
+            ) -> Result<zhuye_hooks::HookDecision, zhuye_hooks::HookError> {
+                Ok(zhuye_hooks::HookDecision::Allow)
+            }
+        }
+        let engine = Arc::new(zhuye_hooks::HookEngine::new());
+        engine.register(DummyHook("verification"));
+        assert!(!engine.is_disabled("verification"));
+
+        let old = zhuye_config::HooksSection::default();
+        let mut new = zhuye_config::HooksSection::default();
+        new.disabled = Some(vec!["verification".into()]);
+        apply_hook_toggles(&engine, &old, &new);
+        assert!(engine.is_disabled("verification"));
+
+        apply_hook_toggles(&engine, &new, &old);
+        assert!(!engine.is_disabled("verification"));
     }
 }

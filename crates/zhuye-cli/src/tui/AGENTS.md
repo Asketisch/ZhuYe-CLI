@@ -26,7 +26,9 @@
    「/xxx: 此命令在当前构建中尚未接入分发」(无参 `:1978` / 带参 `:2167`,带参版
    含「（带参数）」;`/skills` `:1956`、`/hooks` `:1961`、带参 `/side` / `/btw`
    `:2139` 为硬编码「未接入」文案,无参 `/side` / `/btw` `:1949` 输出用法指引)。
-   **该文案是 S 组 placeholder 断言锚点,改字必须同步
+   `/compact [instructions]` 与 `/status` 的枚举通道/带参/legacy 通道共用
+   `submit_compact` 与 `push_status_notice`(含 `routing: model-routing=... · smart-switch=... · coordinator=...`)。
+   **placeholder 兜底文案是 S 组断言锚点,改字必须同步
    `tests/functional/test_slash.py` 的 MATRIX**。
 2. **`UiState` 是共享可变状态**:`handle_event` / `dispatch_slash_command` /
    `handle_key` 三处共享(`events.rs:323` 注释),改字段先核对三个消费面。
@@ -55,8 +57,12 @@
    4 臂 / `CacheWarming`)→ Notice 进度行;`McpElicitation` → Notice 说明宿主已
    fail-closed cancel(交互面未建,见 [crate 篇](../../AGENTS.md) 契约 11);
    `ToolExecutionUncertain`(恢复时结果未知的工具执行)→ Notice 留痕;
-   `TaskBudgetSnapshot`(回合级预算遥测)→ 有意丢弃(TUI 无消费面)。
-   各臂均有 conversion 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
+   `TaskBudgetSnapshot`(回合级预算遥测)→ 有意丢弃(TUI 无消费面);
+   `RoutingEventKind::GroupDrained` → 经 `views/routing_status::format_routing_event`
+   与 `update_drained_groups` 对齐恢复重告警;`QuotaExhausted` 在 `max_tokens == 0 && used_tokens == 0`
+   的钱包/余额模式下省略 `0/0 tokens` 分数改为余额不足文案;`ConfigReloaded` 携带
+   `plugin_commands` 同步刷新 `composer.set_plugin_commands`。
+   各臂均有 conversion / routing_status 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
 
 ## 禁止事项
 

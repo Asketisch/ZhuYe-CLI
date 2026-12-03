@@ -17,13 +17,13 @@
 
 | 层 | 位置 | 测谁 | 依赖 SDK? | 规模 |
 |---|---|---|---|---|
-| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 250 条(收集;差分场景 4 条未配双二进制时 SKIP) |
+| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 258 条(收集;差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
-| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 18 个二级子命令(分属 6 个顶层子命令)的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 130 断言 |
+| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 18 个二级子命令(分属 6 个顶层子命令)的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 133 断言 |
 | 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清什么 / 保留什么;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 18 断言 |
-| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出的**语义**(列结构、预览条数、统计口径) | ❌ | 15 条 |
+| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出的**语义**(列结构、预览条数、统计口径) | ❌ | 16 条 |
 | **TUI 版本差分层** | `tests/functional/test_differential.py` | baseline/candidate 两个真二进制在同一 mock 场景下的**行为语义对比**(rollout / 副作用 / 屏幕标记 / panic);纯比较器自测始终运行,真实差分需 ZHUYE_DIFF=1 | ❌ | 自测 6 条 + 差分场景 3 条 + 跨版本恢复 1 条 |
-| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),新增 side-channel 转换 ×3 + CommandRunner 桥接 ×2 | — | 1513 条通过 / 18 条 ignored(共 1531 条 lib,不含 vendored) |
+| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),e8b04b3 批新增 routing_status ×2 / bootstrap_wiring ×3 / conversion ×1 / traces ×1 / lib ×1 / config_reload ×1(并改写 1 条) | — | 1522 条通过 / 18 条 ignored(共 1540 条 lib,不含 vendored) |
 | live 端到端 | `tests/live/` | 真实 LLM + 真实工具(L 组 4 条 + F 组 139 条) | — | 手动跑 |
 | 双轨全链路演练 | `tests/e2e_gateway/` + `tests/live/cli_e2e.sh` + `cli_e2e_scenarios/` | 真实 HTTP/SSE Wire(网关轨 `ZHUYE_E2E_GATEWAY=1` 零 token 进 CI + 真模型轨 `ZHUYE_LIVE=1`)覆盖 TUI 与 6 大 Headless CLI 全链路 | — | 8 组 20 场景 |
 
@@ -50,16 +50,17 @@
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
 | 对话轮次 / 流式 / 工具 / 统计 | T1–T11(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
-| headless CLI 语义 | C1–C12(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19) | cli_modules(traces) | — |
+| headless CLI 语义 | C1–C16(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`) | cli_modules(traces) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
-| 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入) | W1–W17(W17 preference observe→accept 注入循环,F19) | — | — |
-| 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现) | H1–H7 | — | — |
+| 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入 / AGENTS.md / 自定义命令) | W1–W19(W17 preference 注入循环;W18 `AGENTS.md`;W19 `.zhuye/commands`) | — | — |
+| 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现 / 402 钱包耗尽 / ModelRoutingPlugin v2) | H1–H9(H8 402 failover;H9 v2 分级路由与禁用门控) | — | — |
 | TUI 版本差分(rollout / 副作用 / 屏幕标记 / panic;3 场景 × 双二进制,另有发布版到候选版恢复与续写) | D 组(`test_differential.py`,需 ZHUYE_DIFF=1) | — | — |
 | ANSI 解析 / 文本截断 / JSON 紧凑化不变量(任意输入不 panic、可见文本保持、字素上限、幂等、JSON 语义保持) | —(Rust 属性测试:`ansi_escape::tests` + `text_formatting::property_tests`,proptest) | — | — |
 | 引擎 additive 诊断事件族投影(流恢复 `StreamRecovery*` ×4 / 缓存保温 `CacheWarming` / MCP 交互请求 `McpElicitation` / 恢复时结果未知的工具执行 `ToolExecutionUncertain` → Notice 行;回合级预算遥测 `TaskBudgetSnapshot` → 有意丢弃无消费面;`convert_event` 无通配臂,E0004 即接线门) | —(Rust 单测:`tui/conversion.rs` tests,锚定文案关键字;差集辅助函数 `removed_mcp_tools` 同) | — | — |
 | v1.x 特性段装配(`[tool_journal]` / `[turn_scheduling]` / `[task_budget]` / `[dynamic_context]` / `[provenance]` / `[cache_warming]` / `[tool_results]` → `AgentConfig`,与 exec 同口径;F01 prompt 注入 guard 默认开) | —(Rust 单测:`bootstrap_wiring::tests` apply_feature_sections ×3;热重载段比 `config_reload::tests` v1x 段名清单) | — | — |
 | F19 个性化装配(指针 2eb2937:`M4Deps` persona 三字段(`[active].persona` 默认开 / persona.toml 工作区优先 / `$ZHUYE_HOME/preferences.json`)+ `zhuye_exec::PreferenceTool` 注册 + explorer 兜底空串按子代理模型解析;引擎侧语义在 zhuye-memory / zhuye-core,本仓只装配) | 功能层:T12 / T13(persona 注入与关闭)、W17(observe 审批→pending 不注入→accept 同会话注入,trace 落盘锚点)、C13–C15(preference CLI 门) | cli_core(preference 参数面) | — |
+| Plugin v2 / Model Routing / Smart Switch / 后台驱动全量对齐(指针 e8b04b3:`bootstrap_plugins_v2` + `ModelRoutingPlugin` + 9 类钱包 `QuotaSource` + `SmartSwitchController` 轮询 + `GroupDrained` + `--full-auto` + `/compact <focus>` + `AGENTS.md` + `user_commands` + `CronTool`/`goal-queue`/`ActivityLogger`/`CrossSessionRecall`/`spawn_autopilot_driver`/`spawn_memory_consolidation_task` + `config_reload.rs` 全量对齐 + `[telemetry].dir`) | 功能层:B16(`--full-auto`)、S9(`/compact <focus>`)、S10(`/status` 路由摘要)、W18(`AGENTS.md`)、W19(`.zhuye/commands`)、H8(402 钱包 failover)、H9(v2 分级路由与禁用门控)、C16(`traces ls [telemetry].dir`);Rust 单测 10 条 | cli_core(`--full-auto` 参数与互斥) | — |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -87,6 +88,7 @@
 | B13 | `model = "free"` 走清单发现 | 非 0 退出 + 错误含 `模型清单`(未接线时会拿占位串 `provider/free` 照常启动) |
 | B14 | `model = "free"` 且 `[model_discovery] enabled = false` | 非 0 退出 + 错误含 `model_discovery` / `free` |
 | B15 | 静态 model 走原路径不回归 | 正常启动 + HUD 显示 `anthropic/claude-test-model` |
+| B16 | `--full-auto` 启动模式(指针 e8b04b3) | `--full-auto` 进入完全托管模式(`PermissionMode::Bubble`),HUD 渲染 `[bubble]` |
 
 ### S 组 slash 命令面(`test_slash.py`,**数据驱动全量矩阵**)
 
@@ -105,9 +107,10 @@
 | `panel` | 9 | 打开弹层 | 面板标题出现 |
 | `exit` | 2 | 退出 TUI | 退出码 0 |
 
-另有 8 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
+另有 10 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
 `/prompt` 选择器可选层存默认 / `/mode` 切权限模式 / 含 `/` 的名字
-不按命令解析 / 行首空格的两种结局。
+不按命令解析 / 行首空格的两种结局 / `/compact <focus>` 附加聚焦指示 /
+`/status` 展示 `routing: model-routing=… · smart-switch=… · coordinator=…` 路由摘要。
 
 **关键机制(测试必须知道,否则会写错断言)**:
 
@@ -219,6 +222,7 @@
 | C13 | `preference ls` 空库(F19) | 文件不存在按空库(NotFound → 空库不算错):`(no preferences recorded)` + 退出 0 |
 | C14 | `preference accept` 未知 key(F19) | `no-op` + 退出 0 + **不写盘** |
 | C15 | `preference` 状态机循环(F19) | seeded 库 `ls` 表列 pending → `reject` 翻 rejected → `forget` 删除 → 回空库占位句(种子形态 = `PreferenceStore` 的 `{"prefs": {…}}` 映射) |
+| C16 | `traces ls` 遵循 `[telemetry].dir`(指针 e8b04b3) | `config.toml` 配自定义 `[telemetry].dir` 后 `traces ls` 从该目录读取 trace 而不写死默认目录 |
 
 ### K 组 键盘交互(`test_keys.py`)
 
@@ -279,6 +283,8 @@
 | W15 | 工具输出 ANSI/OSC 注入 | 清屏 / 标题 / OSC 8 链接序列被剥离;`W15_BEFORE`、`W15_LINK`、`W15_AFTER` 可见,恶意 URL 不进入 raw 输出 |
 | W16 | 越界写强制审批(引擎 ca7cc68,指针 31aeaba 接入) | `$HOME` 下目标(全部写根之外)→ `⚠ APPROVAL NEEDED` + `Tool: write({…})`(按键提示在状态行 `[y/n]`,条内无 [Y]es/[N]o 按钮)→ y → `✓ write` + 文件落盘工作区外;旧行为 PathEscape 硬拒不可能落盘 |
 | W17 | preference 全链路(F19,指针 2eb2937) | observe 走审批门(`APPROVAL NEEDED` + `Tool: preference` → y → `✓ preference`)→ preferences.json 落 pending + 证据,accept 前 model-io trace 全部请求**无**偏好段 → `zhuye-cli preference accept`(headless 子命令)→ 同会话下一 turn 请求含 `## 用户偏好(从使用中学习,已确认)` + `- <key>: <value>`(trace 异步刷写,轮询读取) |
+| W18 | `AGENTS.md` 首回合注入与关闭门控(指针 e8b04b3) | 默认首次对话系统提示词注入工作区 `AGENTS.md` 标记;配 `[active].agents_md = false` 后不再注入 |
+| W19 | `.zhuye/commands/*.md` 自定义斜杠命令(指针 e8b04b3) | 工作区 `.zhuye/commands/*.md` 经 `register_user_commands` 注册进命令面并在 TUI 内执行触发对应 prompt |
 
 > W5 的 stop 需要**空闲窗口**:busy 期间 composer 的提交会被吞且草稿
 > 保留(§6 D10),用例内先等 HUD spinner 消失再提交(带重试)。
@@ -328,6 +334,8 @@
 | H5 | busy 回合 Ctrl+C 首按中断 / 二按强退 | 首按显示中断与强退提示且进程存活;1.5s 内二按 rc=0 退出 |
 | H6 | 主模型凭据池耗尽后跨 provider fallback | 降级提示含起止模型;网关实际收到 primary → fallback 模型并正常收尾 |
 | H7 | 动态 `model = "free"` 清单发现 | 真实 `/models` 解析出 `mock-free`;HUD 与首个请求均使用 `openai/mock-free` |
+| H8 | HTTP 402 钱包耗尽故障转移(指针 e8b04b3) | 首选模型组返回 HTTP 402 `insufficient_balance` 时触发冷却与 `fallbacks` 切换至备用组并渲染失败转移通知 |
+| H9 | `ModelRoutingPlugin` v2 分级路由与禁用门控(指针 e8b04b3) | 默认挂载 `ModelRoutingPlugin` 按 `[routing.main.complexity]` 选定分组;`[plugins].disabled_plugins = ["model-routing"]` 时回归静态主模型 |
 
 > **为什么要有这一组**:其余用例都用 `ZHUYE_MODEL=mock/mock-1` —— 那是
 > zhuye-llm `ModelClient` 层的内置 provider,**完全绕过** HTTP 传输、
@@ -351,7 +359,7 @@
 | `session export` | cli_modules | C6, C7 |
 | `session stats` | cli_modules | C8 |
 | `session search` | cli_core | — |
-| `traces ls` | cli_modules | — |
+| `traces ls` | cli_modules | C16(`[telemetry].dir`) |
 | `traces show` | cli_modules | — |
 | `traces spans` | cli_modules | C9 |
 | `workspace clone` | cli_core | — |
@@ -360,7 +368,7 @@
 | `preference ls/accept/reject/forget`(F19) | cli_core | C13, C14, C15(注入循环 E2E 见 W17) |
 
 顶层:`--help` / `-h` / `--version` / `--cwd` / `-C` / TUI 参数
-(`--prompt` / `-c` / `-r` / `--resume` / `--plan-mode` /
+(`--prompt` / `-c` / `-r` / `--resume` / `--plan-mode` / `--full-auto` /
 `--ephemeral-tasks` / `--ephemeral-teams` / `--auto-root` / `--fullscreen`)
 → cli_core。
 
@@ -379,7 +387,11 @@
 | Preference 工具 + Persona 注入(F19,指针 2eb2937) | `bootstrap_wiring.rs::build_m4`(`M4Deps` persona 三字段 + `zhuye_exec::PreferenceTool`)+ `cli/preference.rs`(审批门用户侧) | 工具行 + `preferences.json` 落盘 + 注入循环(T12/T13/W17/C13–C15) |
 | Memory 工具(指针 df4081d 批补缺口) | `build_m4` 经 `zhuye_memory::bootstrap_stack` + `zhuye_exec::MemoryTool::with_editor(...).with_session(...)` | 工具行 `✓ memory`;`/memory` slash 与模型读写同一 store(兼容 `ZHUYE_MEMORY_BACKEND=sqlite`) |
 | `[sandbox]` 执行面(指针 df4081d 批补缺口) | `bootstrap.rs` `OsSandbox::resolve` → `with_sandbox_default/writable/network` | `[sandbox]` 配置实际约束命令执行(此前只桥接 env 供 /status 展示);启动日志 `[sandbox] resolved` |
-| `[model].reasoning_effort` + `[routing.main.complexity]` 分级路由(同批补缺口) | `with_initial_effort` + `with_effort_model_routes` | 配置的初始思考强度与 effort→模型映射生效(此前死配置);`/effort` 可运行时覆盖 |
+| `[model].reasoning_effort` + `[routing.main.complexity]` 分级路由(df4081d 补缺口,e8b04b3 迁入 Plugin v2) | `bootstrap.rs` `with_initial_effort` + `ModelRoutingPlugin::from_zhuye_config`(`bootstrap_plugins_v2` / `reload_plugins_v2`) | 配置初始思考强度与 effort/complexity→模型分级生效;`/plugins` 可禁用(H9) |
+| Model Routing Plugin v2 + Smart Switch 钱包配额(指针 e8b04b3 批) | `zhuye-model-routing` + `bootstrap_wiring::build_quota_tracker`(9 类钱包 `QuotaSource`)+ `SmartSwitchController` 轮询 + `views/routing_status.rs` + `tui/conversion.rs` | HTTP 402 钱包耗尽触发 failover(H8);组耗尽 `GroupDrained` 告警且恢复后可重告警;钱包模式 `QuotaExhausted` 省略 `0/0 tokens`;`/status` 展示 `routing:` 状态行(S10) |
+| `AGENTS.md` / `CrossSessionRecall` / 自定义命令与后台驱动(指针 e8b04b3 批) | `bootstrap.rs` / `bootstrap_wiring.rs`(`AgentsMdHook` / `CrossSessionRecallHook` / `register_user_commands` / `CronTool` + `spawn_cron_driver` / `wire_goal_queue_plugin` / `ActivityLogger` `pump_events` / `spawn_memory_consolidation_task` / `spawn_autopilot_driver` / `TaskManager::with_hook_engine` / `.zhuye/permissions.toml` / `apply_active_tool_filter` / `.agents/skills` / `effective_context_window_overrides`) | `AGENTS.md` 注入与关闭(W18);`.zhuye/commands/*.md` 注册与热重载刷新(W19);`--full-auto` 进入 `[bubble]`(B16);`/compact <focus>` 传入指示(S9) |
+| 配置热重载全量对齐(指针 e8b04b3 批) | `config_reload.rs`(`ConfigReloadDeps` + `CancellationToken`) | 重载同步重新挂载 `ModelRoutingPlugin`、刷新 `composer.set_plugin_commands`、`mcp_manager.reload`、`apply_coordinator_from_config`、`apply_hook_toggles`、预算/迭代/子代理表/保温/窗口覆盖与默认模型切换(单测锚定) |
+| CLI 并发锁与 Trace 自定义目录(指针 e8b04b3 批) | `cli/preference.rs`(`zhuye_memory::update_preferences`)+ `cli/traces.rs` & `picker/traces_overlay.rs`(`traces_dir_from_config`) | `preference` 写改跨进程文件锁;`traces ls/show/spans` 与 `/traces` 遵循 `[telemetry].dir`(C16 + 单测) |
 | tool-defer 门控 + models.dev 目录刷新(同批补缺口) | `cfg.tool_defer_enabled = gates.tool_defer` + `zhuye_llm::refresh_if_stale` 后台任务 | 显式启用 tool-defer 插件不再落空;`/model` 清单窗口/档位信息按 TTL 保鲜(mock / `ZHUYE_MODELS_DEV_REFRESH=0` 跳过) |
 | MCP 注册竞态收拢 + 热重载重建守卫(指针 e5079d9 / df4081d 镜像) | `bootstrap_wiring.rs::sync_mcp_server_tools`(串行循环对账)+ `config_reload.rs::registry_cfg_changed` 守卫(单测锚定) | 启动与 list_changed 并发不再复活已下线工具;改 `[hooks]` 等无关段不再空重建连接池 |
 | 子代理 `call_<role>` | `bootstrap_wiring.rs:498-586`(`build_m5` / `CallSubAgentTool`) | `/subagents` 面板 + `[子代理 <role>]` 通知 |
@@ -482,22 +494,22 @@
 
 | 文件 | 规模 |
 |---|---|
-| `functional/test_slash.py` | 98 条(90 行命令矩阵覆盖 87 条命令 + 8 条独立用例) |
+| `functional/test_slash.py` | 100 条(90 行命令矩阵覆盖 87 条命令 + 10 条独立用例,含 S9 `/compact <focus>` 与 S10 `/status` routing) |
 | `functional/test_overlay.py` | 20 条(10 条可达弹层 + 9 条不可达弹层反向门禁 + 1 条鼠标反向门禁) |
-| `functional/test_boot.py` | 16 条(含 2 条全屏模式 + 3 条 model 解析) |
-| `functional/test_flow.py` | 19 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入) |
+| `functional/test_boot.py` | 17 条(含 2 条全屏模式 + 3 条 model 解析 + B16 `--full-auto`) |
+| `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
 | `functional/test_turn.py` | 15 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
-| `functional/test_cli.py` | 15 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门) |
+| `functional/test_cli.py` | 16 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`) |
 | `functional/test_render.py` | 9 条(渲染与视觉) |
 | `functional/test_pty_helpers.py` | 11 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18) |
 | `functional/test_session.py` | 9 条 |
 | `functional/test_plugin.py` | 6 条(G1–G4 插件 e2e 依赖示例插件,缺失 SKIP;G5/G6 门控恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |
-| `functional/test_http_mock.py` | 7 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现) |
+| `functional/test_http_mock.py` | 9 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **250 条** |
-| `rust/cli_core.sh` | 74 断言(含退出码;含 F19 preference 参数面) |
+| **能力覆盖层合计** | **258 条** |
+| `rust/cli_core.sh` | 77 断言(含退出码;含 F19 preference 与 `--full-auto` 参数面) |
 | `rust/cli_modules.sh` | 56 断言(含退出码) |
 | `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
 | 另有 `cargo test --workspace` / clippy / fmt / doc | 既有基线 |

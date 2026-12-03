@@ -60,7 +60,7 @@ Rust 版本由 `rust-toolchain.toml` 锁定(stable,edition 2024;MSRV 1.89 见根
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
-            [--plan-mode] [--fullscreen] [--auto-root]
+            [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # 示例
@@ -69,6 +69,7 @@ zhuye-cli --resume sess_abc123     # 恢复指定 session
 zhuye-cli -c                       # 继续上一次会话
 zhuye-cli -r 2                     # 恢复最近第 2 个 session
 zhuye-cli --plan-mode              # 以 Plan mode 启动
+zhuye-cli --full-auto              # 完全托管模式(Bubble,非高危自动放行;别名 --yolo)
 zhuye-cli --fullscreen             # 全屏模式(备用屏;也可用 ZHUYE_CLI_FULLSCREEN=1)
 zhuye-cli --cwd /path/to/project   # 指定工作目录
 ```
@@ -87,7 +88,7 @@ zhuye-cli --cwd /path/to/project   # 指定工作目录
 | `/fork` | 从历史 user prompt 处 fork 新子会话 |
 | `/rename <name>` | 重命名当前 session |
 | `/resume` / `/archive` / `/delete` | 恢复 / 归档 / 删除会话 |
-| `/compact` | 压缩上下文 |
+| `/compact [focus]` | 压缩上下文(可附聚焦指示,如 `/compact focus on auth`) |
 | `/review` | 审查当前变更 |
 | `/mcp` / `/skills` / `/plugins` / `/hooks` | 管理扩展能力 |
 | `/theme` / `/keymap` / `/vim` | 外观与按键 |

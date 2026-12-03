@@ -75,10 +75,11 @@ zhuye-secrets     = { path = "zhuye-agent/crates/resources/zhuye-secrets" }
 zhuye-wasm        = { path = "zhuye-agent/crates/resources/zhuye-wasm" }
 
 # integrations 层
-zhuye-mcp         = { path = "zhuye-agent/crates/integrations/zhuye-mcp" }
-zhuye-lsp         = { path = "zhuye-agent/crates/integrations/zhuye-lsp" }
-zhuye-stream      = { path = "zhuye-agent/crates/integrations/zhuye-stream" }
-zhuye-integration = { path = "zhuye-agent/crates/integrations/zhuye-integration" }
+zhuye-mcp           = { path = "zhuye-agent/crates/integrations/zhuye-mcp" }
+zhuye-lsp           = { path = "zhuye-agent/crates/integrations/zhuye-lsp" }
+zhuye-stream        = { path = "zhuye-agent/crates/integrations/zhuye-stream" }
+zhuye-integration   = { path = "zhuye-agent/crates/integrations/zhuye-integration" }
+zhuye-model-routing = { path = "zhuye-agent/crates/integrations/zhuye-model-routing" }
 
 # orchestration 层
 # 注:zhuye-goal 是 zhuye-core 的传递依赖(core Cargo.toml 引用),必须声明;

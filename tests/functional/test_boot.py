@@ -290,3 +290,13 @@ def test_static_model_from_toml_still_boots(sandbox: Sandbox) -> None:
         rc = s.quit(timeout=10)
         assert rc == 0, f"退出码应为 0,实际 {rc}"
         assert not s.has_panic(), f"退出时不应 panic:\n{s.raw_output()[-800:]}"
+
+
+def test_full_auto_starts_in_bubble_mode(tui) -> None:
+    """B16 `--full-auto` 启动:进入完全托管模式,HUD 显示 `[bubble]`。"""
+    with tui(args=["--full-auto"]) as s:
+        txt = s.wait_boot(timeout=30)
+        assert "[bubble]" in txt, f"--full-auto 启动后 HUD 应显示 [bubble]:\n{txt[:500]}"
+        rc = s.quit(timeout=10)
+        assert rc == 0, f"退出码应为 0,实际 {rc}"
+        assert not s.has_panic(), f"退出时不应 panic:\n{s.raw_output()[-800:]}"

@@ -354,3 +354,49 @@ def test_preference_ls_reject_forget_cycle(sandbox) -> None:
     assert "forgotten" in r.stdout, f"forget 应确认删除:\n{r.stdout}"
     r = run_cli(sandbox, "preference", "ls")
     assert "(no preferences recorded)" in r.stdout, f"删除后应回空库:\n{r.stdout}"
+
+
+def test_traces_ls_honors_configured_telemetry_dir(sandbox) -> None:
+    """C16 `traces ls` 遵循 `[telemetry].dir` 配置自定义目录。"""
+    custom_dir = sandbox.cwd / "custom-traces"
+    mio_dir = custom_dir / "model-io"
+    mio_dir.mkdir(parents=True, exist_ok=True)
+    sid = "99999999-2222-3333-4444-555555555555"
+    (mio_dir / f"model-io-sess_{sid}.jsonl").write_text(
+        json.dumps(
+            {
+                "started_at": "2026-07-31T00:00:00Z",
+                "completed_at": "2026-07-31T00:00:01Z",
+                "duration_ms": 100,
+                "attempt": 1,
+                "request_id": "r1",
+                "trace_id": "t1",
+                "session_id": sid,
+                "query_source": "main_turn",
+                "model": {
+                    "model_id": "custom-model",
+                    "provider_id": "mock",
+                    "role": "main",
+                    "source": "main_turn",
+                },
+                "request": {},
+                "response": {"finish_reason": "stop"},
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "total_tokens": 15,
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sandbox.home / ".zhuye" / "config.toml").write_text(
+        f'[telemetry]\ndir = "{custom_dir}"\n',
+        encoding="utf-8",
+    )
+    r = run_cli(sandbox, "traces", "ls")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert sid in r.stdout, f"traces ls 应列出自定义 dir 下的 session:\n{r.stdout}"

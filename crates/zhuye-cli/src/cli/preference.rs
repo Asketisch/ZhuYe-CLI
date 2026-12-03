@@ -15,7 +15,7 @@
 //! 参照:`zhuye-agent/crates/runtime/zhuye-cli/src/commands/preference.rs`。
 
 use anyhow::{Context, Result};
-use zhuye_memory::{PreferenceStore, load_preferences, save_preferences};
+use zhuye_memory::{PreferenceStore, load_preferences, update_preferences};
 
 /// `$ZHUYE_HOME/preferences.json`(与 TUI bootstrap / preference 工具同源,
 /// 经 `data_path_or_relative` 统一走 ZHUYE_HOME 口径)。
@@ -70,17 +70,17 @@ pub fn forget(key: &str) -> Result<()> {
     change(key, "forgotten", |store| store.forget(key))
 }
 
-/// load → 变更 → save 的小事务。变更返回 false(无此 key / 状态已到位)
-/// 时不写盘,打印 no-op 提示。
+/// load → 变更 → save 的小事务(经 `update_preferences` 加跨进程文件锁,
+/// 避免与运行中的 agent `preference` 工具写写竞态)。变更返回 false
+/// (无此 key / 状态已到位)时不写盘,打印 no-op 提示。
 fn change(key: &str, label: &str, op: impl FnOnce(&mut PreferenceStore) -> bool) -> Result<()> {
     let path = preferences_path();
-    let mut store =
-        load_preferences(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    if !op(&mut store) {
+    let changed = update_preferences(&path, op)
+        .with_context(|| format!("cannot update {}", path.display()))?;
+    if !changed {
         println!("preference `{key}`: no-op (not found or already in target state)");
         return Ok(());
     }
-    save_preferences(&path, &store).with_context(|| format!("cannot write {}", path.display()))?;
     println!("{label} preference `{key}` ({})", path.display());
     Ok(())
 }

@@ -20,7 +20,7 @@ use crate::tui_core::terminal_palette;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::style::{Color as CrosstermColor, query_background_color, query_foreground_color};
 use ratatui::backend::CrosstermBackend;
-use std::io::{self, Stdout};
+use std::io::{self, IsTerminal, Stdout};
 
 pub type Backend = CrosstermBackend<Stdout>;
 pub type Terminal = ZhuyeTerminal<Backend>;
@@ -40,6 +40,12 @@ impl TerminalGuard {
     /// 初始化终端。`fullscreen=true` 时直接进入备用屏（替代 inline viewport 的
     /// 主屏 + 原生 scrollback 模型，避免 shrink 时空行污染 scrollback）。
     pub fn enter(fullscreen: bool) -> anyhow::Result<Self> {
+        // 管道或重定向下（即使父进程仍持有控制终端 /dev/tty）提前快速失败：
+        // 否则 crossterm::enable_raw_mode 会回退打开 /dev/tty 成功，随后向已重定向的
+        // stdout 写 CPR 查询（\x1b[6n）并永远阻塞等待 /dev/tty 上的应答。
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            anyhow::bail!("stdin/stdout is not a terminal (Device not configured)");
+        }
         crossterm::terminal::enable_raw_mode()?;
         let mut stdout = io::stdout();
         // 主屏 + bracketed paste；不启 alternate scroll（与 ZhuYe 主界面一致）。

@@ -300,3 +300,26 @@ def test_leading_space_still_parses_known_command(tui) -> None:
         s.key("enter")
         # 确认提示是**历史项**,不会被移除;取消以新 notice 表明。
         s.wait_text("Clear cancelled.", timeout=10)
+
+
+def test_compact_with_instructions_shows_focus_notice(tui) -> None:
+    """S9 `/compact <focus>` 解析附加聚焦指示并回显 Notice。"""
+    with tui() as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/compact focus on auth")
+        s.key("enter")
+        s.wait_text("focus: focus on auth", timeout=15)
+        assert not s.has_panic()
+
+
+def test_status_shows_routing_summary(tui) -> None:
+    """S10 `/status` 展示 model-routing / smart-switch / coordinator 路由摘要。"""
+    with tui() as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/status")
+        s.key("enter")
+        s.wait_text("routing: model-routing=", timeout=15)
+        txt = s.normalized()
+        assert "smart-switch=" in txt
+        assert "coordinator=" in txt
+        assert not s.has_panic()

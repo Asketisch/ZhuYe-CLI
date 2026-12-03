@@ -58,7 +58,7 @@ With no subcommand, the binary launches the TUI. Common flags (see `zhuye-cli --
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
-            [--plan-mode] [--fullscreen] [--auto-root]
+            [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # Examples
@@ -67,6 +67,7 @@ zhuye-cli --resume sess_abc123            # resume a specific session
 zhuye-cli -c                              # continue the last session
 zhuye-cli -r 2                            # resume the 2nd most recent session
 zhuye-cli --plan-mode                     # start in Plan mode
+zhuye-cli --full-auto                     # full-auto mode (Bubble, auto-approves non-critical ops; alias --yolo)
 zhuye-cli --fullscreen                    # alternate-screen fullscreen (also ZHUYE_CLI_FULLSCREEN=1)
 zhuye-cli --cwd /path/to/project          # set the working directory
 ```
@@ -85,7 +86,7 @@ Type `/` to open the command list. Frequently used commands:
 | `/fork` | Fork a new sub-session from a historical user prompt |
 | `/rename <name>` | Rename the current session |
 | `/resume` / `/archive` / `/delete` | Resume / archive / delete sessions |
-| `/compact` | Compact the context |
+| `/compact [focus]` | Compact the context (optional focus instructions, e.g. `/compact focus on auth`) |
 | `/review` | Review the current diff |
 | `/mcp` / `/skills` / `/plugins` / `/hooks` | Manage extensions |
 | `/theme` / `/keymap` / `/vim` | Appearance and key bindings |

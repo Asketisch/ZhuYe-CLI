@@ -37,8 +37,8 @@
    提取按**行缩进边界**切函数体,改代码须保持 rustfmt 风格,改完跑
    `make coverage-audit`。
 4. `SlashOutcome` 结局变体(Handled{notice} / Clear / ConfirmClear / Exit / Help /
-   OpenDiff / OpenTasks / ToggleVim / Compact / Retry / SubmitAsUser …)
-   是 S 组断言的分类口径,新增结局类别同步 MATRIX 与 COVERAGE.md §S 组。
+   OpenDiff / OpenTasks / ToggleVim / Compact { instructions } / Retry / SubmitAsUser …)
+   是 S 组断言的分类口径,新增结局类别或参数字段须同步 MATRIX 与 COVERAGE.md §S 组。
 5. **v1.12 上下文组成快照**:`ContextUsage.composition`(:87)由 adapter
    `ContextComposition` 臂投影落账;`format_composition()`(:127)只供
    `tui/mod.rs` 的 `/status` 渲染六类分解,**状态栏不渲染**(一行 HUD 放不下);

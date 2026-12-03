@@ -680,3 +680,104 @@ def test_tool_output_ansi_and_osc_do_not_control_terminal(tui, mock_script) -> N
         assert "W15_ESCAPED_TITLE" not in visible
         assert "evil.invalid" not in s.raw_output()
         assert not s.has_panic()
+
+
+def test_agents_md_injected_first_turn_and_disabled_by_config(
+    tui, mock_script, sandbox
+) -> None:
+    """W18 `AgentsMdHook`:首轮注入工作区 `AGENTS.md`,置 `agents_md = false` 关闭。"""
+    import json as _json
+
+    (sandbox.cwd / "AGENTS.md").write_text(
+        "# Project Rules\nALWAYS_USE_W18_MARKER_TOKEN\n",
+        encoding="utf-8",
+    )
+
+    def read_trace_text() -> str:
+        mio = sandbox.home / ".zhuye" / "traces" / "model-io"
+        parts = []
+        for p in sorted(mio.glob("*.jsonl"), key=lambda x: x.stat().st_mtime):
+            parts.append(p.read_text(encoding="utf-8"))
+        return "\n".join(parts)
+
+    script1 = mock_script([text_reply("W18_OK")] * 4)
+    with tui(script=script1) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("hello w18")
+        s.key("enter")
+        s.wait_text("W18_OK", timeout=30)
+        s.wait_idle(timeout=20)
+        deadline = time.monotonic() + 10
+        trace_txt = ""
+        while time.monotonic() < deadline:
+            trace_txt = read_trace_text()
+            if "ALWAYS_USE_W18_MARKER_TOKEN" in trace_txt:
+                break
+            time.sleep(0.3)
+        assert "ALWAYS_USE_W18_MARKER_TOKEN" in trace_txt, (
+            f"首轮请求 trace 应含 AGENTS.md 内容:\n{trace_txt[-600:]}"
+        )
+
+    # 关闭 agents_md 后清掉旧 traces 再测一轮,不得注入 AGENTS.md。
+    mio_dir = sandbox.home / ".zhuye" / "traces" / "model-io"
+    if mio_dir.is_dir():
+        for p in mio_dir.glob("*.jsonl"):
+            p.unlink()
+    cfg = sandbox.home / ".zhuye" / "config.toml"
+    cfg.write_text(cfg.read_text(encoding="utf-8") + "\n[active]\nagents_md = false\n")
+
+    script2 = mock_script([text_reply("W18_OFF_OK")] * 4)
+    with tui(script=script2) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("hello w18 off")
+        s.key("enter")
+        s.wait_text("W18_OFF_OK", timeout=30)
+        s.wait_idle(timeout=20)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not read_trace_text():
+            time.sleep(0.3)
+        trace_after = read_trace_text()
+        assert trace_after, "应生成 model-io trace"
+        assert "ALWAYS_USE_W18_MARKER_TOKEN" not in trace_after, (
+            f"agents_md = false 时不应注入 AGENTS.md:\n{trace_after[-600:]}"
+        )
+
+
+def test_user_command_md_from_workspace_executes_in_tui(
+    tui, mock_script, sandbox
+) -> None:
+    """W19 `<workspace>/.zhuye/commands/*.md` 用户自定义斜杠命令进弹窗且可扩展提交。"""
+    cmd_dir = sandbox.cwd / ".zhuye" / "commands"
+    cmd_dir.mkdir(parents=True, exist_ok=True)
+    (cmd_dir / "w19check.md").write_text(
+        "---\ndescription: W19 custom check command\n---\nPlease run W19_EXPANDED_MARKER: $ARGUMENTS\n",
+        encoding="utf-8",
+    )
+
+    script = mock_script([text_reply("W19_CMD_DONE")] * 4)
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/")
+        s._pump(settle=0.8, max_wait=1.2)
+        s.type_text("w19check")
+        s._pump(settle=1.0, max_wait=1.5)
+        popup_txt = s.normalized()
+        assert "w19check" in popup_txt, f"命令弹窗应列出用户命令 /w19check:\n{popup_txt[-600:]}"
+        s.type_text(" arg1")
+        s.key("enter")
+        txt = s.wait_text("W19_CMD_DONE", timeout=30)
+        assert not s.has_panic(), f"用户命令执行不应 panic:\n{txt[-400:]}"
+
+        mio_dir = sandbox.home / ".zhuye" / "traces" / "model-io"
+        deadline = time.monotonic() + 10
+        trace_txt = ""
+        while time.monotonic() < deadline:
+            trace_txt = "\n".join(
+                p.read_text(encoding="utf-8") for p in sorted(mio_dir.glob("*.jsonl"))
+            )
+            if "W19_EXPANDED_MARKER: arg1" in trace_txt:
+                break
+            time.sleep(0.3)
+        assert "W19_EXPANDED_MARKER: arg1" in trace_txt, (
+            f"用户命令应展开正文与参数进请求:\n{trace_txt[-600:]}"
+        )

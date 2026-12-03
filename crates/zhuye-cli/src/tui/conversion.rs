@@ -364,14 +364,27 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
         )),
         // 配额耗尽:窗口上限 + 重置时间是用户唯一能据此决策的信息
         // (等 / 换 provider / 换 credential),整条丢弃等于让回合莫名停住。
-        QuotaExhausted(qe) => UiEventKind::Notice(format!(
-            "⛔ 配额耗尽:{} credential '{}' · 已用 {}/{} tokens · 窗口 {} 后重置",
-            qe.provider,
-            qe.label,
-            qe.used_tokens,
-            qe.max_tokens,
-            format_window_secs(qe.window_ends_secs)
-        )),
+        // 钱包余额类或 402 错误触发时 max_tokens/used_tokens 为 0,改用余额文案。
+        QuotaExhausted(qe) => {
+            let msg = if qe.max_tokens == 0 && qe.used_tokens == 0 {
+                format!(
+                    "⛔ 配额耗尽:{} credential '{}' · 余额/额度不足 · 窗口 {} 后重置",
+                    qe.provider,
+                    qe.label,
+                    format_window_secs(qe.window_ends_secs)
+                )
+            } else {
+                format!(
+                    "⛔ 配额耗尽:{} credential '{}' · 已用 {}/{} tokens · 窗口 {} 后重置",
+                    qe.provider,
+                    qe.label,
+                    qe.used_tokens,
+                    qe.max_tokens,
+                    format_window_secs(qe.window_ends_secs)
+                )
+            };
+            UiEventKind::Notice(msg)
+        }
         // v1.3 SDK:serve 在 per-turn 通道排空后发出的收尾标记,仅存在于
         // serve 模式的 SDK 客户端;TUI 内嵌运行不经 serve,按构造不可能收到。
         SubmissionClosed => return None,
@@ -678,6 +691,29 @@ mod tests {
         assert!(text.contains("anthropic"), "{text}");
         assert!(text.contains("plan-a"), "{text}");
         assert!(text.contains("1h 0m 0s"), "{text}");
+    }
+
+    #[test]
+    fn quota_exhausted_wallet_mode_omits_zero_token_ratio() {
+        let ev = zhuye_protocol::Event::new(
+            "t",
+            zhuye_protocol::event_msg::EventMsg::QuotaExhausted(
+                zhuye_protocol::QuotaExhaustedEvent {
+                    provider: "group-a".into(),
+                    label: "wallet-1".into(),
+                    used_tokens: 0,
+                    max_tokens: 0,
+                    window_ends_secs: 3_600,
+                },
+            ),
+        );
+        let out = convert_event(ev).expect("应转换为 UiEvent");
+        let text = match &out.kind {
+            UiEventKind::Notice(t) => t.clone(),
+            other => panic!("期望 Notice,得到 {other:?}"),
+        };
+        assert!(text.contains("余额/额度不足"), "{text}");
+        assert!(!text.contains("0/0"), "{text}");
     }
 
     #[test]

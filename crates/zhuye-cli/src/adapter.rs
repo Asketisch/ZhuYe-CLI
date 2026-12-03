@@ -164,6 +164,8 @@ pub enum UiEventKind {
         // 大小差异悬殊(clippy::large_enum_variant)。
         config: Box<zhuye_config::ZhuyeConfig>,
         sections_changed: Vec<String>,
+        /// 插件/路由段热重载后的命令弹窗快照 `(name, description)`(`None` = 未触碰命令注册表)。
+        plugin_commands: Option<Vec<(String, String)>>,
     },
     /// 工具/Hook 审批请求。`kind` 保留原始 `ApprovalKind`，
     /// 回执时据此选 `Op::ToolApproval` / `Op::HookApproval`。
@@ -637,10 +639,23 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
         UiEventKind::ConfigReloaded {
             config,
             sections_changed,
+            plugin_commands,
         } => {
             // 热重载后界面持有的 config 必须一起换掉 —— 否则 `/model` 等
             // 依赖配置的路径仍按旧值解析(「已重载」只是提示,行为没变)。
             state.zhuye_config = Some(*config);
+            if let Some(cmds) = plugin_commands {
+                let entries = cmds
+                    .into_iter()
+                    .map(|(name, description)| {
+                        crate::tui_core::bottom_pane::slash_commands::PluginCommandEntry {
+                            name,
+                            description,
+                        }
+                    })
+                    .collect();
+                state.composer.set_plugin_commands(entries);
+            }
             let changed = if sections_changed.is_empty() {
                 "(无)".to_string()
             } else {

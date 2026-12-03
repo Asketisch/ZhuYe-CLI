@@ -179,6 +179,7 @@ run_cli "$TMP/tui_help.txt" --help
 assert_contains "TUI 参数含 prompt" "prompt" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 resume" "resume" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 plan-mode" "plan-mode" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 full-auto" "full-auto" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 fullscreen" "fullscreen" "$TMP/tui_help.txt"
 
 # ── 8. TUI 模式参数在子命令存在时被忽略(不报错)──────────────────────────
@@ -193,5 +194,11 @@ assert_contains "TUI 参数与子命令共存时仍走子命令" "session_id" "$
 
 run_cli "$TMP/tui_conflict.txt" --plan-mode --fullscreen session ls
 assert_contains "互斥的 TUI 参数被 clap 拒绝" "cannot be used with" "$TMP/tui_conflict.txt"
+
+run_cli "$TMP/tui_full_auto_conflict.txt" --plan-mode --full-auto session ls
+assert_contains "plan-mode 与 full-auto 互斥被 clap 拒绝" "cannot be used with" "$TMP/tui_full_auto_conflict.txt"
+
+run_cli "$TMP/tui_full_auto_sub.txt" --full-auto session ls
+assert_contains "full-auto 与子命令共存时仍走子命令" "session_id" "$TMP/tui_full_auto_sub.txt"
 
 tfinish "cli_core"

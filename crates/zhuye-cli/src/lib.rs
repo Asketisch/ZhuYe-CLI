@@ -121,6 +121,10 @@ pub struct TuiArgs {
     pub resume: Option<String>,
     #[arg(long)]
     pub plan_mode: bool,
+    /// 启动后进入完全托管模式(`PermissionMode::Bubble`):非高危工具通知式自动放行,
+    /// 高危工具仍强制人工确认。与 `--plan-mode` 互斥。
+    #[arg(long, alias = "yolo", conflicts_with = "plan_mode")]
+    pub full_auto: bool,
     #[arg(long, default_value_t = false)]
     pub ephemeral_tasks: bool,
     #[arg(long, default_value_t = false)]
@@ -160,6 +164,24 @@ mod tests {
             .expect("compatible TUI args");
         assert!(args.plan_mode);
         assert_eq!(args.prompt.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn tui_args_full_auto_parses_and_conflicts_with_plan_mode() {
+        #[derive(Debug, clap::Parser)]
+        struct FullCli {
+            #[command(flatten)]
+            tui: TuiArgs,
+        }
+        let ok =
+            FullCli::try_parse_from(["zhuye-cli", "--full-auto"]).expect("--full-auto 应可解析");
+        assert!(ok.tui.full_auto);
+        let yolo = FullCli::try_parse_from(["zhuye-cli", "--yolo"]).expect("--yolo 别名应可解析");
+        assert!(yolo.tui.full_auto);
+        assert!(
+            FullCli::try_parse_from(["zhuye-cli", "--full-auto", "--plan-mode"]).is_err(),
+            "--full-auto 与 --plan-mode 应互斥"
+        );
     }
 
     #[test]

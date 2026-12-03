@@ -51,7 +51,13 @@ pub async fn run_async(
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
     // fullscreen 为 true 时直接进备用屏(alt-screen),整个屏幕是 ratatui buffer。
-    let mut guard = TerminalGuard::enter(fullscreen)?;
+    let mut guard = match TerminalGuard::enter(fullscreen) {
+        Ok(guard) => guard,
+        Err(e) => {
+            runtime.cancel.cancel();
+            return Err(e);
+        }
+    };
     let mut state = UiState::default();
     // 启动时解析主题:NO_COLOR > ZHUYE_CLI_THEME > 上次 /theme 持久化 > 深色默认。
     state.palette = crate::theme::resolve_startup();
@@ -99,10 +105,53 @@ pub async fn run_async(
         });
     }
 
-    // v1.x:配置热重载 —— 监听 `~/.zhuye/config.toml` 变更,重建 provider
-    // client、必要时切 model,并把「哪些段变了」推一条 Notice 回对话流。
-    // 此前 TUI 完全没有 watcher:改 `[routing] fallbacks` / `[model]` 之类
-    // 的配置必须重启 TUI 才生效(headless `zhuye-exec` 有)。
+    // v1.12 智能切换:smart-switch 门控编排器主动轮询(声明了 check_via 凭据时
+    // 按周期查余额/套餐并在整组耗尽时发出 GroupDrained 告警)。
+    if let Some(controller) = runtime.smart_switch.clone() {
+        let lifecycle_tx = runtime.lifecycle_tx.clone();
+        let cancel = runtime.cancel.clone();
+        let tasks = Arc::clone(&state.background_tasks);
+        let poll_secs = std::env::var("ZHUYE_SMART_SWITCH_POLL_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map_or(zhuye_llm::SMART_SWITCH_POLL_SECS, |s: u64| s.clamp(1, 3600));
+        let mut s = tasks.lock().unwrap();
+        s.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(poll_secs));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut known_drained = std::collections::HashSet::new();
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = interval.tick() => {}
+                }
+                let results = controller.poll_once().await;
+                tracing::debug!(polled = results.len(), "smart-switch: poll round done");
+                for group in crate::routing_status::update_drained_groups(
+                    &mut known_drained,
+                    controller.drained_groups(),
+                ) {
+                    let ev = zhuye_protocol::Event::new(
+                        zhuye_protocol::EVENT_ID_NONE,
+                        zhuye_protocol::EventMsg::Routing(zhuye_protocol::RoutingEvent {
+                            kind: zhuye_protocol::RoutingEventKind::GroupDrained,
+                            role: "smart-switch".into(),
+                            from_credential: Some(group),
+                            to_credential: None,
+                            reason: "all_credentials_drained".into(),
+                            cooldown_until_ms: None,
+                        }),
+                    );
+                    if lifecycle_tx.send(ev).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    // v1.x:配置热重载 —— 监听 `~/.zhuye/config.toml` 变更,全量对齐 headless
+    // 同步模型/插件/路由/MCP/hooks/coordinator/预算/窗口覆盖,并更新命令弹窗快照。
     if let Some(path) = zhuye_config::default_config_path() {
         match zhuye_config::ConfigWatcher::spawn(path.clone(), runtime.config.clone()) {
             Ok(watcher) => {
@@ -113,6 +162,15 @@ pub async fn run_async(
                     path,
                     runtime.config.clone(),
                     event_tx.clone(),
+                    crate::config_reload::ConfigReloadDeps {
+                        factory: Some(runtime.factory.clone()),
+                        mcp_manager: runtime.mcp_manager.clone(),
+                        tools: runtime.tools.clone(),
+                        plugin_runtime: Some(runtime.plugin_runtime.clone()),
+                        hook_engine: Some(runtime.hook_engine.clone()),
+                        lifecycle_tx: runtime.lifecycle_tx.clone(),
+                        cancel: runtime.cancel.clone(),
+                    },
                 );
             }
             Err(e) => {
@@ -150,7 +208,7 @@ pub async fn run_async(
     // 插件 slash 命令展开句柄(SubmitAsUser / /loop 提交前消费)。
     state.plugin_runtime = runtime.plugin_runtime.clone();
     // 插件命令快照 → composer slash 弹窗补全 + 提交校验白名单。
-    // bootstrap 挂载一次,会话内不变(TUI 当前不接 [plugins] 热重载)。
+    // 热重载 `[plugins]` / `[routing]` 后经 ConfigReloaded 实时刷新。
     let plugin_command_entries: Vec<PluginCommandEntry> = {
         let guard = runtime.plugin_runtime.lock().await;
         guard
@@ -1750,6 +1808,126 @@ fn format_configured_mcp_servers() -> String {
     out
 }
 
+/// `/compact [instructions]` 的共享提交通道。
+fn submit_compact(
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+    instructions: Option<String>,
+) {
+    let cleaned = instructions
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let notice = match &cleaned {
+        Some(focus) => {
+            format!(
+                "/compact: Context compaction requested (focus: {focus}). Next turn will compact."
+            )
+        }
+        None => "/compact: Context compaction requested. Next turn will compact.".to_string(),
+    };
+    emit_op(
+        thread,
+        event_tx,
+        zhuye_protocol::Op::Compact {
+            instructions: cleaned,
+        },
+    );
+    state.history.push(UiHistoryItem::Notice(notice));
+}
+
+/// `/status` 的共享渲染入口(枚举通道与 legacy `/loop` 通道共用)。
+fn push_status_notice(
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) {
+    let model = state.status_model.clone().unwrap_or_else(|| {
+        env::var("ZHUYE_MODEL_DISPLAY")
+            .or_else(|_| env::var("OPENAI_MODEL"))
+            .or_else(|_| env::var("ANTHROPIC_MODEL"))
+            .unwrap_or_else(|_| "zhuye".to_string())
+    });
+    let cwd = env::current_dir()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| ".".to_string());
+    let branch =
+        history_render::statusline::detect_git_branch().unwrap_or_else(|| "(none)".to_string());
+    let vim = if state.vim_enabled { "ON" } else { "OFF" };
+    let cost = state
+        .context_usage
+        .total_cost_usd
+        .map(|c| format!("${:.4}", c))
+        .unwrap_or_else(|| "N/A".to_string());
+    let tokens = state
+        .context_usage
+        .last_input_tokens
+        .map(|t| format!("{} tokens", t))
+        .unwrap_or_else(|| "N/A".to_string());
+    let context_window = state
+        .context_usage
+        .window_size
+        .map(|w| format!("{} tokens", w))
+        .unwrap_or_else(|| "N/A".to_string());
+    let hit_model = state
+        .context_usage
+        .last_model
+        .clone()
+        .unwrap_or_else(|| "N/A".to_string());
+    let sandbox = zhuye_sandbox::OsSandbox::from_env().status_line();
+    let (routing_on, smart_switch_on, coord_on) =
+        state
+            .zhuye_config
+            .as_ref()
+            .map_or((true, true, false), |c| {
+                let mr = zhuye_plugin::bundled_plugin_enabled(
+                    "model-routing",
+                    &c.plugins.enabled_plugins,
+                    &c.plugins.disabled_plugins,
+                );
+                let ss = zhuye_plugin::bundled_plugin_enabled(
+                    "smart-switch",
+                    &c.plugins.enabled_plugins,
+                    &c.plugins.disabled_plugins,
+                );
+                let co = zhuye_task::coordinator::CoordinatorConfig::from_env_or_config(
+                    c.coordinator
+                        .as_ref()
+                        .unwrap_or(&zhuye_config::CoordinatorSection::default()),
+                )
+                .enabled;
+                (mr, ss, co)
+            });
+    let flag = |b: bool| if b { "on" } else { "off" };
+
+    let status = format!(
+        "/status:\n  model: {model}\n  hit model: {hit_model}\n  cwd: {cwd}\n  git: {branch}\n  mode: {}\n  vim: {vim}\n  cost: {cost}\n  tokens: {tokens}\n  context window: {context_window}\n  sandbox: {sandbox}\n  routing: model-routing={} · smart-switch={} · coordinator={}\n  busy: {}",
+        state.permission_mode.as_str(),
+        flag(routing_on),
+        flag(smart_switch_on),
+        flag(coord_on),
+        state.busy,
+    );
+    state.history.push(UiHistoryItem::Notice(status));
+    if !state.context_usage.per_model.is_empty() {
+        let mut detail = String::from("per-model usage:");
+        for m in &state.context_usage.per_model {
+            detail.push_str(&format!(
+                "\n  {} · {} call(s) · {} input token(s)",
+                m.model, m.calls, m.input_tokens
+            ));
+        }
+        state.history.push(UiHistoryItem::Notice(detail));
+    }
+    if let Some(comp) =
+        history_render::statusline::format_composition(&state.context_usage.composition)
+    {
+        state.history.push(UiHistoryItem::Notice(comp));
+    }
+    emit_op(thread, event_tx, zhuye_protocol::Op::QueryGuardStats);
+}
+
 /// v1.x Tier 2：分发内嵌的 `SlashCommand`（无参数）到对应动作。
 /// 镜像已归档的 `slash_dispatch.rs` 模式。
 ///
@@ -1769,14 +1947,7 @@ fn dispatch_slash_command(
 ) -> bool {
     match cmd {
         SlashCommand::Compact => {
-            emit_op(
-                thread,
-                event_tx,
-                zhuye_protocol::Op::Compact { instructions: None },
-            );
-            state.history.push(UiHistoryItem::Notice(
-                "/compact: Context compaction requested. Next turn will compact.".into(),
-            ));
+            submit_compact(state, thread, event_tx, None);
         }
         SlashCommand::Rewind => {
             // v1.5:popup 路径与文本路径(/rewind → SlashOutcome::OpenRewindSelect)
@@ -1816,61 +1987,7 @@ fn dispatch_slash_command(
             return true;
         }
         SlashCommand::Status => {
-            let model = state.status_model.clone().unwrap_or_else(|| {
-                std::env::var("ZHUYE_MODEL_DISPLAY")
-                    .or_else(|_| std::env::var("OPENAI_MODEL"))
-                    .or_else(|_| std::env::var("ANTHROPIC_MODEL"))
-                    .unwrap_or_else(|_| "zhuye".to_string())
-            });
-            let cwd = std::env::current_dir()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                .unwrap_or_else(|| ".".to_string());
-            let branch = history_render::statusline::detect_git_branch()
-                .unwrap_or_else(|| "(none)".to_string());
-            let vim = if state.vim_enabled { "ON" } else { "OFF" };
-            let cost = state
-                .context_usage
-                .total_cost_usd
-                .map(|c| format!("${:.4}", c))
-                .unwrap_or_else(|| "N/A".to_string());
-            let tokens = state
-                .context_usage
-                .last_input_tokens
-                .map(|t| format!("{} tokens", t))
-                .unwrap_or_else(|| "N/A".to_string());
-            let context_window = state
-                .context_usage
-                .window_size
-                .map(|w| format!("{w} tokens"))
-                .unwrap_or_else(|| "N/A".to_string());
-            // v1.x 接线:OS 级沙箱状态(Seatbelt / Landlock / 未启用)。
-            // 此前 TUI 只在 bootstrap 期设 `ZHUYE_SANDBOX_OS_LEVEL` 环境变量,
-            // 用户无从知道命令到底跑没跑在沙箱里 —— `zhuye_sandbox::OsSandbox`
-            // 的 `status_line()` 正是为此准备的。
-            let sandbox = zhuye_sandbox::OsSandbox::from_env().status_line();
-
-            let status = format!(
-                "/status:\n  model: {}\n  cwd: {}\n  git: {}\n  mode: {}\n  vim: {}\n  cost: {}\n  tokens: {}\n  context window: {}\n  sandbox: {}\n  busy: {}",
-                model,
-                cwd,
-                branch,
-                state.permission_mode.as_str(),
-                vim,
-                cost,
-                tokens,
-                context_window,
-                sandbox,
-                state.busy
-            );
-            state.history.push(UiHistoryItem::Notice(status));
-            // v1.12:上下文组成分解(六类估算;引擎组成无变化时省略不发,
-            // 空快照 = 尚无数据,整段省略)。
-            if let Some(comp) =
-                history_render::statusline::format_composition(&state.context_usage.composition)
-            {
-                state.history.push(UiHistoryItem::Notice(comp));
-            }
+            push_status_notice(state, thread, event_tx);
         }
         SlashCommand::Goal => {
             // v1.5:无参 → 显示目标模式状态快照(权威读口 `goal_snapshot()`);
@@ -1998,6 +2115,9 @@ fn dispatch_slash_command_with_args(
 ) {
     let _ = history_tail; // silence unused warn for future use
     match cmd {
+        SlashCommand::Compact => {
+            submit_compact(state, thread, event_tx, Some(args));
+        }
         SlashCommand::Plan => {
             let task = args.trim().to_string();
             if task.is_empty() {
@@ -2302,13 +2422,25 @@ fn open_split_overlay(state: &mut UiState) {
 }
 
 /// 打开 plugin overlay:展示真实已装插件(PluginManager 读盘),
-/// enabled 标志来自 config `[plugins].enabled_plugins`(TUI 无热重载,
-/// 与运行时挂载状态一致)。
+/// enabled 标志来自 config `[plugins].enabled_plugins` 排除
+/// `[plugins].disabled_plugins`(TUI 支持 `[plugins]` 热重载,与运行时挂载一致)。
 fn open_plugin_overlay(state: &mut UiState) {
-    let enabled = state
+    let enabled: Vec<String> = state
         .zhuye_config
         .as_ref()
-        .map(|c| c.plugins.enabled_plugins.clone())
+        .map(|c| {
+            let disabled = &c.plugins.disabled_plugins;
+            c.plugins
+                .enabled_plugins
+                .iter()
+                .filter(|id| {
+                    !disabled
+                        .iter()
+                        .any(|d| d == *id || id.split('@').next() == Some(d.as_str()))
+                })
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
     let lines = crate::picker::plugin_overlay::load_plugins(&enabled);
     // TranscriptPager 默认初始滚到末行(适配长 transcript);插件列表是
@@ -3540,29 +3672,8 @@ fn handle_key(
                     });
                     return Ok(false);
                 }
-                SlashOutcome::Compact => {
-                    // v1.2 P1-12: `Op::Compact` 通过 zhuye_protocol::Submission
-                    // 发送到 agent thread,触发 force_compact_next 标志。
-                    use zhuye_protocol::{Op, Submission};
-                    let thread = Arc::clone(thread);
-                    let tx = event_tx.clone();
-                    tokio::spawn(async move {
-                        let sub = Submission::with_id(
-                            uuid::Uuid::new_v4().to_string(),
-                            Op::Compact { instructions: None },
-                        );
-                        let mut handle = thread.submit(sub).await;
-                        while let Some(protocol_event) = handle.next().await {
-                            if let Some(ui_event) = conversion::convert_event(protocol_event) {
-                                if tx.send(ui_event).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    });
-                    state.history.push(adapter::UiHistoryItem::Notice(
-                        "/compact: Context compaction requested. Next turn will compact.".into(),
-                    ));
+                SlashOutcome::Compact { instructions } => {
+                    submit_compact(state, thread, event_tx, instructions);
                     return Ok(false);
                 }
                 SlashOutcome::ListModels => {
@@ -3674,78 +3785,7 @@ fn handle_key(
                     return Ok(false);
                 }
                 SlashOutcome::ShowStatus => {
-                    // /status 显示完整状态信息。
-                    let model = state.status_model.clone().unwrap_or_else(|| {
-                        env::var("ZHUYE_MODEL_DISPLAY")
-                            .or_else(|_| env::var("OPENAI_MODEL"))
-                            .or_else(|_| env::var("ANTHROPIC_MODEL"))
-                            .unwrap_or_else(|_| "zhuye".to_string())
-                    });
-                    let cwd = env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| ".".to_string());
-                    let branch = history_render::statusline::detect_git_branch()
-                        .unwrap_or_else(|| "(none)".to_string());
-                    let vim = if state.vim_enabled { "ON" } else { "OFF" };
-                    let cost = state
-                        .context_usage
-                        .total_cost_usd
-                        .map(|c| format!("${:.4}", c))
-                        .unwrap_or_else(|| "N/A".to_string());
-                    let tokens = state
-                        .context_usage
-                        .last_input_tokens
-                        .map(|t| format!("{} tokens", t))
-                        .unwrap_or_else(|| "N/A".to_string());
-                    let context_window = state
-                        .context_usage
-                        .window_size
-                        .map(|w| format!("{} tokens", w))
-                        .unwrap_or_else(|| "N/A".to_string());
-                    // v1.x:实际命中的模型(多 provider 路由 / 故障转移时可能
-                    // 不同于配置模型)。
-                    let hit_model = state
-                        .context_usage
-                        .last_model
-                        .clone()
-                        .unwrap_or_else(|| "N/A".to_string());
-
-                    let status = format!(
-                        "/status:\n  model: {}\n  hit model: {}\n  cwd: {}\n  git: {}\n  mode: {}\n  vim: {}\n  cost: {}\n  tokens: {}\n  context window: {}\n  busy: {}",
-                        model,
-                        hit_model,
-                        cwd,
-                        branch,
-                        state.permission_mode.as_str(),
-                        vim,
-                        cost,
-                        tokens,
-                        context_window,
-                        state.busy
-                    );
-                    state.history.push(adapter::UiHistoryItem::Notice(status));
-                    // v1.x:按模型的用量明细(有 per-model 数据时追加)。
-                    if !state.context_usage.per_model.is_empty() {
-                        let mut detail = String::from("per-model usage:");
-                        for m in &state.context_usage.per_model {
-                            detail.push_str(&format!(
-                                "\n  {} · {} call(s) · {} input token(s)",
-                                m.model, m.calls, m.input_tokens
-                            ));
-                        }
-                        state.history.push(adapter::UiHistoryItem::Notice(detail));
-                    }
-                    // v1.12:上下文组成分解(六类估算;引擎组成无变化时省略
-                    // 不发,空快照 = 尚无数据,整段省略)。
-                    if let Some(comp) = history_render::statusline::format_composition(
-                        &state.context_usage.composition,
-                    ) {
-                        state.history.push(adapter::UiHistoryItem::Notice(comp));
-                    }
-                    // F01:安全段 —— 查 prompt_guard 裁决统计,应答事件经
-                    // 事件泵送达后在对话流渲染(见 conversion::GuardStats)。
-                    emit_op(thread, event_tx, zhuye_protocol::Op::QueryGuardStats);
+                    push_status_notice(state, thread, event_tx);
                     return Ok(false);
                 }
                 // ── v1.x Tier 4: 新增 slash 命令派发 ───────────────────

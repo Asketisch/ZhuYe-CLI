@@ -26,6 +26,8 @@
 |------|------|
 | `<workspace>/.zhuye/plan/<name>.md` | Plan mode 草稿(PlanWrite 写、ExitPlanMode 读) |
 | `<workspace>/.zhuye/prompts/*.md` | 会话提示词层(`/prompt` 列出 / 切换,改完 `/prompt reload` 重扫) |
+| `<workspace>/.zhuye/commands/*.md` | 工作区自定义 slash 命令(与 `~/.zhuye/commands/*.md` 合并加载) |
+| `<workspace>/.zhuye/permissions.toml` | 工作区级权限持久化存储(优先于用户级) |
 
 ## 2. 启动参数
 
@@ -33,7 +35,7 @@
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
-            [--plan-mode] [--fullscreen] [--auto-root]
+            [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # 示例
@@ -42,6 +44,7 @@ zhuye-cli --resume sess_abc123     # 恢复指定 session
 zhuye-cli -c                       # 继续上一次会话
 zhuye-cli -r 2                     # 恢复最近第 2 个 session
 zhuye-cli --plan-mode              # 以 Plan mode 启动
+zhuye-cli --full-auto              # 完全托管模式(Bubble,非高危自动放行;别名 --yolo)
 zhuye-cli --fullscreen             # 全屏模式(备用屏;也可用 ZHUYE_CLI_FULLSCREEN=1)
 zhuye-cli --cwd /path/to/project   # 指定工作目录
 ```

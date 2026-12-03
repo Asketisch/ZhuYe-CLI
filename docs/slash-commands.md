@@ -32,7 +32,7 @@
 | `/usage` | 用量统计 |
 | `/cost` | 费用统计 |
 | `/effort <level>` | 设置推理强度(low/medium/high/…) |
-| `/compact` | 请求压缩上下文,防止撞上下文上限 |
+| `/compact [focus]` | 请求压缩上下文,防止撞上下文上限(可附聚焦指示,如 `/compact focus on auth`) |
 | `/goal <text>` | 进入目标模式;无参显示目标状态快照 |
 | `/loop <secs> <cmd>` | 按间隔重复执行某条命令(本地调度,`/loop stop` 取消) |
 | `/side <message>` | 侧边对话(不进主对话流) |

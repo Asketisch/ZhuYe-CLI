@@ -101,9 +101,11 @@ pub fn load_recent_traces() -> Vec<Line<'static>> {
 }
 
 fn traces_dir() -> PathBuf {
-    dirs::home_dir()
-        .map(|h| h.join(".zhuye").join("traces").join("log"))
-        .unwrap_or_else(|| PathBuf::from("/tmp/zhuye_traces"))
+    let cfg = zhuye_config::load_default();
+    if let Some(dir) = cfg.telemetry.and_then(|s| s.dir) {
+        return dir.join("log");
+    }
+    zhuye_telemetry::resolve_traces_dir(None).join("log")
 }
 
 #[cfg(test)]

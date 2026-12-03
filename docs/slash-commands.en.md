@@ -38,7 +38,7 @@ outcome in the current build:
 | `/usage` | Usage statistics |
 | `/cost` | Cost statistics |
 | `/effort <level>` | Set reasoning effort (low/medium/high/…) |
-| `/compact` | Request context compaction to avoid hitting the context limit |
+| `/compact [focus]` | Request context compaction to avoid hitting the context limit (optional focus instructions) |
 | `/goal <text>` | Enter goal mode; without arguments, shows a goal-state snapshot |
 | `/loop <secs> <cmd>` | Repeat a command at an interval (local scheduler; `/loop stop` cancels) |
 | `/side <message>` | Side conversation (does not enter the main flow) |
