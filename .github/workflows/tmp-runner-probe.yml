@@ -1,0 +1,33 @@
+# 临时探针:测量各 macOS runner 标签的排队与获取情况(用完即删)。
+name: tmp-runner-probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe (${{ matrix.os }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: latest
+            runner: macos-latest
+          - os: m15
+            runner: macos-15
+          - os: m26
+            runner: macos-26
+          - os: m15intel
+            runner: macos-15-intel
+          - os: m26intel
+            runner: macos-26-intel
+    steps:
+      - name: probe
+        run: |
+          echo "runner=${{ matrix.runner }}"
+          sw_vers
+          uname -m
