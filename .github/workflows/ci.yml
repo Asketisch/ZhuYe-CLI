@@ -28,25 +28,29 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-
-# ── macOS runner 标签(全仓统一,四个 job 共用)──────────────────
-# 2026-12 CI 事故:`macos-latest` 指向 macos-26-arm64,该 arm64 池在
-# 高峰期被占满,三个 macOS job 排队 15 分钟拿不到 runner,被 GitHub
-# 以「job was not acquired by Runner of type hosted」取消 —— 整条
-# workflow 因此判红,而代码本身没问题。
-# 实测(2026-12-03,五个标签同批探针):
-#   macos-26-intel  26s  ✅   macos-15-intel  43s  ✅
-#   macos-latest     35s  ✅(本次侥幸拿到)
-#   macos-15        732s  ⚠️(arm64,等了 12 分钟)
-#   macos-26          ——  ❌(arm64,17 分钟仍未拿到)
-# 结论:arm64 池是瓶颈,x64 池稳定且快。本仓库 macOS 上无架构相关
-# 代码(唯一的 target_arch 分支在 zhuye-agent 的 seccomp/BPF 里,被
-# `#[cfg(target_os = "linux")]` 门控,macOS 不编译),x64 与 arm64 行为
-# 等价 —— 因此 macOS job 统一钉到 x64 标签。
-# 注意:GitHub 的 `runs-on` 数组是「全部标签都要匹配」(官方文档
-# 「matches all of the specified runs-on values」),不能靠写多个标签做
-# fallback;要换池只能整体改这一个标签。
-x-macos-runner: &macos-runner macos-15-intel
+  # ── macOS runner 标签(全仓统一,四个 job 共用)────────────────
+  # 2026-12 CI 事故:`macos-latest` 指向 macos-26-arm64,该 arm64 池在
+  # 高峰期被占满,三个 macOS job 排队 15 分钟拿不到 runner,被 GitHub
+  # 以「job was not acquired by Runner of type hosted」取消 —— 整条
+  # workflow 因此判红,而代码本身没问题。
+  # 实测(2026-12-03,五个标签同批探针):
+  #   macos-26-intel  26s  ✅   macos-15-intel  43s  ✅
+  #   macos-latest     35s  ✅(本次侥幸拿到)
+  #   macos-15        732s  ⚠️(arm64,等了 12 分钟)
+  #   macos-26          ——  ❌(arm64,17 分钟仍未拿到)
+  # 结论:arm64 池是瓶颈,x64 池稳定且快。本仓库 macOS 上无架构相关
+  # 代码(唯一的 target_arch 分支在 zhuye-agent 的 seccomp/BPF 里,被
+  # `#[cfg(target_os = "linux")]` 门控,macOS 不编译),x64 与 arm64 行为
+  # 等价 —— 因此 macOS job 统一钉到 x64 标签。
+  # 注意:GitHub 的 `runs-on` 数组是「全部标签都要匹配」(官方文档
+  # 「matches all of the specified runs-on values」),不能靠写多个标签做
+  # fallback;要换池只能整体改这一个标签。
+  #
+  # 锚点放在 env 里而不是顶层:GitHub 的 workflow 解析器只接受
+  # name/on/permissions/env/defaults/concurrency/jobs/run-name 等固定
+  # 顶层键,未知顶层键(如 x-macos-runner)会让整条 workflow 直接
+  # 解析失败(实测:run 0 秒即失败,报 "Unexpected value")。
+  MACOS_RUNNER: &macos-runner macos-15-intel
 
 jobs:
   runner-tests:
