@@ -334,3 +334,143 @@ def test_persona_disabled_by_active_config(tui, mock_script, sandbox) -> None:
     assert disabled == baseline, (
         f"显式关闭后不得注入:基线 {baseline} → 实测 {disabled}"
     )
+
+
+def test_background_bash_updates_ps_tasks_and_auto_wakes(tui, mock_script) -> None:
+    """T17 `background-watch` 接线:`bash(run_in_background=true)` 空闲后自动唤醒,并进 `/ps` 与 `/tasks`。"""
+    script = mock_script(
+        [
+            tool_call(
+                "bash",
+                {
+                    "command": "sleep 0.5 && echo BG_TASK_OUT",
+                    "run_in_background": True,
+                },
+            ),
+        ]
+        + [text_reply("BG_SHORT_OK")] * 12
+    )
+    with tui(cols=120, rows=50, script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("start bg task")
+        s.key("enter")
+        s.wait_text("APPROVAL NEEDED", timeout=20)
+        s.type_text("y")
+        s.wait_text("─ ─ ─", timeout=30)
+        # 后台任务完成后 `background-watch` 触发空闲自动唤醒:
+        # 1) 完成 Notice 标注 `将自动唤醒`; 2) 在该 Notice 之后无需用户输入即产生新一轮 `• BG_SHORT_OK`。
+        s.wait_text("后台任务完成", timeout=30)
+        txt = s.wait(
+            lambda t: "后台任务完成" in t
+            and "• BG_SHORT_OK" in t.split("后台任务完成", 1)[1],
+            timeout=30,
+            label="自动唤醒回复",
+        )
+        assert "将自动唤醒" in txt, f"完成通知应带自动唤醒标记:\n{txt[-600:]}"
+        s.wait_idle(timeout=20)
+        s.type_text("/ps")
+        s.key("enter")
+        ps_txt = s.wait_text("/ps: background tasks", timeout=15)
+        assert "completed" in ps_txt, f"/ps 应列出 completed 任务:\n{ps_txt[-600:]}"
+        s.type_text("/tasks")
+        s.key("enter")
+        tasks_txt = s.wait_text("Background", timeout=15)
+        assert "completed" in tasks_txt, f"/tasks Background 区应渲染任务态:\n{tasks_txt[-600:]}"
+        s.key("esc")
+        s.wait_absent("Tasks & Agents (Esc", timeout=10)
+        assert not s.has_panic()
+
+
+def test_stop_command_kills_running_background_task(tui, mock_script) -> None:
+    """T18 `/stop` 发送 `Op::KillBackgroundTask` 终止活跃后台任务并抑制自动唤醒。"""
+    script = mock_script(
+        [
+            tool_call(
+                "bash",
+                {"command": "sleep 30", "run_in_background": True},
+            ),
+            text_reply("BG_RUNNING_ACK"),
+        ]
+    )
+    with tui(cols=120, rows=40, script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("start long bg task")
+        s.key("enter")
+        s.wait_text("APPROVAL NEEDED", timeout=20)
+        s.type_text("y")
+        s.wait_text("BG_RUNNING_ACK", timeout=30)
+        s.wait_idle(timeout=20)
+        s.type_text("/ps")
+        s.key("enter")
+        s.wait_text("running", timeout=15)
+        s.type_text("/stop")
+        s.key("enter")
+        s.wait_text("/stop: stopping", timeout=15)
+        txt = s.wait_text("后台任务已终止", timeout=20)
+        assert "sleep 30" in txt, f"终止通知应含命令信息:\n{txt[-600:]}"
+        assert not s.has_panic()
+
+
+def test_background_watch_disabled_suppresses_auto_wake(
+    tui, mock_script, sandbox
+) -> None:
+    """T19 禁用 `background-watch` 后 `/status` 显示 `watch=off` 且后台完成不再自动唤醒。"""
+    cfg = sandbox.home / ".zhuye" / "config.toml"
+    cfg.write_text(cfg.read_text() + '[plugins]\ndisabled_plugins = ["background-watch"]\n')
+    script = mock_script(
+        [
+            tool_call(
+                "bash",
+                {
+                    "command": "sleep 0.2 && echo NO_WAKE_OUT",
+                    "run_in_background": True,
+                },
+            ),
+        ]
+        + [text_reply("NO_WAKE_SHORT_OK")] * 10
+    )
+    with tui(cols=120, rows=50, script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/status")
+        s.key("enter")
+        s.wait_text("background: watch=off", timeout=15)
+        s.type_text("run no wake bg task")
+        s.key("enter")
+        s.wait_text("APPROVAL NEEDED", timeout=20)
+        s.type_text("y")
+        s.wait_text("─ ─ ─", timeout=30)
+        txt = s.wait_text("后台任务完成", timeout=20)
+        assert "将自动唤醒" not in txt, f"禁用后完成通知不应含自动唤醒:\n{txt[-600:]}"
+        time.sleep(1.0)
+        txt = s.wait_idle(timeout=15)
+        after_done = txt.split("后台任务完成", 1)[1]
+        assert "NO_WAKE_SHORT_OK" not in after_done, (
+            f"禁用 background-watch 后完成通知之后不应触发自动唤醒:\n{after_done[-600:]}"
+        )
+        assert not s.has_panic()
+
+
+def test_background_wait_tool_is_mounted_by_plugin(tui, mock_script) -> None:
+    """T20 `BackgroundWatchPlugin` 向模型暴露 `background_wait` 内置工具并阻塞至任务完成。"""
+    script = mock_script(
+        [
+            tool_call(
+                "bash",
+                {
+                    "command": "sleep 0.2 && echo BG_WAIT_DATA",
+                    "run_in_background": True,
+                },
+            ),
+            tool_call("background_wait", {"wait_all": True, "timeout_ms": 5000}),
+            text_reply("WAIT_TOOL_DONE"),
+        ]
+    )
+    with tui(cols=120, rows=40, script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("wait for background task")
+        s.key("enter")
+        s.wait_text("APPROVAL NEEDED", timeout=20)
+        s.type_text("y")
+        s.wait_text("✓ background_wait", timeout=30)
+        txt = s.wait_text("WAIT_TOOL_DONE", timeout=30)
+        assert not s.has_panic(), f"background_wait 执行不应 panic:\n{txt[-600:]}"

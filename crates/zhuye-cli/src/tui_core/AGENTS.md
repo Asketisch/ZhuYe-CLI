@@ -42,7 +42,7 @@
 
 1. **`SlashCommand` 顺序即弹窗展示顺序,禁止按字母排序**(`slash_command.rs:13-14`
    注释);新增 / 改名变体走根篇检查表 3(补 MATRIX,过 `make coverage-audit`)。
-   `supports_inline_args` 收录 `Compact`,允许 `/compact <focus>` 经内联参数传入摘要聚焦指示。
+   `supports_inline_args` 收录 `Compact` 与 `Stop`,分别允许 `/compact <focus>` 与 `/stop <task_id>` 经内联参数传入。
 2. **embed 通道**:`chatwidget/slash_dispatch.rs` 是独立内嵌分发
    (`SlashCommandDispatchSource` :24),`/rewind` `:280`、`/prompt` `:535` 为
    未接入文案 —— 改 embed 命令结局同步 D / S 组断言。

@@ -58,8 +58,8 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("todo", "", "wired", "/todo:"),
     ("loop", "30 /status", "wired", "every 30s"),
     ("side", "", "wired", "/side: 用法 /side <message>"),
-    ("side", "hello", "wired", "侧边对话「hello」已收到"),
-    ("btw", "hello", "wired", "侧边对话「hello」已收到"),
+    ("side", "hello", "wired", "旁路 agent"),
+    ("btw", "hello", "wired", "旁路 agent"),
     ("mcp", "", "wired", "MCP server"),
     ("skills", "", "wired", "技能管理未接入当前构建"),
     ("hooks", "", "wired", "hooks 浏览未接入当前构建"),
@@ -112,9 +112,9 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("prompt", "", "panel", "ZhuYe 默认"),
     ("logout", "", "placeholder", "尚未接入分发"),
     ("feedback", "", "placeholder", "尚未接入分发"),
-    ("ps", "", "placeholder", "尚未接入分发"),
-    ("stop", "", "placeholder", "尚未接入分发"),
-    ("clean", "", "placeholder", "尚未接入分发"),
+    ("ps", "", "wired", "/ps:"),
+    ("stop", "", "wired", "/stop:"),
+    ("clean", "", "wired", "/stop:"),
     ("personality", "", "placeholder", "尚未接入分发"),
     ("debug-m-drop", "", "placeholder", "尚未接入分发"),
     ("debug-m-update", "", "placeholder", "尚未接入分发"),
@@ -313,7 +313,7 @@ def test_compact_with_instructions_shows_focus_notice(tui) -> None:
 
 
 def test_status_shows_routing_summary(tui) -> None:
-    """S10 `/status` 展示 model-routing / smart-switch / coordinator 路由摘要。"""
+    """S10 `/status` 展示 model-routing / smart-switch / coordinator 与 background-watch 摘要。"""
     with tui() as s:
         s.wait_boot(timeout=30)
         s.type_text("/status")
@@ -322,4 +322,21 @@ def test_status_shows_routing_summary(tui) -> None:
         txt = s.normalized()
         assert "smart-switch=" in txt
         assert "coordinator=" in txt
+        assert "background: watch=on" in txt
+        assert not s.has_panic()
+
+
+def test_side_channel_dispatches_and_completes_without_polluting_main_history(
+    tui, mock_script
+) -> None:
+    """S11 `/side <message>` 启动旁路 agent 并在主会话中收到启动/完成通知。"""
+    script = mock_script([text_reply("SIDE_CHANNEL_DONE_MARKER")] * 6)
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/side check side channel")
+        s.key("enter")
+        s.wait_text("旁路 agent 启动", timeout=15)
+        txt = s.wait_text("SIDE_CHANNEL_DONE_MARKER", timeout=20)
+        assert "旁路 agent 完成" in txt, f"旁路完成通知应可见:\n{txt[-600:]}"
+        assert "▶ /side" not in txt, "旁路命令不应伪造为主线程 User 对话条目"
         assert not s.has_panic()

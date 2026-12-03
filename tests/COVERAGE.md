@@ -17,13 +17,13 @@
 
 | 层 | 位置 | 测谁 | 依赖 SDK? | 规模 |
 |---|---|---|---|---|
-| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 258 条(收集;差分场景 4 条未配双二进制时 SKIP) |
+| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 263 条(收集;差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
 | CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 18 个二级子命令(分属 6 个顶层子命令)的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 133 断言 |
 | 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清什么 / 保留什么;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 18 断言 |
 | CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出的**语义**(列结构、预览条数、统计口径) | ❌ | 16 条 |
 | **TUI 版本差分层** | `tests/functional/test_differential.py` | baseline/candidate 两个真二进制在同一 mock 场景下的**行为语义对比**(rollout / 副作用 / 屏幕标记 / panic);纯比较器自测始终运行,真实差分需 ZHUYE_DIFF=1 | ❌ | 自测 6 条 + 差分场景 3 条 + 跨版本恢复 1 条 |
-| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),e8b04b3 批新增 routing_status ×2 / bootstrap_wiring ×3 / conversion ×1 / traces ×1 / lib ×1 / config_reload ×1(并改写 1 条) | — | 1522 条通过 / 18 条 ignored(共 1540 条 lib,不含 vendored) |
+| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),e8b04b3 批新增 routing_status ×2 / bootstrap_wiring ×3 / conversion ×1 / traces ×1 / lib ×1 / config_reload ×1(并改写 1 条),d3a8be1 批新增 conversion ×2 / adapter ×2 / tasks_pager ×1 / tui ×1 / bootstrap_wiring ×1 | — | 1529 条通过 / 18 条 ignored(共 1547 条 lib,不含 vendored) |
 | live 端到端 | `tests/live/` | 真实 LLM + 真实工具(L 组 4 条 + F 组 139 条) | — | 手动跑 |
 | 双轨全链路演练 | `tests/e2e_gateway/` + `tests/live/cli_e2e.sh` + `cli_e2e_scenarios/` | 真实 HTTP/SSE Wire(网关轨 `ZHUYE_E2E_GATEWAY=1` 零 token 进 CI + 真模型轨 `ZHUYE_LIVE=1`)覆盖 TUI 与 6 大 Headless CLI 全链路 | — | 8 组 20 场景 |
 
@@ -46,9 +46,9 @@
 | 能力域 | 能力覆盖层 | CLI 参数面 | 覆盖自审 |
 |---|---|---|---|
 | 启动 / 渲染锚点 / 退出生命周期 / 全屏模式 / model 解析 | B1–B15 | cli_core(`--help`/`--version`) | — |
-| slash 命令面(87 条命令) | S1–S8 | — | ✅ 全覆盖门禁 |
+| slash 命令面(87 条命令) | S1–S11 | — | ✅ 全覆盖门禁 |
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
-| 对话轮次 / 流式 / 工具 / 统计 | T1–T11(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19) | — | — |
+| 对话轮次 / 流式 / 工具 / 统计 / 后台任务 | T1–T20(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
 | headless CLI 语义 | C1–C16(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`) | cli_modules(traces) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
@@ -61,6 +61,7 @@
 | v1.x 特性段装配(`[tool_journal]` / `[turn_scheduling]` / `[task_budget]` / `[dynamic_context]` / `[provenance]` / `[cache_warming]` / `[tool_results]` → `AgentConfig`,与 exec 同口径;F01 prompt 注入 guard 默认开) | —(Rust 单测:`bootstrap_wiring::tests` apply_feature_sections ×3;热重载段比 `config_reload::tests` v1x 段名清单) | — | — |
 | F19 个性化装配(指针 2eb2937:`M4Deps` persona 三字段(`[active].persona` 默认开 / persona.toml 工作区优先 / `$ZHUYE_HOME/preferences.json`)+ `zhuye_exec::PreferenceTool` 注册 + explorer 兜底空串按子代理模型解析;引擎侧语义在 zhuye-memory / zhuye-core,本仓只装配) | 功能层:T12 / T13(persona 注入与关闭)、W17(observe 审批→pending 不注入→accept 同会话注入,trace 落盘锚点)、C13–C15(preference CLI 门) | cli_core(preference 参数面) | — |
 | Plugin v2 / Model Routing / Smart Switch / 后台驱动全量对齐(指针 e8b04b3:`bootstrap_plugins_v2` + `ModelRoutingPlugin` + 9 类钱包 `QuotaSource` + `SmartSwitchController` 轮询 + `GroupDrained` + `--full-auto` + `/compact <focus>` + `AGENTS.md` + `user_commands` + `CronTool`/`goal-queue`/`ActivityLogger`/`CrossSessionRecall`/`spawn_autopilot_driver`/`spawn_memory_consolidation_task` + `config_reload.rs` 全量对齐 + `[telemetry].dir`) | 功能层:B16(`--full-auto`)、S9(`/compact <focus>`)、S10(`/status` 路由摘要)、W18(`AGENTS.md`)、W19(`.zhuye/commands`)、H8(402 钱包 failover)、H9(v2 分级路由与禁用门控)、C16(`traces ls [telemetry].dir`);Rust 单测 10 条 | cli_core(`--full-auto` 参数与互斥) | — |
+| Background Watch 后台监控与残留对账收口(指针 d3a8be1:`BackgroundWatchPlugin` + `BackgroundTaskUpdated` + `Op::KillBackgroundTask` + `/ps`·`/stop`·`/clean`·`/tasks` Background 分区 + `with_approval_context` + resume `last_prompt_snapshot`/`recovered_tool_executions`/`unsettled_inputs` + `SideChannelDriver` & `/side`/`/btw`) | 功能层:S11(`/side` 旁路)、T17(`background-watch` 自动唤醒 + `/ps` + `/tasks`)、T18(`/stop` 终止)、T19(`disabled_plugins=["background-watch"]`)、T20(`background_wait`);Rust 单测 7 条 | — | — |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -101,16 +102,17 @@
 
 | 类别 | 行数 | 运行时表现 | 断言 |
 |---|---|---|---|
-| `wired` | 29 | 有真实行为 | 屏幕出现指定文本 |
-| `placeholder` | 33 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
+| `wired` | 32 | 有真实行为 | 屏幕出现指定文本 |
+| `placeholder` | 30 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
 | `unrecognized` | 17 | 命令未被识别,提交被静默吞掉 | 输入留在框内 + **无任何 notice** |
 | `panel` | 9 | 打开弹层 | 面板标题出现 |
 | `exit` | 2 | 退出 TUI | 退出码 0 |
 
-另有 10 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
+另有 11 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
 `/prompt` 选择器可选层存默认 / `/mode` 切权限模式 / 含 `/` 的名字
 不按命令解析 / 行首空格的两种结局 / `/compact <focus>` 附加聚焦指示 /
-`/status` 展示 `routing: model-routing=… · smart-switch=… · coordinator=…` 路由摘要。
+`/status` 展示 `routing: model-routing=… · smart-switch=… · coordinator=…` 与 `background: watch=… · active=…` 摘要 /
+`/side <message>` 旁路启动与完成通知(不伪造主线程 User 对话条目)。
 
 **关键机制(测试必须知道,否则会写错断言)**:
 
@@ -172,6 +174,10 @@
 | T11 | 工具参数分片下发 | 调用行带参数摘要(`✓ glob (…) · *.rs`) |
 | T12 | persona 注入(F19,指针 2eb2937) | `<workspace>/.zhuye/persona.toml` → 同沙箱基线对照 `/status` 组成计量 `system_prompt` token **严格增大**(system 不上屏,组成计量是屏上唯一稳定锚;估算器确定可跨启动对照) |
 | T13 | persona 显式关闭(F19) | `[active] persona = false` → persona.toml 存在也不注入,计量与基线**相等**(`ActiveSection.persona` 与 agents_md 同口径:None 默认开) |
+| T17 | `background-watch` 自动唤醒 + `/ps` + `/tasks`(指针 d3a8be1) | `bash(run_in_background=true)` → 完成 Notice 含 `将自动唤醒`,随后无需用户输入自动触发新一轮模型回复;`/ps` 列 `completed`,`/tasks` `Background` 分区可见 |
+| T18 | `/stop` 终止后台任务(指针 d3a8be1) | 长时间后台任务运行中执行 `/stop` → 发送 `Op::KillBackgroundTask`,屏幕现 `/stop: stopping` 与 `后台任务已终止` |
+| T19 | `background-watch` 插件禁用门控(指针 d3a8be1) | `disabled_plugins = ["background-watch"]` → `/status` 现 `background: watch=off`,后台完成不再含 `将自动唤醒` 也不触发自动唤醒 |
+| T20 | `background_wait` 内置工具挂载(指针 d3a8be1) | 模型调用 `background_wait(wait_all=true)` → 阻塞至后台 bash 完结并上屏 `✓ background_wait` |
 
 > **mock provider 的语义(测试必须知道)**:
 > `ZHUYE_MOCK_SCRIPT` 是 JSONL,**每次模型调用消费一行**
@@ -418,14 +424,17 @@
 | 挂起交互了结(InteractionResolved,v1.12) | `tui/conversion.rs` + `adapter.rs`(五类挂起态按 id 清理) | TTL 过期 / 取消 / 中断 → 弹条清理 + `⚠ <类别>已…` 通知行;用户应答(Answered)静默幂等 |
 | 上下文组成(ContextComposition,v1.12) | `tui/conversion.rs` + `adapter.rs`(入 `context_usage.composition`)+ `statusline::format_composition` | `/status` 的 `context composition:` 段(六类 snake_case 分解;引擎组成无变化时省略不发) |
 | 子代理会话血缘(v1.12) | `bootstrap_wiring.rs::build_m5`(`set_rollout_base` / `set_workspace`) | 子会话独立 JSONL(`parent_session_id`)+ `session ls` 的 `↳` 行 + `session show` 的 `Parent:` 行 + 父 Fork 回填 `child_session_id`(W14) |
+| Background Watch 后台监控(d3a8be1) | `bootstrap.rs`(`BackgroundWatchPlugin::with_policy`)+ `conversion.rs` / `adapter.rs` / `tui/mod.rs` / `views/tasks_pager.rs` | `bash(run_in_background=true)` 进度/终态 Notice + 空闲自动唤醒 + `background_wait`/`background_kill` + `/ps` / `/stop` / `/clean` / `/tasks` `Background` 分区 / `/status` `background: watch=…` |
+| Side-Channel 旁路驱动(d3a8be1) | `bootstrap_wiring.rs::build_side_channel_factory` + `bootstrap.rs` + `tui/mod.rs` | `/side <msg>` / `/btw <msg>` 派发 `Op::StartSideChannel`,独立 `SideChannelDriver` 不写主 rollout 并在对话流推 `[旁路 agent 启动/完成]` Notice |
+| 恢复/审批上下文补齐(d3a8be1) | `bootstrap.rs`(`with_approval_context` / `last_prompt_snapshot` / `recovered_tool_executions` / `unsettled_inputs`) | 父子共享 `ApprovalContext`;恢复时激活 Prompt Snapshot、恢复未决工具对账并对异常退出遗留输入弹出启动提醒 |
 
 ---
 
 ## 5. 已知产品限制(测试断言当前行为,防退化)
 
 - **大部分 slash 命令未接线**:枚举通道的 `dispatch_slash_command` 只实现了
-  少数命令,其余落到「尚未接入分发」兜底(33 条,另有 `/skills` / `/hooks` 与
-  带参 `/side` / `/btw` 输出独立「未接入」文案)。这是**当前构建的真实状态**,不是测试缺陷。
+  少数命令,其余落到「尚未接入分发」兜底(30 条,另有 `/skills` / `/hooks`
+  输出独立「未接入」文案)。这是**当前构建的真实状态**,不是测试缺陷。
 - **9 个弹层运行时不可达**(O11):渲染代码 + Rust 单测都在,但命令到不了。
 - **`/theme` `/keymap` `/statusline` 等的配置持久化是桩**
   (`tui_core/legacy_core.rs:362-372` 的 `ConfigEditsBuilder`):`/theme` 的
@@ -494,11 +503,11 @@
 
 | 文件 | 规模 |
 |---|---|
-| `functional/test_slash.py` | 100 条(90 行命令矩阵覆盖 87 条命令 + 10 条独立用例,含 S9 `/compact <focus>` 与 S10 `/status` routing) |
+| `functional/test_slash.py` | 101 条(90 行命令矩阵覆盖 87 条命令 + 11 条独立用例,含 S9 `/compact <focus>`、S10 `/status` routing 与 S11 `/side` 旁路) |
 | `functional/test_overlay.py` | 20 条(10 条可达弹层 + 9 条不可达弹层反向门禁 + 1 条鼠标反向门禁) |
 | `functional/test_boot.py` | 17 条(含 2 条全屏模式 + 3 条 model 解析 + B16 `--full-auto`) |
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
-| `functional/test_turn.py` | 15 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭) |
+| `functional/test_turn.py` | 19 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
 | `functional/test_cli.py` | 16 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`) |
 | `functional/test_render.py` | 9 条(渲染与视觉) |
@@ -508,7 +517,7 @@
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 9 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **258 条** |
+| **能力覆盖层合计** | **263 条** |
 | `rust/cli_core.sh` | 77 断言(含退出码;含 F19 preference 与 `--full-auto` 参数面) |
 | `rust/cli_modules.sh` | 56 断言(含退出码) |
 | `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
@@ -528,11 +537,6 @@
 - **系统剪贴板真实内容**:K2 只断言 `Copied last reply` 通知,未读回
   系统剪贴板(跨平台剪贴板后端在 CI 哑终端下不可靠)。
 - **并行远程工具调用**:TUI 不注册远程工具(仅 serve 模式有)。
-- **侧通道 agent(`/side`,F11/WP9)**:`Op::StartSideChannel` 与引擎
-  `SideChannelDriver` 已暴露(exec headless 已接),TUI 未装配驱动 ——
-  缺侧通道审批面 UX(驱动的审批/问答如何浮到主会话 UI 的交互设计),
-  属独立特性批次;`/side` 现以占位回显为 S 组矩阵契约(装配时须同批改
-  dispatch + MATRIX + 行为用例,见 crate 篇契约 14 留观)。
 - **resize 后的具体版面**:V8 断言锚点仍可见,不断言行列位置。
 - **终端能力分支**(kitty 图形协议 / sixel 图片 / OSC 9 通知 / 真实
   alt-screen 语义):依赖真实终端;B11/B12 只验 `ESC[?1049h/l` 序列发出。

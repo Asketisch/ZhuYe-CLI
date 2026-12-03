@@ -8,7 +8,7 @@
 //! overlay 模式下 ratatui 拿到全屏 buffer,可自由 `Layout::Horizontal` 分栏,
 //! 零渲染障碍、不触碰 viewport/scrollback 核心管道。
 
-use crate::events::{AgentEntry, PlanStep, UiState};
+use crate::events::{AgentEntry, BackgroundTaskView, BgTaskStatus, PlanStep, UiState};
 use crate::tui_core::custom_terminal::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -158,6 +158,25 @@ impl TasksPager {
             }
         }
 
+        lines.push(Line::from(""));
+        // Background tasks (`background-watch`).
+        lines.push(Line::from(Span::styled(
+            "Background",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )));
+        if state.bg_tasks.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  (no background tasks)",
+                Style::default().fg(Color::DarkGray),
+            )));
+        } else {
+            for t in &state.bg_tasks {
+                lines.push(bg_task_line(t));
+            }
+        }
+
         frame.render_widget_ref(
             Paragraph::new(lines).wrap(Wrap { trim: false }).block(
                 Block::default()
@@ -272,6 +291,32 @@ fn agent_line(a: &AgentEntry) -> Line<'static> {
     ])
 }
 
+fn bg_task_line(t: &BackgroundTaskView) -> Line<'static> {
+    let color = match t.status {
+        BgTaskStatus::Running => Color::Yellow,
+        BgTaskStatus::Completed => Color::Green,
+        BgTaskStatus::Failed => Color::Red,
+        BgTaskStatus::Killed | BgTaskStatus::Pending => Color::DarkGray,
+    };
+    let exit_part = t
+        .exit_code
+        .map(|c| format!(" exit={c}"))
+        .unwrap_or_default();
+    let single_cmd: String = t.command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cmd_preview: String = single_cmd.chars().take(32).collect();
+    Line::from(vec![
+        Span::styled(format!("{} ", t.status.glyph()), Style::default().fg(color)),
+        Span::raw(format!(
+            "{} [{} · {}ms{}] {}",
+            t.task_id,
+            t.status.label(),
+            t.elapsed_ms,
+            exit_part,
+            cmd_preview
+        )),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +349,25 @@ mod tests {
         let text: String = l.spans.iter().map(|s| s.content.clone()).collect();
         assert!(text.contains("[x]"), "checkbox: {text}");
         assert!(text.contains("write tests"), "title: {text}");
+    }
+
+    #[test]
+    fn bg_task_line_shows_status_and_command() {
+        let task = BackgroundTaskView {
+            task_id: "bg-1".into(),
+            kind: "bash".into(),
+            command: "sleep 1 && echo hi".into(),
+            status: BgTaskStatus::Running,
+            exit_code: None,
+            elapsed_ms: 42,
+            output_preview: None,
+            auto_wake: true,
+        };
+        let l = bg_task_line(&task);
+        let text: String = l.spans.iter().map(|s| s.content.clone()).collect();
+        assert!(text.contains("◐"), "glyph: {text}");
+        assert!(text.contains("bg-1"), "id: {text}");
+        assert!(text.contains("running"), "status: {text}");
+        assert!(text.contains("sleep 1 && echo hi"), "cmd: {text}");
     }
 }

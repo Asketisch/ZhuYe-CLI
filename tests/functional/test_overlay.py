@@ -116,7 +116,7 @@ def test_ctrl_shift_d_is_unreachable_from_a_terminal(tui) -> None:
 
 
 def test_tasks_overlay_sections(tui) -> None:
-    """O5 `/tasks` 打开任务面板,含 Transcript / Plan / Agents / Tasks 分区。"""
+    """O5 `/tasks` 打开任务面板,含 Transcript / Plan / Agents / Background / Tasks 分区。"""
     with _boot(tui) as s:
         s.type_text("/tasks")
         s.key("enter")
@@ -124,6 +124,7 @@ def test_tasks_overlay_sections(tui) -> None:
         txt = s.normalized()
         assert "Transcript" in txt, "应有 Transcript 分区"
         assert "Agents" in txt, "应有 Agents 分区"
+        assert "Background" in txt, "应有 Background 分区"
         s.key("esc")
         s.wait_absent("Tasks & Agents (Esc", timeout=10)
 

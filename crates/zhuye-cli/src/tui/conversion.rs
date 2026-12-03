@@ -49,9 +49,13 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
     // v1.12:`event.seq` 是会话扇出出口统一赋的单调序号,契约面向「断线
     // 重连的客户端」做缺口检测;TUI 内嵌引擎直连(mpsc 通道不会丢事件),
     // seq 在此无消费面,有意忽略。
+    // background-watch 自动唤醒 submission 的 id 固定以 `bg-wake-` 开头,
+    // 无对应用户输入条目,需透传给 adapter 以免污染 `user_prompt_turns`。
+    let is_background_wake = event.id.starts_with("bg-wake-");
     let kind = match event.msg {
         TurnStarted(ts) => UiEventKind::TurnStarted {
             turn_id: ts.turn_id,
+            is_background_wake,
         },
         TurnComplete(_) => UiEventKind::TurnCompleted,
         TurnAborted(_) => UiEventKind::TurnCompleted,
@@ -501,6 +505,33 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
                 .map(|ms| format!(",建议等待 {ms} ms"))
                 .unwrap_or_default()
         )),
+        // v1.x background-watch: 后台任务状态流式上报，upsert 至 state.bg_tasks 并推送 Notice。
+        BackgroundTaskUpdated(bg) => UiEventKind::BackgroundTaskUpdated {
+            task_id: bg.task_id,
+            kind: bg.kind,
+            command: bg.command,
+            status: match bg.status {
+                zhuye_protocol::BackgroundTaskStatusMirror::Pending => {
+                    crate::events::BgTaskStatus::Pending
+                }
+                zhuye_protocol::BackgroundTaskStatusMirror::Running => {
+                    crate::events::BgTaskStatus::Running
+                }
+                zhuye_protocol::BackgroundTaskStatusMirror::Completed => {
+                    crate::events::BgTaskStatus::Completed
+                }
+                zhuye_protocol::BackgroundTaskStatusMirror::Failed => {
+                    crate::events::BgTaskStatus::Failed
+                }
+                zhuye_protocol::BackgroundTaskStatusMirror::Killed => {
+                    crate::events::BgTaskStatus::Killed
+                }
+            },
+            exit_code: bg.exit_code,
+            elapsed_ms: bg.elapsed_ms,
+            output_preview: bg.output_preview,
+            auto_wake: bg.auto_wake,
+        },
     };
     Some(UiEvent { kind })
 }
@@ -1465,5 +1496,102 @@ mod tests {
             }),
         );
         assert!(convert_event(ev).is_none(), "预算快照应被丢弃");
+    }
+
+    #[test]
+    fn background_task_updated_maps_all_statuses_and_fields() {
+        // background-watch: 后台任务五种状态与字段应完整透传至 UiEventKind。
+        use crate::events::BgTaskStatus;
+        use zhuye_protocol::{
+            BackgroundTaskEvent, BackgroundTaskStatusMirror, event_msg::EventMsg,
+        };
+
+        let cases = [
+            (BackgroundTaskStatusMirror::Pending, BgTaskStatus::Pending),
+            (BackgroundTaskStatusMirror::Running, BgTaskStatus::Running),
+            (
+                BackgroundTaskStatusMirror::Completed,
+                BgTaskStatus::Completed,
+            ),
+            (BackgroundTaskStatusMirror::Failed, BgTaskStatus::Failed),
+            (BackgroundTaskStatusMirror::Killed, BgTaskStatus::Killed),
+        ];
+        for (proto_status, expected_status) in cases {
+            let ev = zhuye_protocol::Event::new(
+                "t",
+                EventMsg::BackgroundTaskUpdated(BackgroundTaskEvent {
+                    task_id: "bg-1".into(),
+                    kind: "bash".into(),
+                    command: "echo ok".into(),
+                    status: proto_status,
+                    exit_code: Some(0),
+                    elapsed_ms: 123,
+                    output_preview: Some("ok".into()),
+                    auto_wake: true,
+                }),
+            );
+            let out = convert_event(ev).expect("BackgroundTaskUpdated 不应被丢弃");
+            match out.kind {
+                UiEventKind::BackgroundTaskUpdated {
+                    task_id,
+                    kind,
+                    command,
+                    status,
+                    exit_code,
+                    elapsed_ms,
+                    output_preview,
+                    auto_wake,
+                } => {
+                    assert_eq!(task_id, "bg-1");
+                    assert_eq!(kind, "bash");
+                    assert_eq!(command, "echo ok");
+                    assert_eq!(status, expected_status);
+                    assert_eq!(exit_code, Some(0));
+                    assert_eq!(elapsed_ms, 123);
+                    assert_eq!(output_preview.as_deref(), Some("ok"));
+                    assert!(auto_wake);
+                }
+                other => panic!("期望 BackgroundTaskUpdated, 得到 {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn background_wake_turn_started_sets_flag() {
+        // bg-wake-* 唤醒回合的 TurnStarted 应标记 is_background_wake = true，
+        // 普通用户回合标记为 false。
+        use zhuye_protocol::{TurnId, TurnStartedEvent, event_msg::EventMsg};
+        let tid = TurnId::new();
+        let wake = convert_event(zhuye_protocol::Event::new(
+            "bg-wake-abc",
+            EventMsg::TurnStarted(TurnStartedEvent {
+                turn_id: tid,
+                user_message_id: None,
+            }),
+        ))
+        .unwrap();
+        assert!(matches!(
+            wake.kind,
+            UiEventKind::TurnStarted {
+                turn_id,
+                is_background_wake: true
+            } if turn_id == tid
+        ));
+
+        let normal = convert_event(zhuye_protocol::Event::new(
+            "user-1",
+            EventMsg::TurnStarted(TurnStartedEvent {
+                turn_id: tid,
+                user_message_id: None,
+            }),
+        ))
+        .unwrap();
+        assert!(matches!(
+            normal.kind,
+            UiEventKind::TurnStarted {
+                turn_id,
+                is_background_wake: false
+            } if turn_id == tid
+        ));
     }
 }

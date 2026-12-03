@@ -364,6 +364,62 @@ pub struct UiState {
     /// F49:`/split` 当前是否以快照占据 transcript overlay 槽。
     /// 关闭(`/split off` / Esc)时据此清槽,不误伤 /help 等其他 transcript。
     pub(crate) split_view_active: bool,
+    /// v1.x `background-watch`:`BackgroundTaskUpdated` 推送的后台任务快照表
+    /// (`bash(run_in_background=true)` 等),按 `task_id` upsert,供 `/ps`、
+    /// `/stop` 与 `/tasks` overlay 展示实时状态。
+    pub(crate) bg_tasks: Vec<BackgroundTaskView>,
+}
+
+/// 后台任务运行态（镜像 `zhuye_protocol::BackgroundTaskStatusMirror`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgTaskStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
+
+impl BgTaskStatus {
+    /// 与 agent 状态同款进度字形,便于在 `/ps` / `/tasks` 一眼区分活跃与终态。
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Pending => "○",
+            Self::Running => "◐",
+            Self::Completed => "●",
+            Self::Failed => "✗",
+            Self::Killed => "■",
+        }
+    }
+
+    /// 返回简洁的 ASCII 状态名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Killed => "killed",
+        }
+    }
+
+    /// 是否已到达终态(不可再被 kill)。
+    pub fn is_terminal(self) -> bool {
+        !matches!(self, Self::Pending | Self::Running)
+    }
+}
+
+/// 单个后台任务在 TUI 状态层中的轻量投影。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundTaskView {
+    pub task_id: String,
+    pub kind: String,
+    pub command: String,
+    pub status: BgTaskStatus,
+    pub exit_code: Option<i32>,
+    pub elapsed_ms: u64,
+    pub output_preview: Option<String>,
+    pub auto_wake: bool,
 }
 
 /// M4:正在运行的工具的输出流状态(v1.4 `ToolCallOutputDelta` 增量渲染)。
@@ -698,6 +754,7 @@ impl Default for UiState {
             plan_enter_request: None,
             split_feeds: crate::split_view::SplitFeedRegistry::default(),
             split_view_active: false,
+            bg_tasks: Vec::new(),
         }
     }
 }

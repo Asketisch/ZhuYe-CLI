@@ -23,11 +23,12 @@
 ## 本地契约 / 同步点
 
 1. **枚举通道只实现部分命令**:`dispatch_slash_command` 对未接线命令落兜底文案
-   「/xxx: 此命令在当前构建中尚未接入分发」(无参 `:1978` / 带参 `:2167`,带参版
-   含「（带参数）」;`/skills` `:1956`、`/hooks` `:1961`、带参 `/side` / `/btw`
-   `:2139` 为硬编码「未接入」文案,无参 `/side` / `/btw` `:1949` 输出用法指引)。
+   「/xxx: 此命令在当前构建中尚未接入分发」(无参 / 带参版含「（带参数）」;
+   `/skills`、`/hooks` 为硬编码「未接入」文案;无参 `/side` / `/btw` 输出用法指引,
+   带参 `/side <msg>` / `/btw <msg>` 派发 `Op::StartSideChannel`;`/ps` 列出后台任务快照,
+   `/stop [id]` / `/clean` 派发 `Op::KillBackgroundTask`)。
    `/compact [instructions]` 与 `/status` 的枚举通道/带参/legacy 通道共用
-   `submit_compact` 与 `push_status_notice`(含 `routing: model-routing=... · smart-switch=... · coordinator=...`)。
+   `submit_compact` 与 `push_status_notice`(含 `routing: model-routing=... · smart-switch=... · coordinator=...` 与 `background: watch=... · active=...`)。
    **placeholder 兜底文案是 S 组断言锚点,改字必须同步
    `tests/functional/test_slash.py` 的 MATRIX**。
 2. **`UiState` 是共享可变状态**:`handle_event` / `dispatch_slash_command` /
@@ -61,8 +62,11 @@
    `RoutingEventKind::GroupDrained` → 经 `views/routing_status::format_routing_event`
    与 `update_drained_groups` 对齐恢复重告警;`QuotaExhausted` 在 `max_tokens == 0 && used_tokens == 0`
    的钱包/余额模式下省略 `0/0 tokens` 分数改为余额不足文案;`ConfigReloaded` 携带
-   `plugin_commands` 同步刷新 `composer.set_plugin_commands`。
-   各臂均有 conversion / routing_status 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
+   `plugin_commands` 同步刷新 `composer.set_plugin_commands`;
+   `BackgroundTaskUpdated` upsert `state.bg_tasks` 并推送进度/终态 Notice(`Pending` 静默),
+   同时 `TurnStarted` 通过 `event.id.starts_with("bg-wake-")` 标出后台自动唤醒回合以免污染
+   `state.user_prompt_turns`。
+   各臂均有 conversion / routing_status / adapter 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
 
 ## 禁止事项
 

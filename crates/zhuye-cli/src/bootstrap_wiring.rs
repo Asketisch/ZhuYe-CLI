@@ -349,7 +349,7 @@ pub(crate) fn build_m4(
     toml_trigger_tokens: Option<u32>,
     cfg: &zhuye_config::ZhuyeConfig,
     telemetry: Option<Arc<zhuye_telemetry::TelemetrySink>>,
-    recorder: Arc<dyn zhuye_protocol::RolloutRecorder>,
+    recorder: Option<Arc<dyn zhuye_protocol::RolloutRecorder>>,
     tools: &Arc<ToolRegistry>,
     compact_prefix_slot: zhuye_core::config::CompactPrefixSlot,
 ) -> zhuye_core::config::M4Deps {
@@ -553,7 +553,7 @@ pub(crate) fn build_m4(
         skills: skills_catalog,
         prompt_builder,
         active_agent_def: active_def,
-        recorder: Some(recorder),
+        recorder,
         note_store,
         file_recovery,
         subagent_registry,
@@ -1096,6 +1096,95 @@ pub(crate) fn apply_feature_sections(
             persist: resolved.persist,
         }));
     }
+}
+
+/// 侧通道与主会话共享的安全边界快照（与 exec `SideChannelSecurity` 同口径）。
+pub(crate) struct SideChannelSecurity {
+    pub permission_resolver: Option<Arc<dyn zhuye_permissions::PermissionResolver>>,
+    pub yolo_classifier: Option<Arc<dyn zhuye_permissions::YoloClassifier>>,
+    pub yolo_threshold: f32,
+    pub parent_mode: Arc<parking_lot::RwLock<zhuye_protocol::PermissionMode>>,
+    pub approvals: bool,
+    pub sandbox_default: Option<bool>,
+    pub sandbox_writable: Vec<std::path::PathBuf>,
+    pub sandbox_network: Option<bool>,
+    pub prompt_guard: Option<Arc<zhuye_sanitize::prompt_guard::PromptGuard>>,
+    pub guard_stats: Option<Arc<zhuye_sanitize::guard_stats::GuardStats>>,
+    pub tool_defer_enabled: bool,
+}
+
+/// 构造 side-channel(`Op::StartSideChannel` / `/side` / autopilot 旁路)用的
+/// `AgentThread` 工厂，与 `zhuye-exec::headless::build_side_channel_factory` 对齐：
+/// - 独立工具注册表副本（避免侧通道 session 工具反向污染主会话）；
+/// - `recorder = None`（旁路对话不落主会话 rollout）；
+/// - 继承主会话权限解析器、YOLO 分类器、sandbox 与 Plan 模式门控钩子。
+pub(crate) fn build_side_channel_factory(
+    registry: SharedModelRegistry,
+    tools: Arc<ToolRegistry>,
+    cfg: zhuye_config::ZhuyeConfig,
+    telemetry: Option<Arc<zhuye_telemetry::TelemetrySink>>,
+    security: SideChannelSecurity,
+) -> zhuye_core::side_channel::SideContextThreadFactory {
+    Arc::new(
+        move |agent_name: &str,
+              cancel: CancellationToken,
+              context: zhuye_core::side_channel::SideChannelContext| {
+            let workspace = context.workspace;
+            let model = context.model;
+            let side_tools = Arc::new(ToolRegistry::new());
+            for (name, source) in tools.list_with_source() {
+                if let Some(tool) = tools.get(&name) {
+                    side_tools.register_with_source(source, tool);
+                }
+            }
+            side_tools
+                .set_prompt_guard(security.prompt_guard.clone(), security.guard_stats.clone());
+            let m4 = build_m4(
+                &workspace,
+                agent_name,
+                &model,
+                &registry,
+                ThreadId::new(),
+                cfg.compact.trigger_tokens,
+                &cfg,
+                telemetry.clone(),
+                None,
+                &side_tools,
+                Arc::new(parking_lot::RwLock::new(None)),
+            );
+            let mut thread_cfg = zhuye_core::AgentConfig::new(model.clone(), workspace)
+                .with_m4(m4)
+                .with_policy(Arc::new(cfg.routing_policy_with(&model)))
+                .with_sandbox_default(security.sandbox_default)
+                .with_sandbox_writable(security.sandbox_writable.clone())
+                .with_sandbox_network(security.sandbox_network)
+                .with_approvals(security.approvals)
+                .with_context_window_overrides(cfg.effective_context_window_overrides(&model))
+                .with_initial_effort(cfg.resolve_reasoning_effort())
+                .with_cancel(cancel);
+            thread_cfg.inherited_approval_mode = Some(security.parent_mode.clone());
+            apply_feature_sections(&mut thread_cfg, &cfg);
+            thread_cfg.prompt_guard = security.prompt_guard.clone();
+            thread_cfg.guard_stats = security.guard_stats.clone();
+            thread_cfg.tool_defer_enabled = security.tool_defer_enabled;
+            thread_cfg.yolo_classifier = security.yolo_classifier.clone();
+            thread_cfg.yolo_threshold = security.yolo_threshold;
+            if let Some(resolver) = &security.permission_resolver {
+                thread_cfg = thread_cfg.with_permission_resolver(resolver.clone());
+            }
+            let thread = zhuye_core::AgentThread::new(
+                thread_cfg,
+                registry.clone(),
+                side_tools,
+                Some(build_sanitizer(cfg.sanitize.as_ref())),
+                None,
+            );
+            thread.register_hook(zhuye_core::side_channel::InheritedPlanGate::new(
+                security.parent_mode.clone(),
+            ));
+            Ok(thread)
+        },
+    )
 }
 
 /// F01:`[prompt_guard]` 开关解析(与 exec 同口径)—— env
@@ -1815,5 +1904,60 @@ mod tests {
 
         apply_hook_toggles(&engine, &new, &old);
         assert!(!engine.is_disabled("verification"));
+    }
+
+    #[tokio::test]
+    async fn side_channel_factory_isolates_tools_and_omits_recorder() {
+        // side-channel 工厂创建的子线程必须摘除 recorder（不写主 rollout），
+        // 且继承主会话权限模式共享槽。
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Arc::new(zhuye_llm::ModelRegistry::new());
+        let tools = Arc::new(ToolRegistry::new());
+        let cfg = zhuye_config::ZhuyeConfig::default();
+        let parent_mode = Arc::new(parking_lot::RwLock::new(
+            zhuye_protocol::PermissionMode::Plan,
+        ));
+        let factory = build_side_channel_factory(
+            reg,
+            tools,
+            cfg,
+            None,
+            SideChannelSecurity {
+                permission_resolver: None,
+                yolo_classifier: None,
+                yolo_threshold: 0.7,
+                parent_mode,
+                approvals: true,
+                sandbox_default: None,
+                sandbox_writable: Vec::new(),
+                sandbox_network: None,
+                prompt_guard: None,
+                guard_stats: None,
+                tool_defer_enabled: false,
+            },
+        );
+        let thread = factory(
+            "default",
+            CancellationToken::new(),
+            zhuye_core::side_channel::SideChannelContext {
+                workspace: dir.path().to_path_buf(),
+                model: "mock/mock-1".into(),
+            },
+        )
+        .expect("side-channel factory 应成功构造线程");
+        assert!(
+            thread
+                .config()
+                .m4
+                .as_ref()
+                .expect("m4 应就位")
+                .recorder
+                .is_none(),
+            "side-channel 不得写主会话 rollout"
+        );
+        assert!(
+            thread.config().inherited_approval_mode.is_some(),
+            "side-channel 应继承主会话权限模式槽"
+        );
     }
 }

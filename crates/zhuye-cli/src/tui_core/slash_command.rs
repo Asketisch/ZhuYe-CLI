@@ -197,6 +197,7 @@ impl SlashCommand {
                 | SlashCommand::Side
                 | SlashCommand::Btw
                 | SlashCommand::Resume
+                | SlashCommand::Stop
                 | SlashCommand::SandboxReadRoot
         )
     }

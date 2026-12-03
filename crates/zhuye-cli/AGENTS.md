@@ -127,13 +127,14 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       `set_token_budget` / `set_max_iterations` / `set_child_registry` / `enable_cache_warming`、
       `m4.compactor.set_trigger_policy`、`set_context_window_overrides`、
       async `resolve_model_spec` + `factory.set_default_model` + `SessionConfigured`、
-      `bump_cache_generation`、仅 `registry_cfg_changed` 五段变化才重建 ModelRegistry 池。
+      `bump_cache_generation`、仅 `registry_cfg_changed` 五段变化才重建 ModelRegistry 池;
+    - **指针 `d3a8be1` 补齐**:`BackgroundWatchPlugin::with_policy(thread.background_watch_policy())`
+      (`background-watch` 默认开启 bundled 插件,注册 `background_wait`/`background_kill`、防轮询 hook 与空闲自动唤醒)、
+      `with_approval_context(factory.approval_context())`(父子会话共享审批上下文)、
+      resume 路径恢复 `last_prompt_snapshot` + `recovered_tool_executions` + 展示 `unsettled_inputs` 提醒、
+      `build_side_channel_factory` + `SideChannelDriver`(复用主会话权限/sandbox/`InheritedPlanGate` 且摘除主 rollout `recorder = None`,支撑 `/side`、`/btw` 与 autopilot 旁路);
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
-    **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**。
-    当前唯一留观:侧通道驱动(`/side`,F11/WP9)—— `Op::StartSideChannel`
-    与引擎 `SideChannelDriver` 已暴露,但 TUI 需要侧通道审批面 UX(驱动
-    审批/问答如何浮到主会话 UI),属独立特性批次;`/side` 现以占位回显为
-    S 组矩阵契约,装配时须同批改 dispatch + MATRIX + 行为用例。
+    **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 
 ## 桩层
 

@@ -55,6 +55,8 @@ pub struct TuiRuntimeHandles {
     pub hook_engine: Arc<zhuye_hooks::HookEngine>,
     /// 生命周期事件发送端(smart-switch / config reload 的 SessionConfigured 共用)。
     pub lifecycle_tx: tokio::sync::mpsc::Sender<zhuye_protocol::Event>,
+    /// resume 时探测到的未完成输入数（上次崩溃/强退遗留，TUI 启动时仅提示、不重放）。
+    pub unsettled_inputs: usize,
 }
 
 /// 加载 config + 构建 ZhuYe runtime,然后进入 TUI 主循环。
@@ -93,9 +95,10 @@ pub fn run(args: TuiArgs) -> Result<()> {
 
 async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     use crate::bootstrap_wiring::{
-        apply_coordinator_from_config, bootstrap_lsp, bootstrap_mcp, build_m4, build_m5,
-        build_quota_tracker, build_sanitizer, build_telemetry_sink, spawn_autopilot_driver,
-        spawn_cron_driver, spawn_memory_consolidation_task, wire_goal_queue_plugin,
+        SideChannelSecurity, apply_coordinator_from_config, bootstrap_lsp, bootstrap_mcp, build_m4,
+        build_m5, build_quota_tracker, build_sanitizer, build_side_channel_factory,
+        build_telemetry_sink, spawn_autopilot_driver, spawn_cron_driver,
+        spawn_memory_consolidation_task, wire_goal_queue_plugin,
     };
 
     // 0. config.toml 语法体检:`load_default` 对解析失败静默回退默认值
@@ -316,7 +319,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     // per-thread 路径全部随之对齐;历史消息 replay 后经 preload 注入引擎,
     // 并交给 TUI 回填渲染。
     let resume_target = resolve_resume_target(&args)?;
-    let prior_messages = match resume_target {
+    let (prior_messages, prompt_snapshot, unsettled_inputs, unsettled_tools) = match resume_target {
         Some(tid) => {
             // 定位 + 回放(任意日期桶 + 轮转副本 + 双 id 入口)走 submodule
             // 共享 API `reader::replay` —— 此前共享实现只扫近 3 天,本仓库
@@ -325,14 +328,19 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             let records =
                 crate::resume::replay_all(&zhuye_rollout::path::default_base(), &tid).await?;
             let msgs = zhuye_core::resume::records_to_preload(&records);
+            let prompt_snapshot = zhuye_core::resume::last_prompt_snapshot(&records);
+            let unsettled_inputs = zhuye_core::resume::unsettled_input_turns(&records);
+            let unsettled_tools = zhuye_core::resume::unsettled_tool_executions(&records);
             tracing::info!(
                 thread_id = %tid,
                 messages = msgs.len(),
+                unsettled_inputs = unsettled_inputs.len(),
+                unsettled_tools = unsettled_tools.len(),
                 "resuming session(--resume/-c/-r)"
             );
-            msgs
+            (msgs, prompt_snapshot, unsettled_inputs, unsettled_tools)
         }
-        None => Vec::new(),
+        None => (Vec::new(), None, Vec::new(), Vec::new()),
     };
     let session_id = resume_target.unwrap_or_else(zhuye_protocol::ThreadId::new);
     // recorder 提前创建：既要进 m4（父 agent 落库），又要 clone 给
@@ -359,7 +367,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         zhuye_cfg.compact.trigger_tokens,
         &zhuye_cfg,
         telemetry.clone(),
-        recorder.clone(),
+        Some(recorder.clone()),
         &tools,
         compact_prefix_slot.clone(),
     );
@@ -481,9 +489,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         let mut c = AgentConfig::new(model.clone(), workspace.clone())
             .with_approvals(true)
             .with_sandbox_default(sandbox_default)
-            .with_sandbox_writable(sandbox_writable)
+            .with_sandbox_writable(sandbox_writable.clone())
             .with_sandbox_network(sandbox_network)
             .with_m4(m4)
+            .with_approval_context(factory.approval_context())
             .with_initial_effort(zhuye_cfg.resolve_reasoning_effort())
             .with_initial_permission_mode(initial_mode)
             .with_policy(Arc::new(zhuye_cfg.routing_policy_with(&model)))
@@ -491,7 +500,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             .with_max_iterations(max_iterations)
             .with_quota_tracker(quota_tracker.clone())
             .with_tool_env(tool_env)
-            .with_telemetry(telemetry)
+            .with_telemetry(telemetry.clone())
             .with_cancel(cancel.clone())
             .with_subagent_runtime(subagent_runtime)
             .with_session_id(session_id)
@@ -501,6 +510,21 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         if !prior_messages.is_empty() {
             c = c.with_preload_messages(prior_messages.clone());
         }
+        // Prompt Snapshot 恢复：快照模型与当前一致时复用，跨重启保持系统前缀缓存不失效。
+        if let Some((snap_model, snap_system)) = &prompt_snapshot
+            && *snap_model == model
+        {
+            c.prompt_snapshot
+                .write()
+                .replace(zhuye_core::config::PromptSnapshotSlot {
+                    model: snap_model.clone(),
+                    system_json: snap_system.clone(),
+                    generation: c.current_cache_generation(),
+                    mutable_memory: String::new(),
+                    mutable_persona: String::new(),
+                });
+        }
+        *c.recovered_tool_executions.lock() = unsettled_tools;
         if let Some(resolver) = permission_resolver {
             c = c.with_permission_resolver(resolver);
         }
@@ -509,6 +533,32 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         c.prompt_guard = prompt_guard.clone();
         c.guard_stats = guard_stats.clone();
         c.tool_defer_enabled = gates.tool_defer;
+        // side-channel driver(`/side` / `/btw` / autopilot 旁路复用主会话安全边界)。
+        let side_channel_driver = zhuye_core::side_channel::SideChannelDriver::new_with_context(
+            zhuye_core::side_channel::SideChannelRegistry::new(),
+            c.workspace.clone(),
+            c.model.clone(),
+            build_side_channel_factory(
+                registry.clone(),
+                tools.clone(),
+                zhuye_cfg.clone(),
+                telemetry.clone(),
+                SideChannelSecurity {
+                    permission_resolver: c.permission_resolver.clone(),
+                    yolo_classifier: c.yolo_classifier.clone(),
+                    yolo_threshold: c.yolo_threshold,
+                    parent_mode: c.permission_mode.clone(),
+                    approvals: c.approvals,
+                    sandbox_default,
+                    sandbox_writable: sandbox_writable.clone(),
+                    sandbox_network,
+                    prompt_guard: prompt_guard.clone(),
+                    guard_stats: guard_stats.clone(),
+                    tool_defer_enabled: gates.tool_defer,
+                },
+            ),
+        );
+        c = c.with_side_channel_driver(side_channel_driver);
         c
     };
     factory.set_parent_config(cfg.clone());
@@ -616,6 +666,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             Some(&model),
             quota_tracker,
         ));
+    // v1.x background-watch: 注册 background_wait / background_kill 与空闲自动唤醒策略。
+    let bg_watch_plugin: Arc<dyn zhuye_plugin::RuntimePlugin> = Arc::new(
+        zhuye_plugin::BackgroundWatchPlugin::with_policy(thread.background_watch_policy()),
+    );
     let plugin_runtime = zhuye_plugin::runtime::bootstrap_plugins_v2(
         tools.clone(),
         thread.hook_engine(),
@@ -630,7 +684,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             disabled_plugins: plugin_disabled_ids.clone(),
             plugin_configs: zhuye_cfg.plugins.config.clone(),
             event_tx: Some(lifecycle_tx.clone()),
-            runtime_plugins: vec![model_routing_plugin],
+            runtime_plugins: vec![model_routing_plugin, bg_watch_plugin],
         },
     )
     .await;
@@ -680,6 +734,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             tools,
             hook_engine,
             lifecycle_tx,
+            unsettled_inputs: unsettled_inputs.len(),
         },
     )
     .await

@@ -54,9 +54,12 @@ impl McpServerView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiEventKind {
-    /// 回合开始。携带 `turn_id`,供 fork overlay 建立 user prompt → turn 映射。
+    /// 回合开始。携带 `turn_id`,供 fork overlay 建立 user prompt → turn 映射；
+    /// `is_background_wake` 为真时表示由后台任务结束自动唤醒的内部回合,
+    /// 不追加入 `user_prompt_turns` 以免与 `UiHistoryItem::User` 错位。
     TurnStarted {
         turn_id: zhuye_protocol::TurnId,
+        is_background_wake: bool,
     },
     TurnCompleted,
     AgentDelta(String),
@@ -254,6 +257,17 @@ pub enum UiEventKind {
         outcome: String,
         rounds: u32,
     },
+    /// v1.x background-watch: 后台任务状态更新（`BackgroundTaskUpdated` 事件）。
+    BackgroundTaskUpdated {
+        task_id: String,
+        kind: String,
+        command: String,
+        status: crate::events::BgTaskStatus,
+        exit_code: Option<i32>,
+        elapsed_ms: u64,
+        output_preview: Option<String>,
+        auto_wake: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -381,7 +395,10 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
     // 与工具调用按真实发生顺序交错（修掉「文字 / 工具割裂成两块」的体验问题）。
     let mut extra: Vec<Line<'static>> = Vec::new();
     match event.kind {
-        UiEventKind::TurnStarted { turn_id } => {
+        UiEventKind::TurnStarted {
+            turn_id,
+            is_background_wake,
+        } => {
             state.busy = true;
             state.clear_stream();
             state.turn_started_at = Some(std::time::Instant::now());
@@ -406,8 +423,12 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             // 已 push 进 history,TurnStarted 回流时二者配对,追加进
             // user_prompt_turns(与 fork_rewind overlay 的 user_prompt_indices
             // 同序,供 fork_with_history 的 up_to_turn_id 截断)。
+            // background-watch 自动唤醒回合在 history 中无对应 User 项，不追加，
+            // 否则后续 fork/rewind 的序号与 turn_id 会整体错位。
             state.current_turn_id = Some(turn_id);
-            state.user_prompt_turns.push(turn_id);
+            if !is_background_wake {
+                state.user_prompt_turns.push(turn_id);
+            }
         }
         UiEventKind::TurnCompleted => {
             state.busy = false;
@@ -1012,8 +1033,84 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 }
             }
         }
+        UiEventKind::BackgroundTaskUpdated {
+            task_id,
+            kind,
+            command,
+            status,
+            exit_code,
+            elapsed_ms,
+            output_preview,
+            auto_wake,
+        } => {
+            if let Some(notice) = format_background_task_notice(
+                &task_id,
+                &kind,
+                &command,
+                status,
+                exit_code,
+                elapsed_ms,
+                output_preview.as_deref(),
+                auto_wake,
+            ) {
+                state.history.push(UiHistoryItem::Notice(notice));
+            }
+            let view = crate::events::BackgroundTaskView {
+                task_id: task_id.clone(),
+                kind,
+                command,
+                status,
+                exit_code,
+                elapsed_ms,
+                output_preview,
+                auto_wake,
+            };
+            if let Some(slot) = state.bg_tasks.iter_mut().find(|t| t.task_id == task_id) {
+                *slot = view;
+            } else {
+                state.bg_tasks.push(view);
+            }
+        }
     }
     extra
+}
+
+/// 将后台任务状态更新格式化为人读 Notice（`Pending` 瞬态静默，避免与紧随的 `Running` 重复）。
+#[allow(clippy::too_many_arguments)]
+fn format_background_task_notice(
+    task_id: &str,
+    kind: &str,
+    command: &str,
+    status: crate::events::BgTaskStatus,
+    exit_code: Option<i32>,
+    elapsed_ms: u64,
+    output_preview: Option<&str>,
+    auto_wake: bool,
+) -> Option<String> {
+    use crate::events::BgTaskStatus;
+    let cmd_short = truncate_line(&command.replace('\n', " "), 80);
+    let exit_str = exit_code.map(|c| format!("exit={c}, ")).unwrap_or_default();
+    let wake_note = if auto_wake { " · 将自动唤醒" } else { "" };
+    let preview_note = output_preview
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" | {}", truncate_line(&s, 100)))
+        .unwrap_or_default();
+    match status {
+        BgTaskStatus::Pending => None,
+        BgTaskStatus::Running => Some(format!(
+            "⏳ 后台任务启动 [{task_id}] ({kind}) · {cmd_short}"
+        )),
+        BgTaskStatus::Completed => Some(format!(
+            "✓ 后台任务完成 [{task_id}] ({exit_str}{elapsed_ms}ms{wake_note}): {cmd_short}{preview_note}"
+        )),
+        BgTaskStatus::Failed => Some(format!(
+            "✗ 后台任务失败 [{task_id}] ({exit_str}{elapsed_ms}ms{wake_note}): {cmd_short}{preview_note}"
+        )),
+        BgTaskStatus::Killed => Some(format!(
+            "🛑 后台任务已终止 [{task_id}] ({elapsed_ms}ms): {cmd_short}"
+        )),
+    }
 }
 
 /// 把 plan markdown upsert 进对话流：若历史中已存在 `Plan` 条目（来自
@@ -1932,6 +2029,7 @@ mod tests {
             &mut state,
             ev(UiEventKind::TurnStarted {
                 turn_id: zhuye_protocol::TurnId::new(),
+                is_background_wake: false,
             }),
         );
         assert!(
@@ -2201,6 +2299,7 @@ fn agent_reset_discards_pending_stream_and_notifies() {
         &mut state,
         ev(UiEventKind::TurnStarted {
             turn_id: zhuye_protocol::TurnId::default(),
+            is_background_wake: false,
         }),
     );
     apply_event(&mut state, ev(UiEventKind::AgentDelta("半截回答".into())));
@@ -2228,4 +2327,109 @@ fn agent_reset_discards_pending_stream_and_notifies() {
         "提示行应包含错误码:{text}"
     );
     assert!(text.contains("重试"), "提示行应说明正在重试:{text}");
+}
+
+#[test]
+fn background_task_updated_upserts_and_emits_notices() {
+    // 后台任务状态流式到达：Pending 不发 Notice，Running/Completed 推送 Notice
+    // 且按 task_id 就地 upsert state.bg_tasks（不重复追加条目）。
+    let ev = |kind: UiEventKind| UiEvent { kind };
+    let mut state = UiState::default();
+
+    apply_event(
+        &mut state,
+        ev(UiEventKind::BackgroundTaskUpdated {
+            task_id: "bg-7".into(),
+            kind: "bash".into(),
+            command: "sleep 1 && echo hi".into(),
+            status: crate::events::BgTaskStatus::Pending,
+            exit_code: None,
+            elapsed_ms: 0,
+            output_preview: None,
+            auto_wake: false,
+        }),
+    );
+    assert_eq!(state.bg_tasks.len(), 1);
+    assert!(
+        state.history.is_empty(),
+        "Pending 瞬态不推 Notice，避免刷屏"
+    );
+
+    apply_event(
+        &mut state,
+        ev(UiEventKind::BackgroundTaskUpdated {
+            task_id: "bg-7".into(),
+            kind: "bash".into(),
+            command: "sleep 1 && echo hi".into(),
+            status: crate::events::BgTaskStatus::Running,
+            exit_code: None,
+            elapsed_ms: 10,
+            output_preview: None,
+            auto_wake: false,
+        }),
+    );
+    assert_eq!(state.bg_tasks.len(), 1);
+    assert_eq!(
+        state.bg_tasks[0].status,
+        crate::events::BgTaskStatus::Running
+    );
+    assert_eq!(state.history.len(), 1);
+
+    apply_event(
+        &mut state,
+        ev(UiEventKind::BackgroundTaskUpdated {
+            task_id: "bg-7".into(),
+            kind: "bash".into(),
+            command: "sleep 1 && echo hi".into(),
+            status: crate::events::BgTaskStatus::Completed,
+            exit_code: Some(0),
+            elapsed_ms: 1010,
+            output_preview: Some("hi".into()),
+            auto_wake: true,
+        }),
+    );
+    assert_eq!(state.bg_tasks.len(), 1);
+    assert_eq!(
+        state.bg_tasks[0].status,
+        crate::events::BgTaskStatus::Completed
+    );
+    assert_eq!(state.history.len(), 2);
+    match &state.history[1] {
+        UiHistoryItem::Notice(msg) => {
+            assert!(msg.contains("bg-7"), "Notice 应含 task_id: {msg}");
+            assert!(msg.contains("将自动唤醒"), "应提示 auto_wake: {msg}");
+            assert!(msg.contains("exit=0"), "应含退出码: {msg}");
+        }
+        other => panic!("期望 Notice, 得到 {other:?}"),
+    }
+}
+
+#[test]
+fn background_wake_turn_started_does_not_pollute_user_prompt_turns() {
+    // 后台唤醒回合（is_background_wake = true）设置 busy / current_turn_id，
+    // 但不能追加进 user_prompt_turns（否则与 fork_rewind 的 User 项索引错位）。
+    let ev = |kind: UiEventKind| UiEvent { kind };
+    let mut state = UiState::default();
+    let user_tid = zhuye_protocol::TurnId::new();
+    let wake_tid = zhuye_protocol::TurnId::new();
+
+    apply_event(
+        &mut state,
+        ev(UiEventKind::TurnStarted {
+            turn_id: user_tid,
+            is_background_wake: false,
+        }),
+    );
+    apply_event(&mut state, ev(UiEventKind::TurnCompleted));
+
+    apply_event(
+        &mut state,
+        ev(UiEventKind::TurnStarted {
+            turn_id: wake_tid,
+            is_background_wake: true,
+        }),
+    );
+    assert!(state.busy);
+    assert_eq!(state.current_turn_id, Some(wake_tid));
+    assert_eq!(state.user_prompt_turns, vec![user_tid]);
 }

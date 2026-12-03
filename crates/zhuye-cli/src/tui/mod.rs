@@ -291,6 +291,12 @@ pub async fn run_async(
             "↩ 已恢复历史会话 {resumed_id} · 回放 {restored} 条消息"
         )));
     }
+    if runtime.unsettled_inputs > 0 {
+        state.history.push(adapter::UiHistoryItem::Notice(format!(
+            "⚠ 上次会话异常退出，有 {} 条输入未完成（未自动重放，如需继续请重新发送）",
+            runtime.unsettled_inputs
+        )));
+    }
 
     // 启动 banner:雄鸡点阵画 + ZHUYE 块字形 + logo 配色多段渐变 24-bit,作为 history
     // 首条 push 进去,跟随原生 scrollback 自然滚出,被 Ctrl-T transcript 收录。
@@ -1876,11 +1882,11 @@ fn push_status_notice(
         .clone()
         .unwrap_or_else(|| "N/A".to_string());
     let sandbox = zhuye_sandbox::OsSandbox::from_env().status_line();
-    let (routing_on, smart_switch_on, coord_on) =
+    let (routing_on, smart_switch_on, coord_on, bg_watch_on) =
         state
             .zhuye_config
             .as_ref()
-            .map_or((true, true, false), |c| {
+            .map_or((true, true, false, true), |c| {
                 let mr = zhuye_plugin::bundled_plugin_enabled(
                     "model-routing",
                     &c.plugins.enabled_plugins,
@@ -1897,16 +1903,27 @@ fn push_status_notice(
                         .unwrap_or(&zhuye_config::CoordinatorSection::default()),
                 )
                 .enabled;
-                (mr, ss, co)
+                let bw = zhuye_plugin::bundled_plugin_enabled(
+                    "background-watch",
+                    &c.plugins.enabled_plugins,
+                    &c.plugins.disabled_plugins,
+                );
+                (mr, ss, co, bw)
             });
     let flag = |b: bool| if b { "on" } else { "off" };
+    let bg_active = state
+        .bg_tasks
+        .iter()
+        .filter(|t| !t.status.is_terminal())
+        .count();
 
     let status = format!(
-        "/status:\n  model: {model}\n  hit model: {hit_model}\n  cwd: {cwd}\n  git: {branch}\n  mode: {}\n  vim: {vim}\n  cost: {cost}\n  tokens: {tokens}\n  context window: {context_window}\n  sandbox: {sandbox}\n  routing: model-routing={} · smart-switch={} · coordinator={}\n  busy: {}",
+        "/status:\n  model: {model}\n  hit model: {hit_model}\n  cwd: {cwd}\n  git: {branch}\n  mode: {}\n  vim: {vim}\n  cost: {cost}\n  tokens: {tokens}\n  context window: {context_window}\n  sandbox: {sandbox}\n  routing: model-routing={} · smart-switch={} · coordinator={}\n  background: watch={} · active={bg_active}\n  busy: {}",
         state.permission_mode.as_str(),
         flag(routing_on),
         flag(smart_switch_on),
         flag(coord_on),
+        flag(bg_watch_on),
         state.busy,
     );
     state.history.push(UiHistoryItem::Notice(status));
@@ -2086,6 +2103,19 @@ fn dispatch_slash_command(
             emit_op(thread, event_tx, zhuye_protocol::Op::CyclePermissionMode);
         }
         SlashCommand::Prompt => open_prompt_picker(state, thread),
+        SlashCommand::Ps => {
+            // /ps — 合并 state.bg_tasks（保留已自动唤醒排空的终态记录）与
+            // BackgroundTaskQueue 实时快照（活跃任务最新耗时）。
+            let tasks = thread.background_tasks().snapshot();
+            state.history.push(UiHistoryItem::Notice(format_ps_notice(
+                &state.bg_tasks,
+                &tasks,
+            )));
+        }
+        SlashCommand::Stop => {
+            // /stop 与别名 /clean — 终止当前仍在运行的全部后台任务。
+            stop_background_tasks(thread, event_tx, state, None);
+        }
         _ => {
             // 兜底：明确告知「未实现」，不再用「try typing it directly」误导
             // （直接输入与本路径同源，提示重试无意义）。用 command() 显示命令名，
@@ -2263,16 +2293,27 @@ fn dispatch_slash_command_with_args(
                     .history
                     .push(UiHistoryItem::Notice("/side: 用法 /side <message>".into()));
             } else {
-                // 留观(crate 篇契约 14):`Op::StartSideChannel` 与引擎
-                // SideChannelDriver 已暴露(exec headless 已接),但 TUI 侧
-                // 需要侧通道审批面(驱动审批/问答如何浮到主会话 UI)的交互
-                // 设计,属独立特性批次 —— 当前占位回显,不静默丢弃用户输入
-                // (S 组矩阵以此回显文本为契约)。
-                state.history.push(UiHistoryItem::Notice(format!(
-                    "/side: 侧边对话「{msg}」已收到，但后端 StartSide 通道未接入当前构建。\
-                     可改用 /fork 在新会话继续。"
-                )));
+                // side-channel 已挂载：提交 `Op::StartSideChannel` 到旁路调度，
+                // 不写入主对话 rollout；Started / Done / Cancelled / Error 与
+                // 交互请求统一经 session 扇出回到主界面。
+                emit_op(
+                    thread,
+                    event_tx,
+                    zhuye_protocol::Op::StartSideChannel {
+                        agent: "default".to_string(),
+                        prompt: msg,
+                    },
+                );
             }
+        }
+        SlashCommand::Stop => {
+            let task_id = args.trim();
+            let filter = if task_id.is_empty() {
+                None
+            } else {
+                Some(task_id)
+            };
+            stop_background_tasks(thread, event_tx, state, filter);
         }
         SlashCommand::Prompt => {
             if let SlashOutcome::Prompt { action } =
@@ -2289,6 +2330,155 @@ fn dispatch_slash_command_with_args(
             )));
         }
     }
+}
+
+/// 合并 `state.bg_tasks`（保留已排空终态历史）与 `BackgroundTaskQueue::snapshot()`
+/// （实时活跃耗时），格式化为 `/ps` 的人读输出。
+fn format_ps_notice(
+    recorded: &[crate::events::BackgroundTaskView],
+    live_queue: &[zhuye_core::background_tasks::BackgroundTask],
+) -> String {
+    let mut merged: Vec<crate::events::BackgroundTaskView> = recorded.to_vec();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    for t in live_queue {
+        let elapsed_ms = t
+            .finished_at_ms
+            .unwrap_or(now_ms)
+            .saturating_sub(t.started_at_ms);
+        let status = match t.status {
+            zhuye_core::background_tasks::BackgroundTaskStatus::Pending => {
+                crate::events::BgTaskStatus::Pending
+            }
+            zhuye_core::background_tasks::BackgroundTaskStatus::Running => {
+                crate::events::BgTaskStatus::Running
+            }
+            zhuye_core::background_tasks::BackgroundTaskStatus::Completed => {
+                crate::events::BgTaskStatus::Completed
+            }
+            zhuye_core::background_tasks::BackgroundTaskStatus::Failed => {
+                crate::events::BgTaskStatus::Failed
+            }
+            zhuye_core::background_tasks::BackgroundTaskStatus::Killed => {
+                crate::events::BgTaskStatus::Killed
+            }
+        };
+        let view = crate::events::BackgroundTaskView {
+            task_id: t.id.clone(),
+            kind: t.kind.clone(),
+            command: t.payload.clone(),
+            status,
+            exit_code: t.exit_code,
+            elapsed_ms,
+            output_preview: t.result.clone(),
+            auto_wake: t.notify_on_finish,
+        };
+        if let Some(slot) = merged.iter_mut().find(|m| m.task_id == t.id) {
+            *slot = view;
+        } else {
+            merged.push(view);
+        }
+    }
+    if merged.is_empty() {
+        return "/ps: no background tasks.".to_string();
+    }
+    let active = merged.iter().filter(|t| !t.status.is_terminal()).count();
+    let mut lines = vec![format!(
+        "/ps: background tasks ({} total, {active} active):",
+        merged.len()
+    )];
+    for t in &merged {
+        let exit = t
+            .exit_code
+            .map(|c| format!(" exit={c}"))
+            .unwrap_or_default();
+        let single_cmd: String = t.command.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cmd_preview: String = single_cmd.chars().take(60).collect();
+        lines.push(format!(
+            "  {} [{}] {}{exit} · {} · {}ms · {cmd_preview}",
+            t.status.glyph(),
+            t.task_id,
+            t.status.label(),
+            t.kind,
+            t.elapsed_ms,
+        ));
+    }
+    lines.join("\n")
+}
+
+/// 终止全部活跃后台任务或指定 `task_id`（`/stop`、`/clean`、`/stop <id>`）。
+fn stop_background_tasks(
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+    state: &mut UiState,
+    target_id: Option<&str>,
+) {
+    let tasks = thread.background_tasks().snapshot();
+    if let Some(wanted) = target_id {
+        match tasks.iter().find(|t| t.id == wanted) {
+            None => match state.bg_tasks.iter().find(|t| t.task_id == wanted) {
+                Some(recorded) if recorded.status.is_terminal() => {
+                    state.history.push(UiHistoryItem::Notice(format!(
+                        "/stop: background task '{wanted}' already {}.",
+                        recorded.status.label()
+                    )));
+                }
+                _ => {
+                    state.history.push(UiHistoryItem::Notice(format!(
+                        "/stop: background task '{wanted}' not found."
+                    )));
+                }
+            },
+            Some(t) if t.status.is_terminal() => {
+                state.history.push(UiHistoryItem::Notice(format!(
+                    "/stop: background task '{wanted}' already {}.",
+                    t.status.as_str()
+                )));
+            }
+            Some(t) => {
+                let tid = t.id.clone();
+                emit_op(
+                    thread,
+                    event_tx,
+                    zhuye_protocol::Op::KillBackgroundTask {
+                        task_id: tid.clone(),
+                    },
+                );
+                state.history.push(UiHistoryItem::Notice(format!(
+                    "/stop: stopping background task [{tid}] ({}).",
+                    t.kind
+                )));
+            }
+        }
+        return;
+    }
+
+    let active_ids: Vec<String> = tasks
+        .into_iter()
+        .filter(|t| !t.status.is_terminal())
+        .map(|t| t.id)
+        .collect();
+    if active_ids.is_empty() {
+        state.history.push(UiHistoryItem::Notice(
+            "/stop: no running background tasks.".into(),
+        ));
+        return;
+    }
+    for tid in &active_ids {
+        emit_op(
+            thread,
+            event_tx,
+            zhuye_protocol::Op::KillBackgroundTask {
+                task_id: tid.clone(),
+            },
+        );
+    }
+    state.history.push(UiHistoryItem::Notice(format!(
+        "/stop: stopping {} background task(s): {}",
+        active_ids.len(),
+        active_ids.join(", ")
+    )));
 }
 
 /// 打开 diff 全屏 overlay:扫 history 收集所有 ToolCall 的 unified_diff,
@@ -5137,6 +5327,7 @@ mod draw_tests {
             UiEvent {
                 kind: UiEventKind::TurnStarted {
                     turn_id: zhuye_protocol::TurnId::default(),
+                    is_background_wake: false,
                 },
             },
         );
@@ -5562,7 +5753,10 @@ mod draw_tests {
         let ui = conversion::convert_event(ev).unwrap();
         assert!(matches!(
             ui.kind,
-            UiEventKind::TurnStarted { turn_id } if turn_id == tid
+            UiEventKind::TurnStarted {
+                turn_id,
+                is_background_wake: false
+            } if turn_id == tid
         ));
     }
 
@@ -6815,5 +7009,54 @@ mod split_overlay_tests {
             .collect();
         assert!(s.contains("three"), "最新 feed 可见: {s}");
         assert!(!s.contains("[role-c1]"), "只取最近 2 个: {s}");
+    }
+
+    #[test]
+    fn format_ps_notice_merges_recorded_and_live_tasks() {
+        // 空队列给出简洁提示；已排空终态记录（bg_tasks）与队列活跃任务应合并去重展示。
+        assert_eq!(format_ps_notice(&[], &[]), "/ps: no background tasks.");
+
+        let recorded = vec![
+            crate::events::BackgroundTaskView {
+                task_id: "bg-1".into(),
+                kind: "bash".into(),
+                command: "sleep 10".into(),
+                status: crate::events::BgTaskStatus::Running,
+                exit_code: None,
+                elapsed_ms: 5,
+                output_preview: None,
+                auto_wake: false,
+            },
+            crate::events::BackgroundTaskView {
+                task_id: "bg-2".into(),
+                kind: "bash".into(),
+                command: "echo done".into(),
+                status: crate::events::BgTaskStatus::Completed,
+                exit_code: Some(0),
+                elapsed_ms: 250,
+                output_preview: Some("done".into()),
+                auto_wake: true,
+            },
+        ];
+        let live = vec![zhuye_core::background_tasks::BackgroundTask {
+            id: "bg-1".into(),
+            kind: "bash".into(),
+            payload: "sleep 10".into(),
+            status: zhuye_core::background_tasks::BackgroundTaskStatus::Running,
+            result: None,
+            exit_code: None,
+            started_at_ms: 1000,
+            finished_at_ms: Some(1400),
+            notify_on_finish: true,
+            delivered: false,
+        }];
+        let out = format_ps_notice(&recorded, &live);
+        assert!(out.contains("2 total, 1 active"), "计数摘要: {out}");
+        assert!(out.contains("[bg-1] running"), "活跃任务: {out}");
+        assert!(out.contains("400ms"), "队列实时耗时应覆盖旧投影: {out}");
+        assert!(
+            out.contains("[bg-2] completed exit=0"),
+            "已排空终态保留: {out}"
+        );
     }
 }
