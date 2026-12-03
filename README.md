@@ -18,6 +18,13 @@ ZhuYe 的终端交互式客户端,面向终端 AI Agent 工作流,基于 [ratatu
 
 本仓库**只包含 TUI 表现层**(`zhuye-cli` crate),agent 核心引擎(AgentThread / StateGraph / 工具 / 协议等)由 [ZhuYe](https://github.com/Asketisch/ZhuYe) 提供,通过 **git submodule** 复用。
 
+## 家族项目
+
+| 项目 | 简述 | 开源地址 |
+|---|---|---|
+| ZhuYe | AI agent 运行时框架 | https://github.com/Asketisch/ZhuYe |
+| ZhuYe-Desktop | 跨平台的桌面端 ZhuYe Harness | https://github.com/Asketisch/ZhuYe-Desktop |
+
 ## 仓库关系
 
 ```

@@ -15,6 +15,13 @@ An interactive terminal client for ZhuYe (烛夜), designed for terminal-based A
 <p align="center"><img src="res/main.jpg" alt="烛夜官方 logo" width="1024"></p>
 This repository contains **only the TUI presentation layer** (`zhuye-cli` crate). The agent core engine (AgentThread, StateGraph, tools, protocol, …) is provided by [ZhuYe](https://github.com/Asketisch/ZhuYe) and consumed via a **git submodule**.
 
+## Family Projects
+
+| Project | Description | Repository |
+|---|---|---|
+| ZhuYe | AI agent runtime framework | https://github.com/Asketisch/ZhuYe |
+| ZhuYe-Desktop | A cross-platform desktop ZhuYe harness | https://github.com/Asketisch/ZhuYe-Desktop |
+
 ## Repository Layout
 
 ```
