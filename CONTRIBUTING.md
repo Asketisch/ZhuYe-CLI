@@ -141,6 +141,53 @@ git add zhuye-agent && git commit            # 指针与代码适配一起提交
 | `df4081d` | 指针 9d7def3 → df4081d(引擎 4 提交:修复与测试基建批次)。引擎侧:① `e5079d9` **MCP 工具注册表竞态** —— bootstrap_m6 启动期注册从并发 spawn 任务收拢进 internal_rx 串行循环(`Started` 与 `ToolsChanged` 共用 `sync_mcp_server_tools`,按 manager 权威快照对账并先于 McpServerStarted 发出),manager.rs 快照版本校验与写入合并单次写锁,消除「ToolsChanged 刚反注册旧工具、迟到的启动任务拿陈旧快照又插回」;② `df4081d` **配置监听虚假热重载** —— `ConfigWatcher::try_reload` 的 Debug 串哈希去重对含多键 HashMap 的配置半数概率误触发空 diff 重载,改结构相等比较(引擎侧,本仓经 ConfigWatcher 透明受益);exec `handle_reload` 仅在模型/端点/窗口覆盖相关段变化时才 `apply_to_registry` 重建连接池;③ `0b69d12` 回归修复 —— `ToolError` serde 内部标签枚举拒绝字符串 newtype 变体导致 ShellHook/WasmHook 在 PostToolUseFailure 序列化阶段静默失效(私有 `ToolErrorWire` 线格式代理,Rust 签名零破坏,本仓透明)、plugin `CommandRegistry::register_user_dirs` 多目录合并(此前 `~/.zhuye/commands` 空目录会整体覆盖工作区命令;本仓经 `bootstrap_plugins` 门面透明受益);④ `331a54e` 能力覆盖计数 520→522 + shell 钩子测试补 unix 门控。本仓库接线两处镜像 + 七处缺口补齐(对表 exec headless 审计):**镜像** ① `bootstrap_mcp` 启动注册收拢进串行循环(提取 `sync_mcp_server_tools`,复用本仓单测锚定的 `removed_mcp_tools` 求差集,spawn 任务只留 start_server);② `config_reload::handle_reload` 补 `registry_cfg_changed` 守卫(纯函数 + 单测:仅 `model_group`/`active`/`model`/`context_windows`/`model_discovery` 五段变化才重建池)。**缺口** ③ `MemoryTool` 注册(exec bootstrap_m4 有、本仓漏 —— 模型侧只有 `/memory` slash 的 UI 面,agent 自身读写不了记忆;随 `zhuye_memory::bootstrap_stack` 切换,兼容 `ZHUYE_MEMORY_BACKEND=sqlite`);④ compact **主前缀槽**(`CompactPrefixSlot` 经 build_m4 新参传入,摘要器 `with_main_prefix_provider` 复用主循环前缀命中主缓存,AgentConfig `with_compact_main_prefix_slot` 共享 —— e52bfda 行「未接线留观」清账);⑤ 压缩触发阈值窗口联动(`compactor_config_with_window`,每模型窗口 × `[compact].trigger_ratio`,替换一刀切旧默认);⑥ `[sandbox]` 段执行面(`with_sandbox_default/writable/network`,经 `OsSandbox::resolve`;此前只桥接 env 供 /status 展示,执行面是死配置);⑦ `[model].reasoning_effort` 初始思考强度(`with_initial_effort`)+ ⑧ `[routing.main.complexity]` effort→模型分级路由(`with_effort_model_routes`)—— 两者此前均为死配置;⑨ `tool_defer_enabled`(tool-defer 门控插件映射,默认关,此前显式启用是死配置);⑩ models.dev 目录后台刷新(`zhuye_llm::refresh_if_stale`,mock / `ZHUYE_MODELS_DEV_REFRESH=0` 跳过)。测试:config_reload ×1(`registry_rebuild_gated_on_model_related_sections_only`);`make check` / `cargo test --workspace`(153 二进制全绿)/ fmt / clippy `-D warnings` / 功能覆盖层全绿。文档:crate 篇契约 14(装配对表单点)、COVERAGE.md §4 接线面扩行 |
 | `e8b04b3` | 指针 df4081d → e8b04b3(引擎 27 提交:**Model Routing Plugin v2 + Smart Switch 钱包配额 + 后台驱动/热重载全面对齐**)。① **Plugin v2 与模型路由迁移**:引入 `zhuye-model-routing` 依赖及根 `[workspace.dependencies]` 镜像,`bootstrap` / `config_reload` 切换至 `bootstrap_plugins_v2` / `reload_plugins_v2`,挂载 `ModelRoutingPlugin::from_zhuye_config`(接管复杂度/fallback/冷却与 `models.dev` 刷新,移除 `with_effort_model_routes` 与手动刷新)及 `register_user_commands`(`.zhuye/commands` + `$ZHUYE_HOME/commands`);`ChatComposer::set_plugin_commands` 补 `sync_popups()`,热重载经 `ConfigReloaded { plugin_commands }` 刷新弹窗命令;`/status` 增 `routing: model-routing=… · smart-switch=… · coordinator=…`。② **Smart Switch 9 类钱包配额与组耗尽告警**:`build_quota_tracker` 映射 DeepSeek / Moonshot / SiliconFlow / StepFun / OpenRouter / Novita / ZhipuBalance / AiHubMix / NewAPI 凭据并接 `SmartSwitchController`(门控于 `bundled_plugin_enabled("smart-switch")`)及 `tui/mod.rs` 后台轮询(`ZHUYE_SMART_SWITCH_POLL_SECS`);`views/routing_status.rs` 补 `GroupDrained` 格式化与 `update_drained_groups` 恢复重告警;`tui/conversion.rs` `QuotaExhausted` 在 `max_tokens == 0 && used_tokens == 0` 钱包模式改余额不足文案。③ **启动/参数/热重载与驱动对齐**:`TuiArgs` 增 `--full-auto`(别名 `--yolo`,与 `--plan-mode` 互斥 → `PermissionMode::Bubble`);`SlashCommand::Compact` 开启 `supports_inline_args`,经 `SlashOutcome::Compact { instructions }` 与 `submit_compact` 支持 `/compact <focus>`;`bootstrap` / `bootstrap_wiring` 对齐 `TaskManager::with_hook_engine`、`<workspace>/.zhuye/permissions.toml` `project_store`、`default_skill_dirs`(`.agents/skills`)、`data_path_or_relative`、`apply_active_tool_filter`(`tools`/`disabled_tools`)、`effective_context_window_overrides` + `zhuye_llm::set_context_window_overrides`、`factory.set_parent_config`、`ActivityLogger` `pump_events`、`AgentsMdHook`、`CrossSessionRecallHook`、`CronTool` + `spawn_cron_driver`、`wire_goal_queue_plugin`、`spawn_memory_consolidation_task`、`spawn_autopilot_driver`、`compactor_base.set_trigger_policy`、`apply_hook_toggles`;`config_reload.rs`(`ConfigReloadDeps` + `CancellationToken`)完整对齐 `zhuye-exec/src/reload.rs`(含 `mcp_manager.reload`、`apply_coordinator_from_config`、`set_token_budget` / `set_max_iterations` / `set_child_registry` / `enable_cache_warming`、async `resolve_model_spec` + `SessionConfigured` 等)。④ **CLI 与并发锁**:`cli/preference.rs` 改 `zhuye_memory::update_preferences` 跨进程文件锁;`cli/traces.rs` 与 `picker/traces_overlay.rs` 遵循 `[telemetry].dir`。测试:新增 Rust 单测 10 条 + 功能用例 8 条(B16 `--full-auto` / S9 `/compact <focus>` / S10 `/status` routing / W18 `AGENTS.md` / W19 `.zhuye/commands` / H8 402 钱包 failover / H9 `model-routing` 分级路由与禁用门控 / C16 `traces ls [telemetry].dir`)+ `cli_core.sh` 参数断言 |
 | `d3a8be1` | 指针 e8b04b3 → d3a8be1(v0.1.19-4,**Background Watch 后台任务监控 + 执行面残留对账全收口**)。引擎侧:新增默认开启 bundled 插件 `background-watch`(`BackgroundWatchPlugin::with_policy`,暴露 `background_wait` / `background_kill` 工具与防轮询 hook、开启空闲自动唤醒 `bg-wake-*`)、协议 `EventMsg::BackgroundTaskUpdated(BackgroundTaskEvent)` 与 `Op::KillBackgroundTask { task_id }`。本仓库接线:① `conversion.rs` + `adapter.rs` + `events.rs` 补 `BackgroundTaskUpdated` 全状态映射与 `state.bg_tasks` upsert + Notice 行,并识别 `bg-wake-*` `TurnStarted` 不污染 `user_prompt_turns`;② `bootstrap.rs` 挂载 `BackgroundWatchPlugin::with_policy(thread.background_watch_policy())`,补齐 `with_approval_context(factory.approval_context())`、resume 恢复 `last_prompt_snapshot` + `recovered_tool_executions` + `unsettled_inputs` 启动告警;③ `bootstrap_wiring.rs` + `bootstrap.rs` 装配 `SideChannelDriver`(`build_side_channel_factory`,隔离工具并摘除 `recorder`)并打通 `/side <msg>` / `/btw <msg>`(`Op::StartSideChannel`)与 autopilot 旁路;④ `/ps` 列实时 `BackgroundTaskQueue` 快照、`/stop [id]` 与 `/clean` 派发 `Op::KillBackgroundTask`、`/tasks` overlay 增 `Background` 分区、`/status` 增 `background: watch=on/off · active=N`、`help_lines()` 同步。测试:Rust 单测(conversion ×2 / adapter ×2 / tasks_pager ×1 / tui ×1 / bootstrap_wiring ×1)+ 功能用例(S11 `/side` / T17 后台自动唤醒+`/ps`+`/tasks` / T18 `/stop` 强杀 / T19 `disabled_plugins=["background-watch"]` 禁用门控 / T20 `background_wait` 工具) |
+| `b65a330` | 指针 d3a8be1 → b65a330(v0.1.19-7,**CI 门禁事故修复批次**;引擎侧 3 提交:`8025be9` 上游 develop 三处门禁修复 + `95307a8` Windows unused_mut 修复 + 合并提交)。**① Windows 编译面**:`zhuye-recovery` 的 `active_files.rs` 符号链接逃逸用例把 `#[cfg(unix)]` 门控打在 `msgs.push(...)` 语句上,Windows 侧该语句消失后 `let mut msgs` 再无写入点,`-D warnings` 把 unused_mut 升为硬错误 —— 本仓 `cargo test --workspace --all-targets` 在 Windows 上编译失败(本仓 cargo 自动成员吸收 submodule 测试目标;引擎自有 CI 的 Windows job 只跑 `-p zhuye-tools -p zhuye-config -p zhuye-core -p zhuye-rollout --lib`,不含 zhuye-recovery,故上游未拦住)。上游修法:门控从语句移到 **vec 元素**上,`mut` 整个去掉,两个平台都不再有未使用绑定。本仓无消费点适配。**② 本仓 Windows-only clippy**:`windows_sandbox_prompts.rs` 的 `AskForApproval::from(p.approval)` 命中 blanket `From<T> for T` 恒等实现,被判 useless_conversion —— 该文件是 `#[cfg(target_os = "windows")]`,故只在 Windows 编译面出现;改为直接取 `p.approval`(`AskForApproval` 是 Copy)。**③ macOS runner 标签**:见「CI 修复记录」小节。验证:本地交叉 `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu` 从 3 错误降到 0(需 mingw-w64:`brew install mingw-w64`);`cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets --locked -- -D warnings` / `cargo test --workspace --locked --all-targets` 全绿 |
+
+## CI 修复记录
+
+### macOS runner 标签钉到 x64(2026-12)
+
+`ci.yml` 此前四个 job(clippy / test / functional-suite / nightly-quality)都用
+`macos-latest`。该标签解析到 `macos-26-arm64`,而 **arm64 池在高峰期会被占满**:
+2026-12-03 那次运行,三个 macOS job 排队 15 分钟仍拿不到 runner,被 GitHub 以
+「The job was not acquired by Runner of type hosted」取消 —— 整条 workflow 判红,
+**而代码本身没问题**(同一次运行的 ubuntu 门禁全绿)。
+
+同批实测(临时探针工作流,五个标签同时投):
+
+| 标签 | 架构 | 排队 | 结果 |
+| --- | --- | --- | --- |
+| `macos-26-intel` | x64 | 26s | ✅ |
+| `macos-15-intel` | x64 | 43s | ✅ |
+| `macos-latest` | arm64 | 35s | ✅(本次侥幸拿到) |
+| `macos-15` | arm64 | 732s | ⚠️ 等了 12 分钟 |
+| `macos-26` | arm64 | — | ❌ 17 分钟仍未拿到 |
+
+结论:arm64 池是瓶颈,x64 池稳定且快。本仓库 macOS 上**无架构相关代码**
+(唯一的 `target_arch` 分支在 zhuye-agent 的 seccomp/BPF 里,被
+`#[cfg(target_os = "linux")]` 门控,macOS 不编译),x64 与 arm64 行为等价 ——
+因此 macOS job 统一改用 x64 标签。
+
+实现:`ci.yml` 顶层加一个锚点 `x-macos-runner: &macos-runner macos-15-intel`,
+四个 job 的矩阵统一写 `runner: *macos-runner`,换池只改这一处。
+
+> **注意**:GitHub 的 `runs-on` 数组是「全部标签都要匹配」(官方文档:
+> "your workflow will execute on any runner that matches **all** of the
+> specified `runs-on` values"),**不能**靠写多个标签做 fallback。要换池
+> 只能整体改这一个标签 —— 自托管 runner 同理(标签数组是合取匹配)。
+
+### 本地验证 Windows 编译面
+
+Windows 编译面可以在 macOS 上交叉验证(需要 mingw-w64:`brew install mingw-w64`):
+
+```bash
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+cargo test  --workspace --all-targets --target x86_64-pc-windows-gnu --no-run
+```
+
+这条路径能在提交前发现 `#[cfg(target_os = "windows")]` 代码里的 lint 问题
+(unused_mut / useless_conversion 这类只在 Windows 编译面出现的告警),
+不必等 CI 才发现。
 
 ## 提交 / PR
 

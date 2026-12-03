@@ -29,6 +29,25 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
 
+# ── macOS runner 标签(全仓统一,四个 job 共用)──────────────────
+# 2026-12 CI 事故:`macos-latest` 指向 macos-26-arm64,该 arm64 池在
+# 高峰期被占满,三个 macOS job 排队 15 分钟拿不到 runner,被 GitHub
+# 以「job was not acquired by Runner of type hosted」取消 —— 整条
+# workflow 因此判红,而代码本身没问题。
+# 实测(2026-12-03,五个标签同批探针):
+#   macos-26-intel  26s  ✅   macos-15-intel  43s  ✅
+#   macos-latest     35s  ✅(本次侥幸拿到)
+#   macos-15        732s  ⚠️(arm64,等了 12 分钟)
+#   macos-26          ——  ❌(arm64,17 分钟仍未拿到)
+# 结论:arm64 池是瓶颈,x64 池稳定且快。本仓库 macOS 上无架构相关
+# 代码(唯一的 target_arch 分支在 zhuye-agent 的 seccomp/BPF 里,被
+# `#[cfg(target_os = "linux")]` 门控,macOS 不编译),x64 与 arm64 行为
+# 等价 —— 因此 macOS job 统一钉到 x64 标签。
+# 注意:GitHub 的 `runs-on` 数组是「全部标签都要匹配」(官方文档
+# 「matches all of the specified runs-on values」),不能靠写多个标签做
+# fallback;要换池只能整体改这一个标签。
+x-macos-runner: &macos-runner macos-15-intel
+
 jobs:
   runner-tests:
     name: test runner registry
@@ -68,7 +87,7 @@ jobs:
           - os: ubuntu
             runner: ubuntu-latest
           - os: macos
-            runner: macos-latest
+            runner: *macos-runner
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
@@ -100,11 +119,15 @@ jobs:
           - os: ubuntu
             runner: ubuntu-latest
           - os: macos
-            runner: macos-latest
-          # Windows:移植期平台 —— 自身 windows 代码(windows_sys 依赖 /
-          # windows_sandbox 模块 / ratatui fork 的 trait 缺口)尚未修齐
-          # (~70 个编译错误,建仓起未绿过)。release.yml 仍产 Windows 包;
-          # 测试保留跑但不阻塞合流,修齐后移除 experimental。
+            runner: *macos-runner
+          # Windows:编译面已修齐 —— b3b1840 把 70 个编译错误清零,
+          # 2026-12 又补掉 submodule 侧 zhuye-recovery 的 unused_mut 与
+          # 本仓 windows_sandbox_prompts 的 useless_conversion;本地交叉
+          # `cargo clippy --workspace --all-targets --target
+          # x86_64-pc-windows-gnu` 已 0 错误。
+          # 但**运行时**用例从未在 Windows 上跑绿过(仓库无 wine 环境,
+          # 无法本地验证),故仍不阻塞合流;待 Windows 上 cargo test
+          # 实跑一轮全绿后,移除 experimental 让它变成硬门禁。
           - os: windows
             runner: windows-latest
             experimental: true
@@ -145,9 +168,11 @@ jobs:
           - os: ubuntu
             runner: ubuntu-latest
           - os: macos
-            runner: macos-latest
-          # Windows:pty 行为断言尚未在 Windows 上验证(本仓库自身 windows
-          # 代码尚未修齐)。保留跑但不阻塞合流。
+            runner: *macos-runner
+          # Windows:ConPTY 冒烟(启动/输入/退出)已在 Windows 上跑绿,
+          # 覆盖自审同样通过 —— 行为面在 Windows 上是通的;但完整的
+          # pty 行为断言套件仍只在 unix 跑(`if: matrix.os != 'windows'`),
+          # Windows 侧保留跑但不阻塞合流。
           - os: windows
             runner: windows-latest
             experimental: true
@@ -204,7 +229,7 @@ jobs:
       matrix:
         include:
           - os: macos
-            runner: macos-latest
+            runner: *macos-runner
           - os: linux
             runner: ubuntu-latest
     steps:

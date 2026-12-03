@@ -80,7 +80,12 @@ impl ChatWidget {
     ) {
         let (approval, permission_profile, active_permission_profile) = match &preset {
             Some(p) => (
-                Some(AskForApproval::from(p.approval)),
+                // `AskForApproval` 是 Copy,直接取值即可 —— 此前写的
+                // `AskForApproval::from(p.approval)` 命中了 blanket
+                // `From<T> for T` 恒等实现,被 clippy 判为 useless_conversion。
+                // 本文件是 `#[cfg(target_os = "windows")]`,该告警只在
+                // Windows 编译面出现(2026-12 Windows clippy 门禁事故)。
+                Some(p.approval),
                 Some(p.permission_profile.clone()),
                 Some(p.active_permission_profile.clone()),
             ),
