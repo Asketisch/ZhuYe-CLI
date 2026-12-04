@@ -207,6 +207,7 @@ For local joint development on the core: make changes in the ZhuYe repo → `git
 
 | Document | Contents |
 |------|------|
+| [docs/user-guide/README.en.md](docs/user-guide/README.en.md) | **Complete User Guide** (11-chapter manual: installation, TUI & shortcuts, slash commands, routing & quotas, workflows & tools, multi-agent, prompts/memory, security & sandbox, plugins/MCP/LSP, CLI & troubleshooting) |
 | [docs/architecture.en.md](docs/architecture.en.md) | Architecture reference: presentation-layer modules, event loop and UiState, protocol projection, submodule engine relationship |
 | [docs/slash-commands.en.md](docs/slash-commands.en.md) | Full slash-command reference (with runtime outcomes) and common TUI key bindings |
 | [docs/configuration.en.md](docs/configuration.en.md) | Configuration reference: `~/.zhuye/` data directory, config.toml, CLI flags, environment variables |

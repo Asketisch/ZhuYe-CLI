@@ -207,6 +207,7 @@ git commit -m "chore: bump zhuye-agent submodule"
 
 | 文档 | 内容 |
 |------|------|
+| [docs/user-guide/README.md](docs/user-guide/README.md) | **完整用户使用手册**（11 章体系化指南：安装、TUI 操作、Slash 命令、路由配额、工作流与工具、多 Agent、提示词/记忆、安全沙箱、插件/MCP/LSP、CLI 与排障） |
 | [docs/architecture.md](docs/architecture.md) | 架构详解:表现层分层、事件循环与 UiState、协议投影、submodule 引擎关系 |
 | [docs/slash-commands.md](docs/slash-commands.md) | slash 命令全量参考(含运行时结局)与 TUI 常用按键 |
 | [docs/configuration.md](docs/configuration.md) | 配置参考:`~/.zhuye/` 数据目录、config.toml、启动参数、环境变量 |
