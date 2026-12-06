@@ -24,6 +24,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# Windows 控制台/管道默认 cp1252,中文与 ✅/❌ 等符号无法编码,打印阶段即抛
+# UnicodeEncodeError(2026-12 CI functional-suite (windows) 实测)。统一强制
+# UTF-8 输出;非 TextIOWrapper(如已被子进程捕获替换)无 reconfigure 则跳过。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8")
+
 ROOT = Path(__file__).resolve().parents[2]
 SLASH_TEST = ROOT / "tests" / "functional" / "test_slash.py"
 PICKER_DIR = ROOT / "crates" / "zhuye-cli" / "src" / "picker"
