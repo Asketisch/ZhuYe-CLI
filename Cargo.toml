@@ -148,13 +148,17 @@ aes-gcm  = "0.11"
 hkdf     = "0.13"
 # 36.0.22:RUSTSEC-2026-0569/0566/0571/0587(wasmtime Caller panic /
 # wasi 内存增长 / http h2 堆用量 / Windows 沙箱逃逸)的修复版本。
-wasmtime     = { version = "=36.0.22", default-features = false, features = [
+# 36.0.24:RUSTSEC-2026-0633/0634/0637/0638/0639/0640/0642/0646/0648
+# (Cranelift spillslot 溢出与跳转偏移溢出、bulk memory 缺 Spectre 护栏、
+# 组件自实例化 panic、非导出模块实例化内存破坏、跨线程重入栈限失效等)
+# 的修复版本。
+wasmtime     = { version = "=36.0.24", default-features = false, features = [
     "async",
     "cranelift",
     "component-model",
     "runtime",
 ] }
-wasmtime-wasi = { version = "=36.0.22", default-features = false }
+wasmtime-wasi = { version = "=36.0.24", default-features = false }
 proptest = "1"
 opentelemetry         = "0.27"
 opentelemetry_sdk     = { version = "0.27", features = ["rt-tokio"] }
