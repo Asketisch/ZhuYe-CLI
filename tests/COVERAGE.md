@@ -126,8 +126,11 @@
    `/fork` `/init` `/copy` `/raw` `/mention` `/statusline` `/theme` `/personality` 已全部接线;
    仅余 13 条明确未实现的选项为 `CommandStatus::Unimplemented`(输出 `尚未接入分发`),
    5 条平台/特性门控隐藏命令(`/apps` `/rollout` `/test-approval` `/setup-default-sandbox`
-   `/sandbox-add-read-dir`,Linux 上另含 `/app`)落 `unrecognized` 拒收。
+   `/sandbox-add-read-dir`,Linux 上另含 `/app`)在不可见平台落 `unrecognized` 拒收。
 3. **跨 OS 可见性与 `/model` 防假绿**。`/app` 按 `macos_or_windows` 门控(Linux 为 `unrecognized`);
+   `/sandbox-add-read-dir` 按 `WindowsOnly` 门控(MATRIX 分平台声明:Windows 上可见但未接入
+   → `placeholder` 占位,非 Windows 上不注册 → `unrecognized`;该分平台行由覆盖自审在
+   对应 OS 上分别校验);
    `/model` 无参真实尝试拉取模型清单(mock 无端点→如实报错 `/model: 无法获取 provider …`,不再占位假绿)。
 4. **未知命令 = 拒收 Notice**。feature/平台隐藏或未识别命令均在 composer 拒收、保留草稿并经
    `ComposerInput::take_notices` 发出 `Unrecognized command` Notice(D2 已修)。

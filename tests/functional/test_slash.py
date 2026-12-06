@@ -120,7 +120,8 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("pet", "", "placeholder", "尚未接入分发"),
     # ── feature/平台门控隐藏的未识别命令 ─────────────────────────────
     ("setup-default-sandbox", "", "unrecognized", ""),
-    ("sandbox-add-read-dir", "/tmp", "unrecognized", ""),
+    # WindowsOnly 门控:Windows 上可见但未接入(placeholder),非 Windows 上不注册(unrecognized)
+    ("sandbox-add-read-dir", "/tmp", "placeholder", "尚未接入分发") if sys.platform == "win32" else ("sandbox-add-read-dir", "/tmp", "unrecognized", ""),
     ("apps", "", "unrecognized", ""),
     ("rollout", "", "unrecognized", ""),
     ("test-approval", "", "unrecognized", ""),
