@@ -20,12 +20,18 @@ import pytest
 from tui_pty import ZHUYE_CLI_BIN
 
 
-def run_cli(sandbox, *args: str, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+def run_cli(
+    sandbox,
+    *args: str,
+    timeout: float = 30.0,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     """在隔离 HOME 下跑 `zhuye-cli <args>`。"""
     return subprocess.run(
         [str(ZHUYE_CLI_BIN), *args],
         capture_output=True,
         text=True,
+        input=input_text,
         timeout=timeout,
         env=sandbox.env(),
         cwd=str(sandbox.cwd),
@@ -400,3 +406,108 @@ def test_traces_ls_honors_configured_telemetry_dir(sandbox) -> None:
     r = run_cli(sandbox, "traces", "ls")
     assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
     assert sid in r.stdout, f"traces ls 应列出自定义 dir 下的 session:\n{r.stdout}"
+
+
+# ── v0.2+ 全子模块 CLI 能力语义面 ────────────────────────────────────────
+
+
+def test_init_and_config_set_unset_roundtrip(sandbox) -> None:
+    """C17 `init` 生成 AGENTS.md 且不误覆写；`config set/show/unset` 真实读写 config.toml。"""
+    r = run_cli(sandbox, "init")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    agents_md = sandbox.cwd / "AGENTS.md"
+    assert agents_md.is_file(), "init 应在 cwd 生成 AGENTS.md"
+
+    r2 = run_cli(sandbox, "init")
+    assert r2.returncode == 0
+    assert "skip" in r2.stdout.lower() or "exists" in r2.stdout.lower()
+
+    r3 = run_cli(sandbox, "config", "set", "active.max_iterations", "42")
+    assert r3.returncode == 0, f"rc={r3.returncode}: {r3.stderr}"
+    r4 = run_cli(sandbox, "config", "show")
+    assert r4.returncode == 0
+    assert "42" in r4.stdout, f"config show 应反映写入值:\n{r4.stdout}"
+    r5 = run_cli(sandbox, "config", "unset", "active.max_iterations")
+    assert r5.returncode == 0
+
+
+def test_task_and_team_cli_crud(sandbox) -> None:
+    """C18 `task` 与 `task team` CRUD 持久化往返。"""
+    r = run_cli(sandbox, "task", "create", "--subject", "wire parity", "--list", "default")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "Created task #1" in r.stdout
+
+    r_ls = run_cli(sandbox, "task", "ls", "--list", "default")
+    assert r_ls.returncode == 0
+    assert "wire parity" in r_ls.stdout
+
+    r_team = run_cli(sandbox, "task", "team", "create", "core", "--description", "architect")
+    assert r_team.returncode == 0, f"rc={r_team.returncode}: {r_team.stderr}"
+    r_tls = run_cli(sandbox, "task", "team", "ls")
+    assert r_tls.returncode == 0
+    assert "core" in r_tls.stdout
+
+
+def test_doctor_dump_config_and_pipeline_presets(sandbox) -> None:
+    """C19 `doctor --dump-config` 脱敏输出 JSON；`pipeline presets` / `mcp curated` 可离线查询。"""
+    (sandbox.home / ".zhuye" / "config.toml").write_text(
+        '[active]\ngroup = "openai"\n\n'
+        '[[model_group]]\nid = "openai"\nendpoint = "openai"\n'
+        'api_key = "sk-secret-must-not-leak"\nmodel = "gpt-4o"\n',
+        encoding="utf-8",
+    )
+    r = run_cli(sandbox, "doctor", "--dump-config")
+    assert r.returncode == 0, f"rc={r.returncode}: {r.stderr}"
+    assert "sk-secret-must-not-leak" not in r.stdout, "doctor --dump-config 不得泄漏明文密钥"
+    data = json.loads(r.stdout)
+    assert "active" in data and "model_groups" in data
+
+    r_pipe = run_cli(sandbox, "pipeline", "team", "--help")
+    assert r_pipe.returncode == 0, f"rc={r_pipe.returncode}: {r_pipe.stderr}"
+    assert "Usage:" in r_pipe.stdout
+
+    r_mcp = run_cli(sandbox, "mcp", "registry", "ls")
+    assert r_mcp.returncode == 0, f"rc={r_mcp.returncode}: {r_mcp.stderr}"
+    assert len(r_mcp.stdout.strip()) > 0
+
+
+def test_secrets_and_hooks_cli_roundtrip(sandbox) -> None:
+    """C20 `secrets set/list/delete` 与 `hooks ls/disable/enable` 离线状态往返。"""
+    r_set = run_cli(sandbox, "secrets", "set", "TEST_API_KEY", input_text="top-secret-val\n")
+    assert r_set.returncode == 0, f"rc={r_set.returncode}: {r_set.stderr}"
+    r_ls = run_cli(sandbox, "secrets", "list")
+    assert r_ls.returncode == 0
+    assert "TEST_API_KEY" in r_ls.stdout
+    assert "top-secret-val" not in r_ls.stdout
+    r_rm = run_cli(sandbox, "secrets", "delete", "TEST_API_KEY", "-y")
+    assert r_rm.returncode == 0
+
+    r_hls = run_cli(sandbox, "hooks", "ls")
+    assert r_hls.returncode == 0, f"rc={r_hls.returncode}: {r_hls.stderr}"
+    r_dis = run_cli(sandbox, "hooks", "disable", "probe-hook")
+    assert r_dis.returncode == 0
+    r_ena = run_cli(sandbox, "hooks", "enable", "probe-hook")
+    assert r_ena.returncode == 0
+
+
+def test_plugin_cli_install_enable_disable_uninstall(sandbox) -> None:
+    """C21 `plugin install/list/enable/disable/uninstall` 离线全周期操作示例插件。"""
+    example = Path(__file__).resolve().parents[2] / "zhuye-agent" / "plugins" / "plugin-demo"
+    if not example.is_dir():
+        pytest.skip("示例插件目录不存在")
+
+    r_inst = run_cli(sandbox, "plugin", "install", str(example))
+    assert r_inst.returncode == 0, f"rc={r_inst.returncode}: {r_inst.stderr}"
+
+    r_ena = run_cli(sandbox, "plugin", "enable", "demo@inline")
+    assert r_ena.returncode == 0, f"rc={r_ena.returncode}: {r_ena.stderr}"
+
+    r_ls = run_cli(sandbox, "plugin", "list")
+    assert r_ls.returncode == 0
+    assert "demo@inline" in r_ls.stdout
+
+    r_dis = run_cli(sandbox, "plugin", "disable", "demo@inline")
+    assert r_dis.returncode == 0
+
+    r_rm = run_cli(sandbox, "plugin", "uninstall", "demo@inline", "-y")
+    assert r_rm.returncode == 0

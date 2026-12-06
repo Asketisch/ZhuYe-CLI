@@ -34,23 +34,28 @@
 无子命令默认启动 TUI。常用参数(完整列表见 `zhuye-cli --help`):
 
 ```bash
-zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
+zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
+            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # 示例
-zhuye-cli --prompt "帮我重构这个模块"  # 直接带 prompt 启动
-zhuye-cli --resume sess_abc123     # 恢复指定 session
-zhuye-cli -c                       # 继续上一次会话
-zhuye-cli -r 2                     # 恢复最近第 2 个 session
-zhuye-cli --plan-mode              # 以 Plan mode 启动
-zhuye-cli --full-auto              # 完全托管模式(Bubble,非高危自动放行;别名 --yolo)
-zhuye-cli --fullscreen             # 全屏模式(备用屏;也可用 ZHUYE_CLI_FULLSCREEN=1)
-zhuye-cli --cwd /path/to/project   # 指定工作目录
+zhuye-cli --prompt "帮我重构这个模块"       # 直接带 prompt 启动
+zhuye-cli --agent reviewer --prompt "审查当前分支"  # 指定 agent 档案与首轮任务
+zhuye-cli --prompt-profile concise         # 启用会话 prompt-profile 层
+zhuye-cli -i ./diagram.png --prompt "分析图" # 附加图片启动
+zhuye-cli --plugin ./my-plugin             # 加载本地插件目录
+zhuye-cli --resume sess_abc123             # 恢复指定 session
+zhuye-cli -c                               # 继续上一次会话
+zhuye-cli -r 2                             # 恢复最近第 2 个 session
+zhuye-cli --plan-mode                      # 以 Plan mode 启动
+zhuye-cli --full-auto                      # 完全托管模式(Bubble,非高危自动放行;别名 --yolo)
+zhuye-cli --fullscreen                     # 全屏模式(备用屏;也可用 ZHUYE_CLI_FULLSCREEN=1)
+zhuye-cli --cwd /path/to/project           # 指定工作目录
 ```
 
-带子命令(`session` / `traces`)走 headless 路径,执行完即退出,用法见
-README 的「CLI 子命令」一节。
+带子命令(`exec` / `serve` / `session` / `traces` / `plugin` / `task` 等 23 组)走 headless 路径,
+执行完即退出,用法见 README 的「CLI 子命令」一节或 `zhuye-cli <subcommand> --help`。
 
 ## 3. 环境变量
 
@@ -61,6 +66,7 @@ README 的「CLI 子命令」一节。
 | `ZHUYE_HOME` | 数据目录,默认 `~/.zhuye` |
 | `ZHUYE_CLI_FULLSCREEN` | `=1` 时启用全屏备用屏模式(等价 `--fullscreen`) |
 | `ZHUYE_SANDBOX_OS_LEVEL` | `=1` 时启用 OS 级沙箱(macOS Seatbelt / Linux Landlock) |
+| `ZHUYE_MCP_ELICITATION_TTL_SECS` | MCP elicitation 交互挂起超时阈值(秒,默认 `300`,超时自动 `cancel` 回执) |
 | `RUST_LOG` | 日志过滤,默认 `warn,zhuye=info` |
 
 ## 4. config.toml 常用节

@@ -1,28 +1,45 @@
 # AGENTS.md — cli/(headless 子命令)
 
-> **何时读我**:改 headless 子命令(session / traces / discussion / security /
-> workspace / preference)或 `src/bin/main.rs` 的 clap 路由之前,先读本篇。
+> **何时读我**:改 headless 子命令(共 23 组:`exec` / `serve` / `login` / `init` / `mcp` /
+> `config` / `secrets` / `doctor` / `models` / `plugin` / `skill` / `lsp` / `hooks` / `task` /
+> `pipeline` / `session` / `traces` / `workspace` / `discussion` / `security` / `preference` /
+> `update` / `version`)或 `src/bin/main.rs` 的 clap 路由之前,先读本篇。
 
 ## 模块概述
 
 headless 子命令实现:执行完即退出,不进 TUI。**只走 submodule 公开 API**
-(zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-protocol / zhuye-fs /
-zhuye-discussion / zhuye-integration / zhuye-memory / zhuye-config),不依赖 `tui_core`(渲染层与
-headless 无关)。`src/bin/main.rs` 是 thin binary:clap 路由,无子命令 → TUI,
-子命令 → 本模块。
+(zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline /
+zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry /
+zhuye-stream / zhuye-protocol / zhuye-fs / zhuye-discussion / zhuye-integration / zhuye-memory /
+zhuye-config),不依赖 `tui_core`(渲染层与 headless 无关)。`src/bin/main.rs` 是 thin binary:
+clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`serve`/`skill`/`version`)。
 
 ## 核心文件导航
 
 | 文件 | 职责 |
 |---|---|
-| `cli/mod.rs` | 子命令模块声明与公共约定(参照 headless 侧实现) |
+| `cli/mod.rs` | 子命令模块声明(18 个子模块)与公共约定 |
+| `cli/util.rs` | 通用 CLI 辅助(`truncate_chars` 等) |
+| `cli/config.rs` | `config` 子命令:show / get / set / unset / edit / doctor |
+| `cli/doctor.rs` | `doctor` 环境诊断与 `--dump-config` 脱敏配置导出 |
+| `cli/hooks.rs` | `hooks` 子命令:ls / disable / enable(共享 disabled 状态持久化) |
+| `cli/init.rs` | `init` 初始化工作区 `AGENTS.md` |
+| `cli/login.rs` | `login` 凭证交互引导与 API Key 校验 |
+| `cli/lsp.rs` | `lsp` 子命令:list(ls) / status |
+| `cli/mcp.rs` | `mcp` 子命令:add / remove / ls / status / registry / test / auth |
+| `cli/models.rs` | `models` 子命令:列出与检查可用模型目录 |
+| `cli/pipeline.rs` | `pipeline` 子命令:run / team(DAG 多阶段流水线) |
+| `cli/plugin/{mod,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(install/ls/show/enable/disable/uninstall/marketplace) |
+| `cli/secrets.rs` | `secrets` 子命令:set / list / delete(走 `zhuye_secrets`) |
+| `cli/task.rs` | `task` 与 `task team` CRUD(`TaskManager` + 团队同步) |
+| `cli/update.rs` | `update` 自更新检查与执行 |
 | `cli/session.rs`(约 1.1K 行) | `session` 子命令:ls / show / rm / fork / rename / export / stats / search(消费 zhuye-rollout 索引与统计) |
 | `cli/traces.rs` | `traces` 子命令:ls / show / spans(zhuye-telemetry 读取) |
-| `cli/discussion.rs` | `discussion run`:转发 `zhuye_discussion::cli::run` |
+| `cli/discussion.rs` | `discussion` 子命令:run / ls(`zhuye_discussion`) |
 | `cli/security.rs` | `security audit`:转发 `zhuye_integration::security_scan` |
-| `cli/workspace.rs` | `workspace clone`:git clone 辅助 |
+| `cli/workspace.rs` | `workspace` 子命令:clone / ls |
 | `cli/preference.rs` | `preference` 子命令:ls / accept / reject / forget(zhuye-memory PreferenceStore,F19 审批门用户侧) |
-| `src/bin/main.rs` | clap 路由与各入口的 runtime 选择 |
+| `src/bin/main.rs` | clap 路由(全部 23 组子命令)、`exec`/`serve`/`skill`/`version` 直通与各入口 runtime 选择 |
 
 ## 本地契约 / 同步点
 
@@ -35,9 +52,11 @@ headless 无关)。`src/bin/main.rs` 是 thin binary:clap 路由,无子命令 �
    subprocess + json 解析),参数面在 `tests/rust/cli_modules.sh` /
    `cli_core.sh` —— 新增 / 改子命令的参数与输出,两处都要同步。
 4. **runtime 选择**(细节单点见 [crate 篇](../../AGENTS.md) 契约 5):TUI 路径
-   `current_thread`;`discussion` 例外必须多线程 `Runtime::new()`
-   (`src/bin/main.rs` 入口路由,跨 task 等待,current_thread 死锁)。新增 headless
-   入口按是否跨 task 等待对号入座。
+   `current_thread`;`exec` 与 `serve` 自建内部 tokio runtime,**外层严禁包裹**
+   `block_on_cli`(`src/bin/main.rs` 顶层分支直接同步调用并映射到 exit code);
+   `discussion` 例外必须多线程 `Runtime::new()`(`src/bin/main.rs` 入口路由,跨 task
+   等待,current_thread 死锁);其余 `cli::*` 异步入口通过单线程 `block_on_cli` 执行。
+   新增 headless 入口按是否自建 runtime 或跨 task 等待对号入座。
 5. 新增子命令同步面:README 的 CLI 子命令章节 + C 组用例 + 参数面脚本 +
    `tests/COVERAGE.md` §3(CLI 子命令清单)。
 6. **v1.12 子会话血缘标注**:`session ls` 以 `↳` 前缀标注带

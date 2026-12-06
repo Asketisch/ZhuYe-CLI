@@ -152,7 +152,7 @@ async fn handle_reload(
     ui_tx: &tokio::sync::mpsc::UnboundedSender<crate::adapter::UiEvent>,
     deps: &ConfigReloadDeps,
 ) -> Result<(), String> {
-    let sections_changed = diff_sections(old_cfg, new_cfg);
+    let sections_changed = old_cfg.diff(new_cfg).section_names();
     // 拦截渠道容量为 4：`zhuye_exec::handle_reload` 单轮最多发送 SessionConfigured + ConfigReloaded 两帧，
     // 有界缓冲可防止在 `handle_reload` 返回前阻塞；待其返回后立即在当前函数全量排空。
     let (intercept_tx, mut intercept_rx) = tokio::sync::mpsc::channel(4);
@@ -260,12 +260,9 @@ mod tests {
     use super::*;
 
     /// 与 `zhuye_exec::handle_reload` 保持同一 5 段模型池重建门控契约（供回归单测校验）。
-    fn registry_cfg_changed(old: &ZhuyeConfig, new: &ZhuyeConfig) -> bool {
-        old.model_group != new.model_group
-            || old.active != new.active
-            || old.model != new.model
-            || old.context_windows != new.context_windows
-            || old.model_discovery != new.model_discovery
+    /// 热重载判断是否需要重建 `ModelRegistry`(委托上游 `ZhuyeConfig::diff`)。
+    pub(crate) fn registry_cfg_changed(old: &ZhuyeConfig, new: &ZhuyeConfig) -> bool {
+        old.diff(new).affects_model_registry()
     }
 
     fn cfg_with_model(model: &str) -> ZhuyeConfig {

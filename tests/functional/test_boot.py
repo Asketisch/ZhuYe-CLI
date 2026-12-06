@@ -300,3 +300,36 @@ def test_full_auto_starts_in_bubble_mode(tui) -> None:
         rc = s.quit(timeout=10)
         assert rc == 0, f"退出码应为 0,实际 {rc}"
         assert not s.has_panic(), f"退出时不应 panic:\n{s.raw_output()[-800:]}"
+
+
+def test_tui_startup_agent_prompt_and_profile(tui, mock_script) -> None:
+    """B17 `--agent` + `--prompt-profile` + `--prompt` 启动首轮自动提交并反映活跃 agent。"""
+    from tui_pty import text_reply
+
+    script = mock_script([text_reply("B17_INIT_REPLY")] * 6)
+    with tui(
+        args=["--agent", "reviewer", "--prompt-profile", "auto", "--prompt", "B17 initial prompt"],
+        script=script,
+    ) as s:
+        s.wait_text("▶ B17 initial prompt", timeout=20)
+        s.wait_text("B17_INIT_REPLY", timeout=20)
+        s.type_text("/agent")
+        s.key("enter")
+        s.wait_text("/agent: active = 'reviewer'", timeout=15)
+        assert not s.has_panic()
+
+
+def test_tui_invalid_image_flag_fails_fast(sandbox: Sandbox) -> None:
+    """B18 非法 `--image` 路径在进 TUI 前快速失败退出。"""
+    from tui_pty import TuiSession
+
+    with TuiSession(
+        sandbox,
+        args=["--image", "/nonexistent/missing.png"],
+        cols=100,
+        rows=30,
+    ) as s:
+        rc = _await_exit(s)
+        assert rc is not None and rc != 0, f"非法 --image 应非 0 退出,实际 {rc}"
+        raw = s.raw_output()
+        assert "missing.png" in raw or "读取图片失败" in raw, f"错误信息应提及坏图片路径:\n{raw[-500:]}"

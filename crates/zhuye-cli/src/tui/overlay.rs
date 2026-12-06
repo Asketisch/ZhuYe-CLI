@@ -254,10 +254,10 @@ pub(crate) fn open_theme_picker(state: &mut UiState, highlight_name: Option<&str
     state.overlay = Some(LocalOverlay::ThemePicker(picker));
 }
 
-/// 打开 `/skills` 技能中心选择器。
+/// 打开 `/skills` 技能中心选择器（优先读取共享 `SkillsCatalog` + 内置参考技能）。
 pub(crate) fn open_skills_hub(state: &mut UiState) {
     state.overlay = Some(LocalOverlay::SkillsHub(
-        crate::picker::skills_hub::populate(),
+        crate::picker::skills_hub::populate_from_catalog(state.skills_catalog.as_deref()),
     ));
 }
 
@@ -304,14 +304,21 @@ pub(crate) fn refresh_checkpoint_overlay(state: &mut UiState) {
 
 /// 打开 `/fork` user prompt 选择浮层。
 pub(crate) fn open_fork_select(state: &mut UiState) {
+    let _ = open_fork_select_with_name(state, None);
+}
+
+/// 打开 `/fork` user prompt 选择浮层，并附带可选目标分支名；若暂无用户消息则返回 `false`。
+pub(crate) fn open_fork_select_with_name(state: &mut UiState, branch_name: Option<String>) -> bool {
     use crate::picker::fork_rewind::{ForkRewindMode, populate_from_history};
-    let Some(overlay) = populate_from_history(&state.history, ForkRewindMode::Fork) else {
+    let Some(mut overlay) = populate_from_history(&state.history, ForkRewindMode::Fork) else {
         state.history.push(UiHistoryItem::Notice(
             "/fork: no user prompts to fork from yet.".into(),
         ));
-        return;
+        return false;
     };
+    overlay.fork_branch_name = branch_name;
     state.overlay = Some(LocalOverlay::ForkRewind(overlay));
+    true
 }
 
 /// 打开 `/rewind` user prompt 选择浮层。

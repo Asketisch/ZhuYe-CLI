@@ -145,7 +145,23 @@ pub struct LoopState {
     pub next_fire: Instant,
 }
 
-/// 引擎驱动的五类挂起交互态（层 C）。
+/// v1.x:MCP Elicitation 挂起交互态（服务端表单填写或 URL 授权引导）。
+///
+/// 由 `EventMsg::McpElicitation` 写入 `PendingInteractions::mcp_elicitation`，
+/// 用户按 y/Enter/d/Esc 或逐字段提交后回送 `Op::McpElicitationResponse`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpElicitationPendingState {
+    pub request_id: String,
+    pub server: String,
+    pub message: String,
+    pub kind: zhuye_protocol::McpElicitationKind,
+    /// `Form` 模式下当前正在填写的字段下标。
+    pub current_field: usize,
+    /// `Form` 模式下已采集到的 `{field.name: Value}` 映射。
+    pub answers: serde_json::Map<String, serde_json::Value>,
+}
+
+/// 引擎驱动的六类挂起交互态（层 C）。
 ///
 /// 与本地互斥浮层 [`LocalOverlay`] 正交并存：审批/plan 请求挂起期间，
 /// 用户仍可按 `Ctrl+T` 打开只读 transcript 查上下文再做决策。
@@ -161,6 +177,8 @@ pub struct PendingInteractions {
     pub question: Option<QuestionPromptState>,
     /// 自由文本询问输入捕获状态（`ask_user`）。
     pub ask_user: Option<AskUserPendingState>,
+    /// MCP server 发起的交互式表单 / 链接请求（`mcp_elicitation`）。
+    pub mcp_elicitation: Option<McpElicitationPendingState>,
 }
 
 impl PendingInteractions {
@@ -197,17 +215,24 @@ impl PendingInteractions {
         {
             self.ask_user = None;
         }
+        if self
+            .mcp_elicitation
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id)
+        {
+            self.mcp_elicitation = None;
+        }
     }
 
     /// 正常回合边界（非后台自动唤醒）：清回合内单步挂起态（approval / question / ask_user），
-    /// 保留可能跨回合挂起的 `plan_approval` / `plan_enter_request`。
+    /// 保留可能跨回合挂起的 `plan_approval` / `plan_enter_request` 与后台 `mcp_elicitation`。
     pub fn clear_turn_scoped(&mut self) {
         self.approval = None;
         self.question = None;
         self.ask_user = None;
     }
 
-    /// 回合中止（`TurnAborted`）：无条件清全部五类挂起态。
+    /// 回合中止（`TurnAborted`）：无条件清全部挂起态。
     ///
     /// 上游 `PlanApprovalGate::cancel` / `cancel_all` 不会补发 `InteractionResolved`，
     /// 若只清三项会导致 `plan_approval` / `plan_enter_request` 永久孤悬。
@@ -215,6 +240,7 @@ impl PendingInteractions {
         self.clear_turn_scoped();
         self.plan_approval = None;
         self.plan_enter_request = None;
+        self.mcp_elicitation = None;
     }
 
     /// 权限模式切换（`PermissionModeChanged`）：同步清理进入 plan 与退出 plan 的待决条。
@@ -495,6 +521,16 @@ pub struct UiState {
     pub(crate) split_feeds: crate::views::split_view::SplitFeedRegistry,
     /// F49:`/split` 当前快照注册表；是否展示由 `overlay: Some(LocalOverlay::Split(_))` 单一决定。
     pub(crate) bg_tasks: Vec<BackgroundTaskView>,
+    /// 当前会话激活的 agent 定义名（默认 `"default"`，或由 `--agent` 指定）。
+    pub agent_name: String,
+    /// 共享 skills 目录（bootstrap 期扫描，供 `/skills` overlay 与重载读取）。
+    pub skills_catalog: Option<std::sync::Arc<zhuye_skills::SkillsCatalog>>,
+    /// 共享记忆 store（供 `/memories` 命令查看各 scope 与条目）。
+    pub memory_store: Option<std::sync::Arc<dyn zhuye_memory::MemoryStore>>,
+    /// 共享 Hook 引擎（供 `/hooks` 查看活跃状态与开关控制）。
+    pub hook_engine: Option<std::sync::Arc<zhuye_hooks::HookEngine>>,
+    /// `/title` 设置的自定义终端窗口标题（`None` 时按 model/mode/git 自动生成）。
+    pub custom_title: Option<String>,
 }
 
 /// 后台任务运行态（镜像 `zhuye_protocol::BackgroundTaskStatusMirror`）。
@@ -863,6 +899,11 @@ impl Default for UiState {
             loop_state: None,
             split_feeds: crate::views::split_view::SplitFeedRegistry::default(),
             bg_tasks: Vec::new(),
+            agent_name: "default".to_string(),
+            skills_catalog: None,
+            memory_store: None,
+            hook_engine: None,
+            custom_title: None,
         }
     }
 }

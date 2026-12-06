@@ -10,7 +10,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use crate::events::UiState;
 use crate::history_render::statusline;
 use crate::views::interaction_widgets::{
-    approval_block_height, ask_user_bar_height, question_panel_height,
+    approval_block_height, ask_user_bar_height, mcp_elicitation_block_height, question_panel_height,
 };
 
 /// 底部视口从上到下的各槽行高。
@@ -21,6 +21,7 @@ pub(crate) struct BottomStackLayout {
     pub approval_h: u16,
     pub question_h: u16,
     pub ask_user_h: u16,
+    pub mcp_elicitation_h: u16,
     pub composer_h: u16,
     pub status_h: u16,
 }
@@ -50,6 +51,12 @@ impl BottomStackLayout {
         } else {
             0
         };
+        let mcp_elicitation_h = state
+            .pending
+            .mcp_elicitation
+            .as_ref()
+            .map(mcp_elicitation_block_height)
+            .unwrap_or(0);
         let composer_h = state.composer.desired_height(width);
         let status_h = statusline::hud_height(screen_height);
 
@@ -59,6 +66,7 @@ impl BottomStackLayout {
             approval_h,
             question_h,
             ask_user_h,
+            mcp_elicitation_h,
             composer_h,
             status_h,
         }
@@ -71,6 +79,7 @@ impl BottomStackLayout {
             .saturating_add(self.approval_h)
             .saturating_add(self.question_h)
             .saturating_add(self.ask_user_h)
+            .saturating_add(self.mcp_elicitation_h)
             .saturating_add(self.composer_h)
             .saturating_add(self.status_h)
     }
@@ -84,6 +93,7 @@ impl BottomStackLayout {
     pub(crate) fn below_approval_height(&self) -> u16 {
         self.status_h
             .saturating_add(self.composer_h)
+            .saturating_add(self.mcp_elicitation_h)
             .saturating_add(self.ask_user_h)
             .saturating_add(self.question_h)
     }
@@ -98,6 +108,7 @@ impl BottomStackLayout {
                 Constraint::Length(self.approval_h),
                 Constraint::Length(self.question_h),
                 Constraint::Length(self.ask_user_h),
+                Constraint::Length(self.mcp_elicitation_h),
                 Constraint::Length(self.composer_h),
                 Constraint::Length(self.status_h),
             ])
@@ -115,6 +126,7 @@ impl BottomStackLayout {
                 Constraint::Length(self.approval_h),
                 Constraint::Length(self.question_h),
                 Constraint::Length(self.ask_user_h),
+                Constraint::Length(self.mcp_elicitation_h),
                 Constraint::Length(self.composer_h),
                 Constraint::Length(self.status_h),
             ])

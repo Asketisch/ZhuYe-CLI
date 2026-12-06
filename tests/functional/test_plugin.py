@@ -27,14 +27,15 @@ from pathlib import Path
 
 import pytest
 
-from tui_pty import ROOT
+from tui_pty import ROOT, ZHUYE_CLI_BIN
 
-# submodule 构建出的 zhuye-cli(bin 名是 `zhuye`(烛夜更名后))。
+# 优先使用本仓产物 `zhuye-cli`（已直接内置完整 `plugin` 子命令），回退到 submodule 构建的 `zhuye`。
 _CLI_CANDIDATES = [
+    ZHUYE_CLI_BIN,
     ROOT / "zhuye-agent" / "target" / "release" / "zhuye",
     ROOT / "zhuye-agent" / "target" / "debug" / "zhuye",
 ]
-_EXAMPLE_PLUGIN = ROOT / "zhuye-agent" / "examples" / "plugin-demo"
+_EXAMPLE_PLUGIN = ROOT / "zhuye-agent" / "plugins" / "plugin-demo"
 
 
 def _find_cli() -> Path | None:

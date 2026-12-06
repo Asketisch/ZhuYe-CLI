@@ -17,13 +17,13 @@
 
 | 层 | 位置 | 测谁 | 依赖 SDK? | 规模 |
 |---|---|---|---|---|
-| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 263 条(收集;差分场景 4 条未配双二进制时 SKIP) |
+| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 274 条(收集;270 通过,仅差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
-| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 18 个二级子命令(分属 6 个顶层子命令)的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 133 断言 |
+| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 全量 23 组 headless 子命令与 TUI 启动参数的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 163 断言(98 + 65) |
 | 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清什么 / 保留什么;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 18 断言 |
-| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出的**语义**(列结构、预览条数、统计口径) | ❌ | 16 条 |
+| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出与状态的**语义**(列结构、预览条数、统计口径、config/task/doctor/secrets/hooks/plugin CRUD) | ❌ | 21 条 |
 | **TUI 版本差分层** | `tests/functional/test_differential.py` | baseline/candidate 两个真二进制在同一 mock 场景下的**行为语义对比**(rollout / 副作用 / 屏幕标记 / panic);纯比较器自测始终运行,真实差分需 ZHUYE_DIFF=1 | ❌ | 自测 6 条 + 差分场景 3 条 + 跨版本恢复 1 条 |
-| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`9332aa9` 接线后 git 三件套本地单测随实现移入 submodule(由 `zhuye-git` 自带测试承接),e8b04b3 批新增 routing_status ×2 / bootstrap_wiring ×3 / conversion ×1 / traces ×1 / lib ×1 / config_reload ×1(并改写 1 条),d3a8be1 批新增 conversion ×2 / adapter ×2 / tasks_pager ×1 / tui ×1 / bootstrap_wiring ×1 | — | 1529 条通过 / 18 条 ignored(共 1547 条 lib,不含 vendored) |
+| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`611b20c` 批新增 config_reload / tui_args / bootstrap / skills_hub / fork_rewind / slash_exec / conversion / layout / mcp_elicitation 与 `cli::*` 等单测 | — | 1628 条通过 / 19 条 ignored(共 1647 条 lib,另有 bin 1 + 集成 47) |
 | live 端到端 | `tests/live/` | 真实 LLM + 真实工具(L 组 4 条 + F 组 139 条) | — | 手动跑 |
 | 双轨全链路演练 | `tests/e2e_gateway/` + `tests/live/cli_e2e.sh` + `cli_e2e_scenarios/` | 真实 HTTP/SSE Wire(网关轨 `ZHUYE_E2E_GATEWAY=1` 零 token 进 CI + 真模型轨 `ZHUYE_LIVE=1`)覆盖 TUI 与 6 大 Headless CLI 全链路 | — | 8 组 20 场景 |
 
@@ -45,12 +45,12 @@
 
 | 能力域 | 能力覆盖层 | CLI 参数面 | 覆盖自审 |
 |---|---|---|---|
-| 启动 / 渲染锚点 / 退出生命周期 / 全屏模式 / model 解析 | B1–B15 | cli_core(`--help`/`--version`) | — |
-| slash 命令面(87 条命令) | S1–S11 | — | ✅ 全覆盖门禁 |
+| 启动 / 渲染锚点 / 退出生命周期 / 全屏模式 / model 解析 / 启动参数齐备 | B1–B18 | cli_core(`--help`/`--version`/TUI 参数互斥) | — |
+| slash 命令面(87 条命令) | S1–S12 | — | ✅ 全覆盖门禁 |
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
 | 对话轮次 / 流式 / 工具 / 统计 / 后台任务 | T1–T20(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
-| headless CLI 语义 | C1–C16(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`) | cli_modules(traces) | — |
+| headless CLI 语义 | C1–C21(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin) | cli_core + cli_modules(23 组子命令参数面) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
 | 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入 / AGENTS.md / 自定义命令) | W1–W19(W17 preference 注入循环;W18 `AGENTS.md`;W19 `.zhuye/commands`) | — | — |
@@ -62,6 +62,7 @@
 | F19 个性化装配(指针 2eb2937:`M4Deps` persona 三字段(`[active].persona` 默认开 / persona.toml 工作区优先 / `$ZHUYE_HOME/preferences.json`)+ `zhuye_exec::PreferenceTool` 注册 + explorer 兜底空串按子代理模型解析;引擎侧语义在 zhuye-memory / zhuye-core,本仓只装配) | 功能层:T12 / T13(persona 注入与关闭)、W17(observe 审批→pending 不注入→accept 同会话注入,trace 落盘锚点)、C13–C15(preference CLI 门) | cli_core(preference 参数面) | — |
 | Plugin v2 / Model Routing / Smart Switch / 后台驱动全量对齐(指针 e8b04b3:`bootstrap_plugins_v2` + `ModelRoutingPlugin` + 9 类钱包 `QuotaSource` + `SmartSwitchController` 轮询 + `GroupDrained` + `--full-auto` + `/compact <focus>` + `AGENTS.md` + `user_commands` + `CronTool`/`goal-queue`/`ActivityLogger`/`CrossSessionRecall`/`spawn_autopilot_driver`/`spawn_memory_consolidation_task` + `config_reload.rs` 全量对齐 + `[telemetry].dir`) | 功能层:B16(`--full-auto`)、S9(`/compact <focus>`)、S10(`/status` 路由摘要)、W18(`AGENTS.md`)、W19(`.zhuye/commands`)、H8(402 钱包 failover)、H9(v2 分级路由与禁用门控)、C16(`traces ls [telemetry].dir`);Rust 单测 10 条 | cli_core(`--full-auto` 参数与互斥) | — |
 | Background Watch 后台监控与残留对账收口(指针 d3a8be1:`BackgroundWatchPlugin` + `BackgroundTaskUpdated` + `Op::KillBackgroundTask` + `/ps`·`/stop`·`/clean`·`/tasks` Background 分区 + `with_approval_context` + resume `last_prompt_snapshot`/`recovered_tool_executions`/`unsettled_inputs` + `SideChannelDriver` & `/side`/`/btw`) | 功能层:S11(`/side` 旁路)、T17(`background-watch` 自动唤醒 + `/ps` + `/tasks`)、T18(`/stop` 终止)、T19(`disabled_plugins=["background-watch"]`)、T20(`background_wait`);Rust 单测 7 条 | — | — |
+| Submodule 全功能同步接线(指针 `611b20c`:`zhuye_session` 引导委托、`old.diff(new)` 热重载、23 组 headless 子命令、`TuiArgs` `--agent`/`--prompt-profile`/`-i`/`--plugin`、`/memories`/`/agent`/`/debug-config`/`/title`/`/hooks`/`/skills reload`/`/fork <name>`/`/rewind` `to_turn_id`/`/side ls\|cancel`、MCP elicitation `Link`/`Form` 交互与 TTL、`PermissionBubble`/`CollabMessage` Notice) | 功能层:B17–B18、S12、C17–C21、G1–G4(`plugins/plugin-demo`)；Rust 单测(`tui_args`/`bootstrap`/`skills_hub`/`fork_rewind`/`slash_exec`/`conversion`/`layout`/`mcp_elicitation`/`cli::*`) | cli_core(98 断言)+ cli_modules(65 断言) | ✅ 零差集门禁 |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -90,6 +91,8 @@
 | B14 | `model = "free"` 且 `[model_discovery] enabled = false` | 非 0 退出 + 错误含 `model_discovery` / `free` |
 | B15 | 静态 model 走原路径不回归 | 正常启动 + HUD 显示 `anthropic/claude-test-model` |
 | B16 | `--full-auto` 启动模式(指针 e8b04b3) | `--full-auto` 进入完全托管模式(`PermissionMode::Bubble`),HUD 渲染 `[bubble]` |
+| B17 | `--agent` 与 `--prompt-profile`(指针 `611b20c`) | `--agent`/`--prompt-profile` 激活指定档案/提示词层,首回合系统提示与运行态状态生效 |
+| B18 | `-i`/`--image` 与 `--plugin`(指针 `611b20c`) | 非法图片格式快速失败,合法 `-i <img.png>` 附图启动或挂载 composer;`--plugin <dir>` 额外加载插件 |
 
 ### S 组 slash 命令面(`test_slash.py`,**数据驱动全量矩阵**)
 
@@ -102,31 +105,32 @@
 
 | 类别 | 行数(macOS 视口) | 运行时表现 | 断言 |
 |---|---|---|---|
-| `wired` | 42(对应 40 条命令) | 有真实行为 | 屏幕出现指定文本(且不含占位提示) |
-| `placeholder` | 13 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
+| `wired` | 46(对应 43 条命令) | 有真实行为 | 屏幕出现指定文本(且不含占位提示) |
+| `placeholder` | 9 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
 | `unrecognized` | 5 | 命令未被识别,提交被拒收并给出 Notice | 屏幕出现 `Unrecognized command '/<cmd>'` + 原文留在框内(D2 已修) |
-| `panel` | 17 | 打开弹层 | 面板标题出现 |
+| `panel` | 18 | 打开弹层 | 面板标题出现 |
 | `exit` | 2 | 退出 TUI | 退出码 0 |
 
-另有 11 条独立用例:命令弹窗列出 / 过滤 / 未知命令拒收 Notice 与保草稿(D2 已修)/
+另有 12 条独立用例:命令弹窗列出 / 过滤 / 未知命令拒收 Notice 与保草稿(D2 已修)/
 `/prompt` 选择器可选层存默认 / `/mode` 切权限模式 / 含 `/` 的名字不按命令解析 /
 行首空格两项校验(含 Q2b 收严 `/clear` 按普通文本提交)/ `/compact <focus>` 附加聚焦指示 /
 `/status` 展示 `routing: model-routing=… · smart-switch=… · coordinator=…` 与 `background: watch=… · active=…` 摘要 /
-`/side <message>` 旁路启动与完成通知(不伪造主线程 User 对话条目)。
+`/side <message>` 旁路启动与完成通知(不伪造主线程 User 对话条目)/
+**S12** 新转正带参命令(`/memories session`、`/title` 自定义与重置、`/skills reload`、`/debug-config` 关闭)。
 
-**关键机制(Phase 3b 单一事实源 + 死命令转正后)**:
+**关键机制(Phase 3b 单一事实源 + 611b20c 扩展转正)**:
 
 1. **单一事实源注册表 + 唯一解析与执行边界**。全部 77 条独立命令(含别名共 87 个字面量；
    原 `/ref` 与 `/rm-session` 已合并为 `/mention` 与 `/delete` 的别名)声明于
    `crates/zhuye-cli/src/slash/registry.rs::SLASH_REGISTRY`,经 `parse_slash` 唯一解析、
    由 `tui/slash_exec.rs::execute_slash` 单一穷举执行。
-2. **D 类 10 条历史实现命令与 S6 命令全面转正**。`/version` `/doctor` `/history` `/files`
-   `/branch` `/image` `/img` `/checkpoint` `/traces` `/think` `/thinking` `/retry` 与 S6 的
-   `/ide` `/keymap` `/skills` `/mcp` `/review` `/rename` `/new` `/archive` `/delete` `/resume`
-   `/fork` `/init` `/copy` `/raw` `/mention` `/statusline` `/theme` `/personality` 已全部接线;
-   仅余 13 条明确未实现的选项为 `CommandStatus::Unimplemented`(输出 `尚未接入分发`),
+2. **S6 与历史死命令持续转正**。除已有转正命令外,`611b20c` 批再将 `/memories`、`/agent`、
+   `/hooks [ls|enable|disable]`、`/title [title|reset]` 转为 `wired`,将 `/debug-config`
+   转为 `panel`(`popup_visible: false`,直输打开脱敏配置分页面板),并补齐 `/skills reload`、
+   `/fork <name>`、`/side ls|cancel` 与 `/rewind` 精确 `to_turn_id`;
+   仅余 **9** 条明确未实现的选项为 `CommandStatus::Unimplemented`(输出 `尚未接入分发`),
    5 条平台/特性门控隐藏命令(`/apps` `/rollout` `/test-approval` `/setup-default-sandbox`
-   `/sandbox-add-read-dir`,Linux 上另含 `/app`)在不可见平台落 `unrecognized` 拒收。
+   `/sandbox-add-read-dir`)在默认平台落 `unrecognized` 拒收。
 3. **跨 OS 可见性与 `/model` 防假绿**。`/app` 按 `macos_or_windows` 门控(Linux 为 `unrecognized`);
    `/sandbox-add-read-dir` 按 `WindowsOnly` 门控(MATRIX 分平台声明:Windows 上可见但未接入
    → `placeholder` 占位,非 Windows 上不注册 → `unrecognized`;该分平台行由覆盖自审在
@@ -232,6 +236,11 @@
 | C14 | `preference accept` 未知 key(F19) | `no-op` + 退出 0 + **不写盘** |
 | C15 | `preference` 状态机循环(F19) | seeded 库 `ls` 表列 pending → `reject` 翻 rejected → `forget` 删除 → 回空库占位句(种子形态 = `PreferenceStore` 的 `{"prefs": {…}}` 映射) |
 | C16 | `traces ls` 遵循 `[telemetry].dir`(指针 e8b04b3) | `config.toml` 配自定义 `[telemetry].dir` 后 `traces ls` 从该目录读取 trace 而不写死默认目录 |
+| C17 | `config show/set/unset/doctor` 往返(指针 `611b20c`) | 无效 config / set → show 反映写入值 → unset 恢复 |
+| C18 | `task` 与 `task team` CRUD 往返(指针 `611b20c`) | `task create --subject …` 输出 `#1` 并入 `task ls`;`task team create <name>` 落盘并入 `task team ls` |
+| C19 | `doctor --dump-config` / `pipeline` / `mcp registry ls` | `doctor --dump-config` 输出 JSON 且严禁泄漏明文 `api_key`;`pipeline team --help` 与 `mcp registry ls` 离线可用 |
+| C20 | `secrets` 与 `hooks` 状态往返 | `secrets set/list/delete` 不泄漏明文值;`hooks ls/disable/enable` 状态持久化往返 |
+| C21 | `plugin install/enable/list/disable/uninstall` 全周期 | 针对 `zhuye-agent/plugins/plugin-demo`(`demo@inline`)完成离线全周期管理 |
 
 ### K 组 键盘交互(`test_keys.py`)
 
@@ -313,8 +322,8 @@
 | G5 | 门控插件默认态零变化(上游 8da90e5) | 空 `[plugins]` 下 `tool_search` 命中 `web_search [builtin]`(默认开 + 升级零影响) |
 | G6 | `disabled_plugins` = 注册门控 | `[plugins].disabled_plugins = ["web-search"]` 后 `tool_search` 报 `No tools matched`,直调报 `tool not found`(区别于可见性过滤与缺 key 执行错误) |
 
-> 前置:G1–G4 依赖 submodule 构建出的 `zhuye` CLI(用于安装示例插件),
-> 缺失则 SKIP;G5 / G6 只依赖本仓二进制 + mock provider,恒跑。
+> 前置:G1–G4 优先使用本仓产物 `zhuye-cli`(已直接内置完整 `plugin` 子命令,回退 submodule
+> `zhuye`)安装 `zhuye-agent/plugins/plugin-demo`,全 6 条在默认套件恒跑通过;G5 / G6 测门控插件。
 
 ### U 组 测试设施自身(`test_pty_helpers.py`)
 
@@ -356,30 +365,28 @@
 
 ---
 
-## 3. CLI 子命令(18 个二级子命令,分属 6 个顶层子命令,不含 help)
+## 3. CLI 子命令(全量 23 组 headless 子命令,对齐引擎 CLI)
 
 | 子命令 | 参数矩阵(bash) | 语义断言(Python) |
 |---|---|---|
-| `session ls` | cli_modules | C1, C2, C11 |
-| `session show` | cli_modules | C3, C4, C5, C10, C12 |
-| `session rm` | cli_modules | — |
-| `session fork` | cli_modules | — |
-| `session rename` | cli_modules | P6 |
-| `session export` | cli_modules | C6, C7 |
-| `session stats` | cli_modules | C8 |
-| `session search` | cli_core | — |
-| `traces ls` | cli_modules | C16(`[telemetry].dir`) |
-| `traces show` | cli_modules | — |
-| `traces spans` | cli_modules | C9 |
-| `workspace clone` | cli_core | — |
-| `discussion run` | cli_core | — |
-| `security audit` | cli_core | — |
-| `preference ls/accept/reject/forget`(F19) | cli_core | C13, C14, C15(注入循环 E2E 见 W17) |
+| `session ls/show/rm/fork/rename/export/stats/search` | cli_modules + cli_core | C1–C8, C10–C12, P6 |
+| `traces ls/show/spans` | cli_modules + cli_core | C9, C16(`[telemetry].dir`) |
+| `workspace clone/ls` | cli_core + cli_modules | — |
+| `discussion run/ls` | cli_core + cli_modules | e2e-gateway |
+| `security audit` | cli_core | e2e-gateway |
+| `preference ls/accept/reject/forget`(F19) | cli_core | C13–C15(注入循环 W17) |
+| `exec` / `serve` | cli_core + cli_modules(`--help`) | — |
+| `config` (`show`/`get`/`set`/`unset`/`edit`/`doctor`) | cli_core(`--help`) | C17 |
+| `task` (`ls`/`show`/`create`/`update`/`stop`/`purge`/`team`) | cli_core(`--help`) | C18 |
+| `doctor` (`--dump-config`) / `pipeline` / `mcp` | cli_core(`--help`) + cli_modules(`mcp ls`) | C19 |
+| `secrets` (`set`/`list`/`delete`) / `hooks` (`ls`/`disable`/`enable`) | cli_core(`--help`) | C20 |
+| `plugin` (`install`/`list`/`show`/`enable`/`disable`/`uninstall`/`marketplace`) | cli_core(`--help`) | C21, G1–G4 |
+| `login` / `init` / `models` / `skill` / `lsp` / `update` / `version` | cli_core + cli_modules(`lsp ls`/`skill`/`update`/`version`) | — |
 
 顶层:`--help` / `-h` / `--version` / `--cwd` / `-C` / TUI 参数
-(`--prompt` / `-c` / `-r` / `--resume` / `--plan-mode` / `--full-auto` /
-`--ephemeral-tasks` / `--ephemeral-teams` / `--auto-root` / `--fullscreen`)
-→ cli_core。
+(`--prompt` / `--agent` / `--prompt-profile` / `-i|--image` / `--plugin` / `-c` /
+`-r` / `--resume` / `--plan-mode` / `--full-auto` / `--ephemeral-tasks` /
+`--ephemeral-teams` / `--auto-root` / `--fullscreen`) → cli_core。
 
 ---
 
@@ -391,7 +398,9 @@
 |---|---|---|
 | 内置工具(默认门控注册 27 个) | `bootstrap.rs:172-190`(单一事实源 `register_builtin_tools_with_gates`) | `✓ <tool> (<N>ms)` 行 |
 | Task / Team 工具 | `bootstrap.rs:233`(`zhuye_task::register_task_tools`) | `/tasks` 面板的 Tasks 分区 |
-| Skills 工具 | `bootstrap_wiring.rs:337-344` | `/skills`(当前未接线) |
+| Skills 工具与面板 | `bootstrap_wiring.rs` + `picker/skills_hub.rs` + `tui/slash_exec.rs` | `/skills` 读写真实 `SkillsCatalog` + `bundled_skills()`,支持 `r` 热重扫及 `/skills reload` (`Op::RescanExtensions`) |
+| Hooks / Memories / Agent / DebugConfig / Title | `tui/slash_exec.rs` + `tui/overlay.rs` | `/hooks [ls\|enable\|disable]`、`/memories [scope\|topics\|prefs]`、`/agent [<name> [<prompt>]]`、`/debug-config`、`/title [title\|reset]`、`/fork [name]` 与 `/rewind` `to_turn_id` |
+| MCP Elicitation 交互弹窗与 TTL(指针 `611b20c`) | `bootstrap_wiring.rs::bootstrap_mcp` + `bootstrap.rs` + `adapter.rs` + `views/interaction_widgets.rs` + `tui/key_router.rs` | 请求前登记 `approval_context().mcp_elicitations` + `ZHUYE_MCP_ELICITATION_TTL_SECS`(300s)超时 `cancel`,支持 `Link` 与 `Form` 交互提交 `Op::McpElicitationResponse` |
 | Session note 工具 | `bootstrap_wiring.rs:371-373` | 工具行 |
 | Preference 工具 + Persona 注入(F19,指针 2eb2937) | `bootstrap_wiring.rs::build_m4`(`M4Deps` persona 三字段 + `zhuye_exec::PreferenceTool`)+ `cli/preference.rs`(审批门用户侧) | 工具行 + `preferences.json` 落盘 + 注入循环(T12/T13/W17/C13–C15) |
 | Memory 工具(指针 df4081d 批补缺口) | `build_m4` 经 `zhuye_memory::bootstrap_stack` + `zhuye_exec::MemoryTool::with_editor(...).with_session(...)` | 工具行 `✓ memory`;`/memory` slash 与模型读写同一 store(兼容 `ZHUYE_MEMORY_BACKEND=sqlite`) |
@@ -435,10 +444,10 @@
 
 ## 5. 已知产品限制(测试断言当前行为,防退化)
 
-- **尚余 13 条占位 slash 命令**:`/experimental` `/approve` `/memories` `/import` `/app`
-  `/agent` `/debug-config` `/title` `/pets` `/pet` `/logout` `/feedback` `/debug-m-drop`
-  `/debug-m-update` 在当前构建尚未接入分发(统一回显「尚未接入分发」);其余 S6 与 D 类
-  命令均已在 Phase 3b 转正接线。
+- **尚余 9 条占位 slash 命令**:`/experimental` `/approve` `/import` `/app`
+  `/pets` `/pet` `/logout` `/feedback` `/debug-m-drop` `/debug-m-update` 在当前构建
+  尚未接入分发(统一回显「尚未接入分发」);其余 S6、D 类及 `/memories`/`/agent`/
+  `/debug-config`/`/title` 命令均已转正接线。
 - **9 个新增弹层已全面接线可达**(O11 已转为正向打开 + D5 吞键 + `Esc` 关闭验证;
   `/fork` 有历史后亦可直接打开选择器)。
 - **`/theme` `/keymap` `/statusline` 配置持久化仍为内存会话态**
@@ -486,7 +495,7 @@
 | D1 | **`session show` 对真实会话的消息预览恒为空**:`preview_message_body` 只认 `content` 为字符串 / `{text}` 对象,认不出 v1.2 起的 **ContentBlock 数组**形态 —— 而那正是引擎的实际落盘形态 | `crates/zhuye-cli/src/cli/session.rs:686`(修复前) | **已修**(`crates/zhuye-cli/src/cli/session.rs:686-713` + 4 条单测)。同款缺陷在 submodule `zhuye-cli` 亦存在,未同步修复 |
 | D2 | ~~**未知 slash 命令的拒绝提示被丢弃**~~:`chat_composer.rs` 发出的 `AppEvent::InsertHistoryCell("Unrecognized command '/x'")` 曾被 `ComposerInput::handle_app_events` 丢弃,主循环也从未提取提示 | `tui_core/public_widgets/composer_input.rs`、`tui/key_router.rs` | **已修**:新增 `ComposerInput::take_notices()` 排空内部 info cell 并由 `flush_composer_notices` 注入主历史 Notice(`test_slash.py` S1/S2 与 live F31 已转为验证 Notice 提示) |
 | D3 | ~~**`TurnAborted` 与 `TurnComplete` 折叠**~~:协议两者曾都映射 `UiEventKind::TurnCompleted`,屏幕无法区分「正常结束」与「被 Esc/Ctrl-C 中断」,且遗漏清理 `plan_approval`/`plan_enter_request` | `tui/conversion.rs`、`adapter.rs` | **已修**:拆出独立 `UiEventKind::TurnAborted { reason }`,写明显区别于正常结束的 `⏹ 回合已中止` Notice 并调用 `PendingInteractions::clear_on_turn_aborted()` 清理全部五类挂起交互(`conversion.rs` + `adapter.rs` 单测回归) |
-| D4 | **5 个协议事件被静默丢弃**:`ToolExecutionRequest` / `ShutdownComplete` / `PermissionBubble` / `CollabMessage` / `McpToolInvoked` 在 `convert_event` 里返回 `None`,屏幕无任何痕迹(`ConfigReloaded` 与 `Routing` 此后已接线为 Notice / 事件臂;另有 `SideChannelStatus` :238、`TaskBudgetSnapshot` :332、`SubmissionClosed` :377 属查询应答 / 遥测 / serve 专用有意忽略,均不在本条) | `tui/conversion.rs:294, 321` | 未修(记录) |
+| D4 | **部分协议事件静默忽略**:`PermissionBubble` 与 `CollabMessage` 已在 `611b20c` 接入为 Notice 行;`McpToolInvoked` 已有独立视觉臂;`ToolExecutionRequest` 与 `ShutdownComplete` 在 `convert_event` 里有意返回 `None`(另有 `SideChannelStatus`、`TaskBudgetSnapshot`、`SubmissionClosed` 属查询应答 / 遥测 / serve 专用忽略) | `tui/conversion.rs` | **部分已修**(仅保留非消费事件) |
 | D5 | ~~**picker 的 `Nop` 键位不吞键**~~:在 image/keymap/statusline/theme/skills_hub 等 picker 里按 `j`/`k`/`Enter` 会穿透进 composer 且裸 `Tab` 劫持 `statusline_picker` | `tui/key_router.rs` | **已修**:重构为严格五层路由,`LocalOverlay` 先于裸 `Tab` 且全部居中 picker 在 `Action::Nop` 时统一 `return Ok(false)` 吞键(`key_router.rs` 覆盖 8 个 picker 与 `statusline_picker` `Tab` 的直接 Rust 单测全绿) |
 | D6 | **`ZHUYE_TUI_UPDATE_CHECK` 无人读取**:旧 harness 设它以屏蔽启动期更新探测,但本 fork 的 `update_action.rs:29-33` 恒返回 `None` | `crates/zhuye-cli/src/tui_core/update_action.rs:29-33` | 未修(记录)。无害,但属残留 |
 | D7 | **mock provider 一次提交触发多次模型调用**:实测 4 次,导致脚本行与最终落盘的 assistant 消息不是一一对应 | `zhuye-agent/crates/abilities/zhuye-llm/src/providers/mock.rs:291` | 引擎侧行为,记录 |
@@ -498,7 +507,7 @@
 | D13 | **满载下 Ctrl+G 按键间歇丢失**:套件满载连续跑时 `ctrl+g`(0x07)偶发未被处理 —— 编辑器未拉起、无任何通知、composer 草稿原样保留;单跑稳定复现不了 | K3 / K3b 实证(2026-10-27,合并 submodule `e4560bc` 后):全套件跑复现 2 次(K3+K3b 同批)+ 单跑复现 1 次,随后单跑连 7 次全过;失败批次均在 7 分钟连续 pty 压测的高负载窗口。 ede1639 长驻阻塞读取任务事件循环下出现,基线(每轮 spawn poll 任务)同批次未复现 | 未修(记录)。疑与高负载下 fork 版 crossterm poll/read 或输入通道交接时序有关;复现率低,先挂观察 |
 | D15 | **checkpoint 前缀随 submodule 收编统一,旧 tag 失联**:`9332aa9` 把 checkpoint 实现收编进 `zhuye_git::checkpoint`,前缀统一为引擎侧的 `zhuye-checkpoint:` / `zhuye-cp/`(`checkpoint.rs:28-31`);`/checkpoint` 列表按该前缀过滤,**develop 接线前**创建的历史 checkpoint 不再显示、也无法 rewind(提交仍在仓库里,手工 `git reset` 可达) | `zhuye-agent/crates/resources/zhuye-git/src/checkpoint.rs:28-31`;`git tag` 可对照新前缀 `zhuye-cp/` 排查历史失联旧 tag | 未修(记录)。更名是 submodule 的既定口径(烛夜更名),属一次性迁移代价 |
 | D14 | **套件入口二进制新鲜度缺陷(假绿通道)**:`run_all.sh` / `functional/run.sh` 旧写法「release 二进制不存在才构建」,submodule 指针升级后旧二进制继续冒充新行为 —— v0.1.8 升级实证:本地与 CI macos job 全绿,唯 ubuntu(缓存冷、真重建)暴露行为回归 | `tests/run_all.sh:29-33`(修复前);复盘见 §T 组 mock 语义段 | **已修**:入口统一 `ensure_release_binary`(tests/lib.sh),每次 `cargo build --release --locked` 增量校验;外部 `ZHUYE_CLI_BIN` 覆盖时旁路信任 |
-| D16 | **MCP elicitation 无交互面,请求即时取消**:v1.x 起 MCP server 可经 `elicitation/create` 请求用户输入(form 表单 / url 引导),TUI 尚无表单 UI —— 宿主装配侧按 fail-closed 立即以 `cancel` 回执(不让 server 干等 exec 同款 300s TTL),屏幕仅 Notice 提示「谁在请求、请求什么、已取消」 | `bootstrap_wiring.rs`(Elicitation 臂,指针 e246299)+ `tui/conversion.rs` McpElicitation 臂(单测锚定) | 未修(记录)。补表单 UI 时改为登记 `approval_context.mcp_elicitations` 共享表 + TTL 兜底(对齐 exec `bootstrap_m6`,crate 篇契约 11) |
+| D16 | ~~**MCP elicitation 无交互面,请求即时取消**~~:原宿主装配侧在无交互表单 UI 时按 fail-closed 立即 `cancel` 回执并仅打印 Notice | `bootstrap_wiring.rs`(Elicitation 臂)+ `views/interaction_widgets.rs` + `tui/key_router.rs` | **已修**(指针 `611b20c`):在发事件前先登记 `factory.approval_context().mcp_elicitations` 并配 `ZHUYE_MCP_ELICITATION_TTL_SECS`(默认 300s)超时 fail-closed `cancel`,TUI 补齐 `McpElicitationPendingState` 与 `Link`/`Form` 交互弹窗并回执 `Op::McpElicitationResponse`(单测锚定) |
 | D17 | **resume 回填历史被 banner 点阵画挤出 34 行视口,首行历史假红**:恢复屏幕总高 = 回填历史 + 雄鸡点阵画(14 行)+ banner + composer ≈ 35 行 > 夹具 110×34,顶部用户消息行滚出屏顶 —— `test_session.py` 的 P3/P4/P8/P9 四条 resume 回填断言(断言用户消息在屏上)恒红;2026-11-28 定位:回填数据链路(preload/coalesce/渲染)完好,纯属视口高度问题,与 submodule 指针无关(新旧指针 A/B 同样失败) | 76667d4 提交信息「功能覆盖层 228 通过 + 4 失败为既有 banner 视口问题」;逐行屏幕 dump:第 0 行为用户单元尾随空行,第 1 行起为 assistant 行;engine 分片落盘 + `coalesce_turn_messages` 使同回合多条模型回复拼为一条长 assistant 行(引擎 D7),较旧行为多 3 行 | **已修**:恢复场景(-c / `--resume` 有回填历史,`prior_messages` 非空)收起点阵画 —— 恢复屏幕属于历史,点阵画是首屏装饰;全新启动 banner 照常(B1 / B2 / B2a 锚定不受影响)。P3 / P4 / P8 / P9 转绿,功能覆盖层回到全绿(`tui/mod.rs` banner push 加 `prior_messages.is_empty()` 条件,注释含修复说明) |
 | D18 | **e2e 驱动 `TuiDriver.turn()` 单帧快拍误判收尾**:assistant 消息按逐模型调用落盘(见引擎侧 D7 的落盘面),回合中段 `count > baseline` 早已成立;「屏幕无 spinner」的单帧快拍在慢机上与弹窗处理 / 渲染错帧时提前返回 —— e2e-gateway 门禁(ubuntu)首跑 `plan_revise` 第二回合在「弹窗已按 `1` 但审批未处理完、`write b.txt` 未执行」时被判收尾,批准与落盘两条断言双失败;macOS / Windows 快机 0.4s 内整回合完成,窗口被掩盖 | 7779c13 CI run 46429438146 ubuntu `functional suite (ubuntu)` 的 `Run e2e-gateway suite` 步骤;本地会话 JSONL 实证:turn 2 的 `ExitPlanMode` assistant 消息先于审批入盘 | **已修**:`live/cli_e2e_lib.py` 的 `turn()` / `wait_idle()` 收尾判定加两重守卫 —— ① 屏上有待决交互弹窗(plan / 审批 / 提问锚点)一律不判收尾;② 收尾候选静置 0.6s 后二次确认(仍不忙、无弹窗、静置窗内无新落盘)才返回。回归单测 `test_pty_helpers.py` U9a / U9b / U9c(变异验证:旧判据下 U9b / U9c 恒红)。同批修 `cli_e2e.sh` 失败细节被 `tcase` 吞进 /dev/null 的可观测性问题(细节改打 stderr) |
 
@@ -508,25 +517,25 @@
 
 | 文件 | 规模 |
 |---|---|
-| `functional/test_slash.py` | 101 条(90 行命令矩阵覆盖 87 条命令 + 11 条独立用例,含 S9 `/compact <focus>`、S10 `/status` routing 与 S11 `/side` 旁路) |
+| `functional/test_slash.py` | 102 条(90 行命令矩阵覆盖 87 条命令 + 12 条独立用例,含 S9 `/compact <focus>`、S10 `/status` routing、S11 `/side` 旁路与 S12 新转正命令带参路径) |
 | `functional/test_overlay.py` | 23 条(10 条可达弹层 + 11 条 Phase 3b 转正弹层 + 1 条 `/fork` 历史选择器 + 1 条鼠标反向门禁) |
-| `functional/test_boot.py` | 17 条(含 2 条全屏模式 + 3 条 model 解析 + B16 `--full-auto`) |
+| `functional/test_boot.py` | 19 条(含 2 条全屏模式 + 3 条 model 解析 + B16 `--full-auto` + B17 `--agent`/`--prompt-profile` + B18 `-i`/`--plugin`) |
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
 | `functional/test_turn.py` | 19 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
-| `functional/test_cli.py` | 16 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`) |
+| `functional/test_cli.py` | 21 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin) |
 | `functional/test_render.py` | 9 条(渲染与视觉) |
 | `functional/test_pty_helpers.py` | 11 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18) |
 | `functional/test_session.py` | 9 条 |
-| `functional/test_plugin.py` | 6 条(G1–G4 插件 e2e 依赖示例插件,缺失 SKIP;G5/G6 门控恒跑) |
+| `functional/test_plugin.py` | 6 条(G1–G4 通过本仓 `zhuye-cli` 安装 `plugins/plugin-demo`,G5/G6 门控插件,全 6 条恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 9 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **266 条** |
-| `rust/cli_core.sh` | 77 断言(含退出码;含 F19 preference 与 `--full-auto` 参数面) |
-| `rust/cli_modules.sh` | 56 断言(含退出码) |
+| **能力覆盖层合计** | **274 条**(实跑 270 通过,仅 4 条差分跳过) |
+| `rust/cli_core.sh` | 98 断言(含退出码;含全 23 组顶层子命令与 TUI 启动参数互斥) |
+| `rust/cli_modules.sh` | 65 断言(含退出码) |
 | `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
-| 另有 `cargo test --workspace` / clippy / fmt / doc | 既有基线 |
+| 另有 `cargo test --workspace` / clippy / fmt / doc | `zhuye-cli` lib 1628 passed / 19 ignored + bin 1 + 集成 47 |
 
 ---
 

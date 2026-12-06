@@ -35,13 +35,14 @@ ZhuYe-CLI (本仓库)  ──submodule──► zhuye-agent
 
 | 模块 | 职责 |
 |------|------|
-| `src/bin/main.rs` | 薄二进制:clap 路由。无子命令 → TUI;`session`/`traces`/`workspace`/`discussion`/`security`/`preference` → headless 执行完退出 |
-| `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread,进入 TUI |
-| `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界 |
+| `src/bin/main.rs` | 薄二进制:clap 路由。无子命令 → TUI;`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 23 个子命令 → headless 执行完退出 |
+| `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread(共享装配委托 `zhuye-session`),进入 TUI |
+| `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界与 `execute_slash` 分发 |
+| `slash/` | Slash 命令单一事实源注册表(`SLASH_REGISTRY`)、唯一解析边界 `parse_slash` 与 `--dump-slash-registry` |
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
-| `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、slash legacy 通道 |
-| `cli/`(session / traces / discussion / security / workspace / preference) | headless 子命令实现(调 zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
-| `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | 原 src 根平铺文件按功能归组:人读渲染/overlay 视图、终端基础设施、辅助函数、`zhuye_*` 引擎桩、兼容垫片(旧路径经 lib.rs 垫片兼容) |
+| `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、文本安全清理 |
+| `cli/`(session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / models / pipeline / plugin / secrets / task / update + exec/serve/skill/version 路由) | headless 子命令实现(直连 zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
+| `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根按功能归组:人读渲染/交互/overlay 视图、终端基础设施、辅助函数、`zhuye_*` 引擎桩、兼容垫片 |
 
 依赖方向严格单向:`tui` → `tui_core` / `adapter` / `events` /
 `history_render` / `terminal`,任何模块不得反向引用 `crate::tui`。
@@ -52,8 +53,8 @@ TUI 的事件循环是**本地单线程**的:
 
 - `tui/mod.rs::run_async` 是事件循环入口;`handle_event` 消化终端事件,
   `handle_key` 做按键路由,`draw` / `draw_fullscreen` 负责渲染;
-- `events.rs` 定义 `UiState`(共享可变状态)、`LoopState`、审批挂起态
-  (`PendingApproval` / `PlanApprovalState`);
+- `events.rs` 定义 `UiState`(共享可变状态)、`LoopState`、挂起交互状态
+  (`PendingApproval` / `PlanApprovalState` / `McpElicitationPendingState` 等);
 - `adapter.rs` 定义 `UiEvent` / `UiHistoryItem` 与状态归约器 `apply_event`
   —— 引擎事件在这里被归约为 UI 状态变更 + 需要 flush 进滚动区的行;
 - 后台任务(`background_tasks`)在主循环 spawn / abort,abort 时机与

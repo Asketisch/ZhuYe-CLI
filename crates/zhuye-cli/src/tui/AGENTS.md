@@ -23,11 +23,11 @@
 | `tui/render.rs` | `compute_live_region`、`draw`、`draw_fullscreen`、`lines_height` |
 | `tui/slash_exec.rs` | 单一穷举 `execute_slash` 与本地命令执行辅助(消费 `ParsedSlashCommand`) |
 | `tui/conversion.rs` | 协议事件 → UI 事件的转换与内容格式化(唯一转换边界) |
-| `tui/layout.rs` | `BottomStackLayout`:draw / resize / mouse hit-test 共用的底部视口叠放高度与锚定几何单一事实源 |
+| `tui/layout.rs` | `BottomStackLayout`:draw / resize / mouse hit-test 共用的底部视口叠放高度与锚定几何单一事实源(含 `mcp_elicitation_h`) |
 | `tui/submission.rs` | `spawn_submission` / `spawn_user_text_submission` / `emit_op` / `submit_prompt_action`:向 `AgentThread` 提交与流式事件回泵的统一边界 |
 | `events.rs` | `UiState`（含 `PendingInteractions`、`LocalOverlay`、`LocalConfirm`、`history_tail`）、`LoopState` |
 | `adapter.rs` | `UiEventKind`（含独立 `TurnAborted`）、`UiEvent`、`UiHistoryItem`（含 `UserAnswer`）、状态归约器 `apply_event` |
-| `views/interaction_widgets.rs` | 审批/问答/计划请求交互弹窗高度计算与 ratatui 渲染 |
+| `views/interaction_widgets.rs` | 审批/问答/计划请求/MCP elicitation 交互弹窗高度计算与 ratatui 渲染 |
 | `term/terminal.rs` | `TerminalGuard` / `poll_event` / `is_exit_key`(fork 版 crossterm 封装) |
 
 ## 本地契约 / 同步点
@@ -36,17 +36,20 @@
    - 解析阶段完全由 [src/slash/](../slash/AGENTS.md) 承担(`key_router.rs` 不再对纯文本提交复解析 slash,
      保证 Q2b 行首空格语义与 D2 `Unrecognized command` 提示经 `flush_composer_notices` 统一落盘/Notice);
    - 未接线命令(`CommandStatus::Unimplemented`)统一输出「/<name>: 此命令在当前构建中尚未接入分发」
-     (带参含「（带参数）」);`/skills`、`/hooks`、`/side`/`/btw`、`/ps`、`/stop`/`/clean`、
+     (带参含「（带参数）」);`/skills [reload]`、`/hooks [ls|enable|disable]`、
+     `/memories [project|user|session|topics|prefs]`、`/agent [<name> [<prompt>]]`、
+     `/debug-config`、`/title [title|reset]`、`/fork [name]`、`/rewind`(精确传 `to_turn_id`)、
+     `/side [ls|cancel <id>|@<agent> <msg>|<msg>]`、`/btw <msg>`、`/ps`、`/stop [id]`、`/clean`、
      `/compact [instructions]` 与 `/status` 均在 `execute_slash` 同一 `match parsed.id` 内处理;
    - **placeholder 兜底文案与 wired 输出是 S 组断言锚点,改动须同步 `crate::slash::SLASH_REGISTRY` 状态、`tests/functional/test_slash.py` 的 MATRIX 与 `tests/COVERAGE.md` §S 组**。
 2. **双层状态与路由不变量（`UiState` / `key_router.rs`）**:
-   - `pending: PendingInteractions`（层 C：5 类引擎挂起态）与 `overlay: Option<LocalOverlay>`
+   - `pending: PendingInteractions`（层 C：5 类引擎挂起态：`approval` / `question` / `plan_approval` / `plan_enter_request` / `mcp_elicitation`）与 `overlay: Option<LocalOverlay>`
      （层 A+B：互斥本地浮层）正交并存，允许审批期间按 `Ctrl+T` 查上下文后再决策；
    - `key_router::handle_event` 先于裸 `Tab` 处理 `LocalOverlay`，且全部居中 picker 任意
      `Nop` 动作统一 `return Ok(false)` 吞键，防止穿透 `composer` 或劫持 `statusline_picker`；
    - `PendingInteractions` 按边界分类清理：`clear_turn_scoped` 仅在非 `bg-wake` 回合清
-     `approval`/`question`/`ask_user`；`clear_on_turn_aborted` 清全部五类（含 `plan_approval`
-     与 `plan_enter_request`，因上游 `PlanApprovalGate::cancel` 不发 `InteractionResolved`）；
+     `approval`/`question`/`ask_user`；`clear_on_turn_aborted` 清全部五类（含 `plan_approval`、
+     `plan_enter_request` 与 `mcp_elicitation`，因上游 `PlanApprovalGate::cancel` 不发 `InteractionResolved`）；
      `clear_on_mode_change` 同步清 `plan_enter_request` 与 `plan_approval`；
    - `ask_user` 回答记 `UiHistoryItem::UserAnswer`，与 `UiHistoryItem::User`（与
      `user_prompt_turns` 等长配对）严格区分；
@@ -58,19 +61,21 @@
 5. **embed 模式**另有一条内嵌分发 `tui_core/chatwidget/slash_dispatch.rs`,
    契约归 [tui_core 篇](../tui_core/AGENTS.md)。
 6. **v1.12 挂起交互的权威事实在引擎**:`InteractionResolved`(conversion 投影
-   → `apply_event`)调 `PendingInteractions::resolve_by_id` 按 id 无条件清理五类挂起态
-   (plan 的 request_id 即 plan_id);TTL 过期 / 取消 / 中断 / 通道关闭若不经过
+   → `apply_event`)调 `PendingInteractions::resolve_by_id` 按 id 无条件清理全部挂起态
+   (含 `mcp_elicitation`,plan 的 request_id 即 plan_id);TTL 过期 / 取消 / 中断 / 通道关闭若不经过
    `InteractionResolved` 则由 `TurnAborted` 的 `clear_on_turn_aborted()` 与 `Revise`
    乐观清理兜底,`UiState` 新增挂起态字段时必须同步 `PendingInteractions` 清理方法
    (适配 `adapter.rs` / `key_router.rs` 单测 + W 组行为);非 `Answered` 结局补
    Notice 说明弹条去向。`Event.seq`(会话扇出单调序号)面向断线重连客户端,TUI 内嵌直连
    无缺口面,有意忽略(`conversion.rs` 头注释)。
-7. **引擎 additive 事件族的承接口径**(指针 e246299 起,e52bfda 扩):`EventMsg`
+7. **引擎 additive 事件族的承接口径**(指针 e246299 起,611b20c 扩齐):`EventMsg`
    新增变体属 additive(协议注释「客户端须容忍未知 type」),但 `convert_event`
    的 match **无通配臂** —— 引擎每加变体本仓必须显式补臂,否则 E0004 编译失败
    (有意的接线门:防新事件静默丢失)。当前承接:诊断推送族(`StreamRecovery*`
-   4 臂 / `CacheWarming`)→ Notice 进度行;`McpElicitation` → Notice 说明宿主已
-   fail-closed cancel(交互面未建,见 [crate 篇](../../AGENTS.md) 契约 11);
+   4 臂 / `CacheWarming`)→ Notice 进度行;`McpElicitation` → 经
+   `UiEventKind::McpElicitationRequested` 填充 `state.pending.mcp_elicitation`
+   交互表单/Link 并在 `key_router` 提交 `Op::McpElicitationResponse`(TTL 超时走宿主
+   fail-closed `cancel` 并伴随 Notice);`PermissionBubble` 与 `CollabMessage` → Notice 留痕;
    `ToolExecutionUncertain`(恢复时结果未知的工具执行)→ Notice 留痕;
    `TaskBudgetSnapshot`(回合级预算遥测)→ 有意丢弃(TUI 无消费面);
    `RoutingEventKind::GroupDrained` → 经 `views/routing_status::format_routing_event`

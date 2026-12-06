@@ -60,7 +60,7 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("btw", "hello", "wired", "旁路 agent"),
     ("mcp", "", "panel", "MCP Server Status"),
     ("skills", "", "panel", "Skills Hub"),
-    ("hooks", "", "wired", "hooks 浏览未接入当前构建"),
+    ("hooks", "", "wired", "/hooks:"),
     ("rewind", "", "wired", "no user prompts to rewind to yet"),
     ("clear", "", "wired", "Clear scrollback?"),
     ("rm-session", "", "wired", "Permanently delete current session files"),
@@ -88,7 +88,7 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("keymap", "", "panel", "Keymap"),
     ("experimental", "", "placeholder", "尚未接入分发"),
     ("approve", "", "placeholder", "尚未接入分发"),
-    ("memories", "", "placeholder", "尚未接入分发"),
+    ("memories", "", "wired", "/memories:"),
     ("import", "", "placeholder", "尚未接入分发"),
     ("review", "", "wired", "Please review my current changes"),
     ("new", "", "panel", "Sessions (Esc"),
@@ -98,12 +98,12 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("fork", "", "panel", "no user prompts to fork from yet"),
     ("app", "", "placeholder", "尚未接入分发") if sys.platform in ("darwin", "win32") else ("app", "", "unrecognized", ""),
     ("init", "", "wired", "Create an AGENTS.md"),
-    ("agent", "", "placeholder", "尚未接入分发"),
+    ("agent", "", "wired", "/agent: active"),
     ("copy", "", "wired", "/copy: no agent reply yet."),
     ("raw", "", "wired", "Raw output mode: ON"),
     ("mention", "", "wired", "switch search modes"),
-    ("debug-config", "", "placeholder", "尚未接入分发"),
-    ("title", "", "placeholder", "尚未接入分发"),
+    ("debug-config", "", "panel", "Debug Config"),
+    ("title", "", "wired", "/title: current terminal title"),
     ("statusline", "", "panel", "Statusline"),
     ("theme", "", "panel", "Theme"),
     ("pets", "", "placeholder", "尚未接入分发"),
@@ -335,4 +335,29 @@ def test_side_channel_dispatches_and_completes_without_polluting_main_history(
         txt = s.wait_text("SIDE_CHANNEL_DONE_MARKER", timeout=20)
         assert "旁路 agent 完成" in txt, f"旁路完成通知应可见:\n{txt[-600:]}"
         assert "▶ /side" not in txt, "旁路命令不应伪造为主线程 User 对话条目"
+        assert not s.has_panic()
+
+
+def test_newly_wired_slash_commands_with_args(tui) -> None:
+    """S12 新转正命令带参数路径:/memories session、/title 自定义与重置、/skills reload、/debug-config 关闭。"""
+    with tui() as s:
+        s.wait_boot(timeout=30)
+
+        s.type_text("/memories session")
+        s.key("enter")
+        s.wait_text("/memories (session, agent=default)", timeout=15)
+
+        s.type_text("/title CustomSessionTab")
+        s.key("enter")
+        s.wait_text("/title: set terminal title to 'CustomSessionTab'", timeout=15)
+
+        s.type_text("/skills reload")
+        s.key("enter")
+        s.wait_text("已重扫技能与扩展目录", timeout=15)
+
+        s.type_text("/debug-config")
+        s.key("enter")
+        s.wait_text("Debug Config", timeout=15)
+        s.key("esc")
+        s.wait_absent("Debug Config", timeout=10)
         assert not s.has_panic()

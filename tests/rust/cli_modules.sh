@@ -231,4 +231,33 @@ assert_contains "traces spans 未命中给占位" "no span events for session" "
 run_cli "$TMP/traces_spans_days.txt" traces spans --days 1
 assert_contains "traces spans --days 1 仍列出今日 span" "turn.started" "$TMP/traces_spans_days.txt"
 
+# ── 9. 全子模块对齐新增子命令的参数面与离线基础输出 ─────────────────────
+
+run_cli "$TMP/version_cmd.txt" version
+assert_contains "version 子命令含版本号" "zhuye" "$TMP/version_cmd.txt"
+
+run_cli "$TMP/update_chk.txt" update --check-only
+assert_exit "update --check-only 退出码为 0" 0 "$LAST_RC"
+
+run_cli "$TMP/disc_ls.txt" discussion ls
+assert_exit "discussion ls 离线退出码为 0" 0 "$LAST_RC"
+
+run_cli "$TMP/ws_ls.txt" workspace ls
+assert_exit "workspace ls 离线退出码为 0" 0 "$LAST_RC"
+
+run_cli "$TMP/skill_ls.txt" skill install --help
+assert_contains "skill install --help 含 usage" "Usage:" "$TMP/skill_ls.txt"
+
+run_cli "$TMP/lsp_ls.txt" lsp ls
+assert_exit "lsp ls 离线退出码为 0" 0 "$LAST_RC"
+
+run_cli "$TMP/mcp_ls.txt" mcp ls
+assert_exit "mcp ls 离线退出码为 0" 0 "$LAST_RC"
+
+run_cli "$TMP/exec_help.txt" exec --help
+assert_contains "exec --help 含 prompt-profile" "prompt-profile" "$TMP/exec_help.txt"
+
+run_cli "$TMP/serve_help.txt" serve --help
+assert_contains "serve --help 含 plugin" "plugin" "$TMP/serve_help.txt"
+
 tfinish "cli_modules"

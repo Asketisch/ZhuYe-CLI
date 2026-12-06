@@ -8,8 +8,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::events::{
-    AskUserPendingState, PendingApproval, PlanApprovalState, PlanEnterRequestState,
-    QuestionPromptState,
+    AskUserPendingState, McpElicitationPendingState, PendingApproval, PlanApprovalState,
+    PlanEnterRequestState, QuestionPromptState,
 };
 
 /// 据审批 `kind` 生成内容行预览文本（用于 `approval_block` 的第二行）。
@@ -278,6 +278,116 @@ pub fn ask_user_block(a: &AskUserPendingState) -> Paragraph<'static> {
         ),
     ]);
     Paragraph::new(vec![title, hint])
+}
+
+/// 构建 MCP Elicitation 交互条的内部行序列，保证高度计算与渲染同源。
+fn mcp_elicitation_lines(m: &McpElicitationPendingState) -> Vec<Line<'static>> {
+    use zhuye_protocol::{McpElicitationFieldKind as Fk, McpElicitationKind as Ek};
+
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            format!(" 🔌 MCP [{}] ", m.server),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(m.message.clone(), Style::default().fg(Color::White)),
+    ])];
+
+    match &m.kind {
+        Ek::Link { url } => {
+            lines.push(Line::from(Span::styled(
+                format!(" 🔗 {url}"),
+                Style::default().fg(Color::Yellow),
+            )));
+            lines.push(Line::from(Span::styled(
+                " [y/Enter] 接受已完成 · [d] 拒绝 · [Esc/c] 取消 ",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+        Ek::Form { fields } => {
+            if let Some(field) = fields.get(m.current_field) {
+                let label = field.title.as_deref().unwrap_or(&field.name);
+                let req = if field.required { " *" } else { " (可选)" };
+                let desc = field
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(|d| format!(" — {d}"))
+                    .unwrap_or_default();
+                let type_tag = match &field.kind {
+                    Fk::Text { secret: true } => "秘密文本",
+                    Fk::Text { secret: false } => "文本",
+                    Fk::Number { integer: true } => "整数",
+                    Fk::Number { integer: false } => "数字",
+                    Fk::Boolean => "布尔(y/n)",
+                    Fk::Enum { multi: true, .. } => "多选(逗号分隔编号或名称)",
+                    Fk::Enum { multi: false, .. } => "单选(输入编号或名称)",
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!(
+                            " 字段 {}/{} [{type_tag}]: {label}{req}",
+                            m.current_field + 1,
+                            fields.len()
+                        ),
+                        Style::default().fg(Color::White),
+                    ),
+                    Span::styled(desc, Style::default().fg(Color::DarkGray)),
+                ]));
+                if let Fk::Enum { options, .. } = &field.kind {
+                    let opts: Vec<String> = options
+                        .iter()
+                        .enumerate()
+                        .take(8)
+                        .map(|(i, o)| format!("[{}] {o}", i + 1))
+                        .collect();
+                    let suffix = if options.len() > 8 { " …" } else { "" };
+                    lines.push(Line::from(Span::styled(
+                        format!(" 选项: {}{suffix}", opts.join("  ")),
+                        Style::default().fg(Color::Yellow),
+                    )));
+                }
+                let hint = match &field.kind {
+                    Fk::Boolean if !field.required => {
+                        " [y] 是(true) · [n] 否(false) · [Enter] 跳过 · [Esc] 取消 ".to_string()
+                    }
+                    Fk::Boolean => " [y] 是(true) · [n] 否(false) · [Esc] 取消 ".to_string(),
+                    _ if !field.required => {
+                        " 在下方输入框填写后回车（留空回车跳过）· [Esc] 取消 ".to_string()
+                    }
+                    _ => " 在下方输入框填写后回车提交 · [Esc] 取消 ".to_string(),
+                };
+                lines.push(Line::from(Span::styled(
+                    hint,
+                    Style::default().fg(Color::DarkGray),
+                )));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    " [y/Enter] 确认提交 · [d] 拒绝 · [Esc/c] 取消 ",
+                    Style::default().fg(Color::DarkGray),
+                )));
+            }
+        }
+    }
+    lines
+}
+
+/// MCP Elicitation 面板所需行高（含上下边框 2 行）。
+pub fn mcp_elicitation_block_height(m: &McpElicitationPendingState) -> u16 {
+    (mcp_elicitation_lines(m).len() as u16).saturating_add(2)
+}
+
+/// 渲染 MCP Elicitation 交互面板（渲染在 ask_user 与 composer 之间）。
+pub fn mcp_elicitation_block(m: &McpElicitationPendingState) -> Paragraph<'static> {
+    let lines = mcp_elicitation_lines(m);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan));
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(block)
 }
 
 /// Plan 审批提示条块（3 行,无边框,渲染在 composer 正上方）。

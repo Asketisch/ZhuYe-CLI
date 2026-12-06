@@ -35,7 +35,7 @@ use std::io::stdout;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
-use submission::spawn_user_text_submission;
+use submission::{spawn_submission, spawn_user_text_submission};
 use tokio::sync::{broadcast, mpsc};
 use zhuye_core::AgentThread;
 use zhuye_protocol::ContentBlock;
@@ -207,6 +207,11 @@ pub async fn run_async(
     state.persistent_permissions = runtime.persistent_permissions.clone();
     // v1.x:LSP 诊断注册表 —— `/lsp` 读它展示语言服务诊断状态。
     state.lsp_diagnostics = runtime.lsp_manager.as_ref().map(|m| m.diagnostics());
+    // 引擎运行时共享句柄：agent 定义名、skills 目录、memory store 与 hook 引擎。
+    state.agent_name = runtime.agent_name.clone();
+    state.skills_catalog = Some(runtime.skills_catalog.clone());
+    state.memory_store = Some(runtime.memory_store.clone());
+    state.hook_engine = Some(runtime.hook_engine.clone());
     // 插件 slash 命令展开句柄(SubmitAsUser / /loop 提交前消费)。
     state.plugin_runtime = runtime.plugin_runtime.clone();
     // 插件命令快照 → composer slash 弹窗补全 + 提交校验白名单。
@@ -319,6 +324,52 @@ pub async fn run_async(
         state.history.push(UiHistoryItem::Banner(banner_lines));
     }
 
+    // 启动期 `--prompt` 与 `--image` 接入：
+    // - 给出 `--prompt` 时：若同时附带 `--image` 则一并拼为多模态首轮提交，
+    //   否则走插件命令展开 + 纯文本首轮提交；
+    // - 仅给 `--image` 无 `--prompt` 时：把图片预挂载到 composer，用户补完文本回车即可发送。
+    let initial_prompt = args
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(prompt_text) = initial_prompt {
+        if runtime.initial_images.is_empty() {
+            state
+                .history
+                .push(adapter::UiHistoryItem::User(prompt_text.clone()));
+            spawn_user_text_submission(&thread, &event_tx, &state.plugin_runtime, prompt_text);
+        } else {
+            let mut items = vec![zhuye_protocol::UserInputItem::Text {
+                text: prompt_text.clone(),
+            }];
+            let mut names = Vec::with_capacity(runtime.initial_images.len());
+            for p in &runtime.initial_images {
+                items.push(zhuye_protocol::UserInputItem::LocalImage { path: p.clone() });
+                names.push(
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.display().to_string()),
+                );
+            }
+            state.history.push(adapter::UiHistoryItem::User(format!(
+                "{prompt_text}  [🖼 {}]",
+                names.join(", ")
+            )));
+            spawn_submission(
+                &thread,
+                &event_tx,
+                zhuye_protocol::Submission::user_input_items(items),
+            );
+        }
+    } else if !runtime.initial_images.is_empty() {
+        for p in &runtime.initial_images {
+            let _ = state.composer.attach_image_path(p.clone());
+        }
+        key_router::flush_composer_notices(&mut state);
+    }
+
     let mut is_first = true;
     // pending history 队列：对齐 ZhuYe flush_pending_history_lines 顺序。
     let mut pending_history_lines: Vec<Line<'static>> = Vec::new();
@@ -414,11 +465,13 @@ pub async fn run_async(
         // 切窗口时能从标签页看出当前在哪个模型、什么权限模式)。
         // 此前只在启动时设一次,之后再也不更新。
         {
+            let active_model = state.status_model.as_deref().unwrap_or(&status_model);
             let title = terminal_title_for(
-                &status_model,
+                active_model,
                 &status_cwd,
                 status_git_branch.as_deref(),
                 state.permission_mode,
+                state.custom_title.as_deref(),
             );
             if title != last_title {
                 crate::term::terminal::set_terminal_title(&title);
@@ -652,15 +705,19 @@ pub async fn run_async(
 
 /// 构造终端标签页标题。
 ///
-/// 格式:`ZhuYe · <model> · [<mode>] · git:(<branch>)`,mode 为 `Auto` 时省略。
+/// 格式:`[<custom_title> · ]ZhuYe · <model> · [<mode>] · git:(<branch>)`,mode 为 `Auto` 时省略。
 /// 主循环每帧比对,只在真的变了才重发 OSC 序列。
-fn terminal_title_for(
+pub(crate) fn terminal_title_for(
     model: &str,
     cwd: &str,
     git_branch: Option<&str>,
     permission_mode: zhuye_protocol::PermissionMode,
+    custom_title: Option<&str>,
 ) -> String {
-    let mut title = format!("ZhuYe · {model}");
+    let mut title = match custom_title.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => format!("{custom} · ZhuYe · {model}"),
+        None => format!("ZhuYe · {model}"),
+    };
     if permission_mode != zhuye_protocol::PermissionMode::Auto {
         title.push_str(&format!(" · [{permission_mode:?}]"));
     }

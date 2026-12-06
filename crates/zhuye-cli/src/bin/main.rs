@@ -1,38 +1,38 @@
-//! zhuye-cli — 终端交互界面独立二进制入口。
+//! zhuye-cli — 终端交互与 headless 全能力统一 CLI 入口。
 //!
-//! 原 ZhuYe(现 ZhuYe)monorepo 中,TUI 由顶层 `zhuye` 二进制通过
-//! `zhuye_cli::run` 进程内转发。拆仓后,TUI 自带 thin binary。
-//!
-//! v1.x:在纯 TUI 模式之外,新增 headless 子命令(`session` / `traces`),
-//! 复用 zhuye-rollout / zhuye-telemetry 的公开 API,与 zhuye-cli 的
-//! 同名子命令对称。无子命令(默认)仍启动 TUI,行为完全不变。
-//!
-//! headless 子命令执行完即退出,不进 TUI。fork 子命令创建子会话后提示用
-//! `zhuye-cli --resume <child_id>` 续作。
+//! 无子命令（默认）启动交互式 TUI；带子命令则走对应的 headless / 运行时控制路径
+//! 并执行完即退出，使核心引擎 `zhuye-agent` 子模块暴露的全部能力均可在当前项目内
+//! 直接通过 `zhuye-cli` 使用（含 `exec` / `serve` / `login` / `init` / `config` /
+//! `mcp` / `models` / `plugin` / `skill` / `lsp` / `hooks` / `task` / `pipeline` /
+//! `secrets` / `doctor` / `session` / `traces` / `discussion` / `preference` /
+//! `security` / `workspace` / `update` / `version`）。
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use zhuye_cli::TuiArgs;
+use zhuye_cli::cli::plugin::MarketplaceSourceKind;
+use zhuye_exec::{ExecArgs, serve::ServeArgs};
+use zhuye_plugin::state::PluginScope;
 
-/// zhuye-cli 顶层 CLI。无子命令(默认)启动 TUI;带子命令走 headless 路径。
+/// zhuye-cli 顶层 CLI。无子命令（默认）启动 TUI；带子命令走 headless 路径。
 #[derive(Debug, Parser)]
 #[command(
     name = "zhuye-cli",
     version,
-    about = "ZhuYe-CLI — 终端交互界面(默认启动 TUI)"
+    about = "ZhuYe-CLI — 终端交互界面与 Agent 运行时全功能 CLI（默认启动 TUI）"
 )]
 struct Cli {
-    /// 工作目录(默认:当前目录)。在 dispatch 前通过 `set_current_dir`
-    /// 应用,使 TUI 内部的 `current_dir()` 调用一致。
+    /// 工作目录（默认：当前目录）。在 dispatch 前通过 `set_current_dir`
+    /// 应用，使 TUI 与子命令内部的 `current_dir()` 调用一致。
     #[arg(long, short = 'C', value_name = "PATH", global = true)]
     cwd: Option<PathBuf>,
 
-    /// 可选子命令。`None`(默认)→ 启动 TUI;`Some(...)` → headless 执行。
+    /// 可选子命令。`None`（默认）→ 启动 TUI；`Some(...)` → headless 执行。
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// TUI 参数(flatten 进顶层)。仅在没有子命令(TUI 模式)时生效;
+    /// TUI 参数（flatten 进顶层）。仅在没有子命令（TUI 模式）时生效；
     /// headless 模式下被忽略。
     #[command(flatten)]
     tui_args: TuiArgs,
@@ -42,25 +42,112 @@ struct Cli {
     dump_slash_registry: bool,
 }
 
-/// 顶层子命令。
+/// 顶层子命令（完整对齐核心子模块能力）。
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// 列 / 看 / 删 / fork / rename / export 本地 session。
+    /// 执行单轮 headless 对话，并以 JSONL Event 流输出。
+    Exec {
+        #[command(flatten)]
+        args: Box<ExecArgs>,
+    },
+    /// 常驻 stdio JSONL 会话服务（Python / TS SDK 的协议入口）。
+    Serve {
+        #[command(flatten)]
+        args: Box<ServeArgs>,
+    },
+    /// 配置 provider 凭据（Anthropic / OpenAI / Ollama / Google）。
+    Login {
+        /// Provider 名，默认 `anthropic`。
+        #[arg(long, default_value = "anthropic")]
+        provider: String,
+        /// 通过参数而非 stdin 传入 API key（便于脚本调用）。
+        #[arg(long)]
+        api_key: Option<String>,
+        /// 跳过 API key 长度校验。
+        #[arg(long)]
+        force: bool,
+    },
+    /// 在当前目录生成 `AGENTS.md` 项目上下文说明模板。
+    Init {
+        /// 覆盖已存在的 `AGENTS.md`。
+        #[arg(long)]
+        force: bool,
+    },
+    /// 列出 / 新增 / 删除 / 测试 / 显示 MCP server 配置与精选 catalog。
+    Mcp {
+        #[command(subcommand)]
+        action: McpAction,
+    },
+    /// 查看或编辑 `~/.zhuye/config.toml`（show / set / unset / edit / ls）。
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// 加密密钥存储管理（AES-256-GCM，set 从 stdin 读入）。
+    Secrets {
+        #[command(subcommand)]
+        action: SecretsAction,
+    },
+    /// 环境自检（config / rollout / mcp / lsp / plugins / 构建工具）与生效配置导出。
+    Doctor {
+        /// 对当前 provider 发起真实模型清单探测。
+        #[arg(long)]
+        check_network: bool,
+        /// 输出当前生效配置的脱敏 JSON 快照。
+        #[arg(long)]
+        dump_config: bool,
+    },
+    /// 列出 / 挑选 provider 当前可用模型（实时查询接口）。
+    Models {
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+    /// 安装 / 列出 / 启用 / 禁用 / 卸载插件与 marketplace。
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+    /// 从 GitHub 仓库安装技能包（`SKILL.md`）。
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+    /// 列出 / 校验 `[lsp_servers.*]` 配置。
+    Lsp {
+        #[command(subcommand)]
+        action: LspAction,
+    },
+    /// 内置与插件 hook 启停管理（状态持久化在 `[hooks].disabled`）。
+    Hooks {
+        #[command(subcommand)]
+        action: HooksAction,
+    },
+    /// 结构化任务与团队管理（Task / TeamFile）。
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
+    },
+    /// 运行 DAG 流水线与团队四阶段预设流水线。
+    Pipeline {
+        #[command(subcommand)]
+        action: PipelineAction,
+    },
+    /// 列 / 看 / 删 / fork / rename / export / search 本地 session。
     Session {
         #[command(subcommand)]
         action: SessionAction,
     },
-    /// 列 / 看本地 LLM 调用记录(`~/.zhuye/traces/`)。
+    /// 列 / 看本地 LLM 调用记录（`~/.zhuye/traces/model-io/`）。
     Traces {
         #[command(subcommand)]
         action: TracesAction,
     },
-    /// Git 克隆 / 工作区同步。
+    /// Git 克隆 / 工作区同步状态。
     Workspace {
         #[command(subcommand)]
         action: WorkspaceAction,
     },
-    /// 多 agent 讨论(读 discussion.toml 跑 orchestrator)。
+    /// 多 agent 讨论（run 执行与 ls 历史列表）。
     Discussion {
         #[command(subcommand)]
         action: DiscussionAction,
@@ -70,31 +157,363 @@ enum Command {
         #[command(subcommand)]
         action: SecurityAction,
     },
-    /// 用户偏好确认与查看(个性化审批门;状态持久化在 `preferences.json`)。
+    /// 用户偏好确认与查看（个性化审批门；状态持久化在 `preferences.json`）。
     Preference {
         #[command(subcommand)]
         action: PreferenceAction,
     },
+    /// 打印升级指引（离线，不联网）。
+    Update {
+        /// 仅作升级检查占位提示。
+        #[arg(long)]
+        check_only: bool,
+    },
+    /// 打印当前版本号。
+    Version,
 }
 
-/// `preference` 二级子命令(个性化审批门的用户侧)。
+#[derive(Debug, Subcommand)]
+enum SkillAction {
+    /// 从 GitHub 仓库（`owner/repo`，根含 `SKILL.md`）安装技能。
+    Install {
+        /// GitHub 仓库（`owner/repo` 或完整 URL）。
+        repo: String,
+        /// 目标安装目录（缺省 `~/.zhuye/skills`）。
+        #[arg(long)]
+        dir: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SecretsAction {
+    /// 加密存储一条密钥（明文从 stdin 读入，不出现在 argv）。
+    Set { name: String },
+    /// 解密并输出一条密钥到 stdout。
+    Get { name: String },
+    /// 列出全部条目名称（不输出密钥值）。
+    List,
+    /// 删除一条密钥。
+    Delete {
+        name: String,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpAction {
+    /// 列出已配置的 MCP server。
+    Ls,
+    /// 新增 MCP server（`--command` 与 `--url` 互斥）。
+    Add {
+        name: String,
+        #[arg(long, conflicts_with = "url")]
+        command: Option<String>,
+        #[arg(long, num_args = 0..)]
+        args: Vec<String>,
+        #[arg(long, conflicts_with = "command")]
+        url: Option<String>,
+        #[arg(long, num_args = 0..)]
+        header: Vec<String>,
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+    },
+    /// 删除已配置的 MCP server。
+    Remove { name: String },
+    /// 浏览精选 MCP registry catalog。
+    Registry {
+        #[command(subcommand)]
+        action: McpRegistryAction,
+    },
+    /// 启动指定 MCP server 并列出可用工具（验证配置可用性）。
+    Test { name: String },
+    /// 打印某个 server 的完整 TOML 配置。
+    Show { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpRegistryAction {
+    /// 列出精选 MCP server 模板。
+    Ls,
+    /// 显示指定模板的安装指引。
+    Show { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsAction {
+    /// 列出 provider 当前可用模型。
+    List {
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        free_only: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+    },
+    /// 挑选一个模型并输出其 id。
+    Pick {
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        free_only: bool,
+        #[arg(long)]
+        prefer: Option<String>,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigAction {
+    /// 打印配置内容（默认对凭据脱敏）。
+    Show {
+        #[arg(long)]
+        reveal: bool,
+    },
+    /// 设置单个配置项。
+    Set { key: String, value: String },
+    /// 重置某个配置项为默认值。
+    Unset { key: String },
+    /// 用 `$EDITOR` 打开 `config.toml`。
+    Edit,
+    /// 列出所有已知配置键与当前值（凭据脱敏）。
+    Ls,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum CliPluginScope {
+    Managed,
+    User,
+    Project,
+    Local,
+}
+
+impl From<CliPluginScope> for PluginScope {
+    fn from(s: CliPluginScope) -> Self {
+        match s {
+            CliPluginScope::Managed => PluginScope::Managed,
+            CliPluginScope::User => PluginScope::User,
+            CliPluginScope::Project => PluginScope::Project,
+            CliPluginScope::Local => PluginScope::Local,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginAction {
+    /// 从本地目录或 `<plugin>@<marketplace>` 安装插件。
+    Install {
+        path: PathBuf,
+        #[arg(long, value_enum, default_value_t = CliPluginScope::User)]
+        scope: CliPluginScope,
+    },
+    /// 列出已安装插件。
+    #[command(visible_alias = "ls")]
+    List,
+    /// 查看插件元数据详情。
+    Info { id: String },
+    /// 启用插件（写入 `config.toml`）。
+    Enable { id: String },
+    /// 禁用插件。
+    Disable { id: String },
+    /// 卸载插件并清理配置记录。
+    Uninstall {
+        id: String,
+        #[arg(long, value_enum, default_value_t = CliPluginScope::User)]
+        scope: CliPluginScope,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// 打印插件清单 `plugin.toml` 原文。
+    Show { id: String },
+    /// 管理已知插件市场（marketplace）。
+    Marketplace {
+        #[command(subcommand)]
+        action: MarketplaceAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MarketplaceAction {
+    /// 列出已知 marketplace。
+    Ls,
+    /// 添加 marketplace 来源并同步元数据。
+    Add {
+        name: String,
+        #[arg(long, value_enum)]
+        from: MarketplaceSourceKind,
+        #[arg(long)]
+        repo: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        r#ref: Option<String>,
+        #[arg(long)]
+        sha: Option<String>,
+        #[arg(long)]
+        path: Option<String>,
+    },
+    /// 移除已知 marketplace 并清理缓存。
+    Remove { name: String },
+    /// 增量刷新单个或全部 `auto_update` marketplace。
+    Refresh {
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// 按 GitHub topic 搜索公开插件仓库。
+    Discover {
+        #[arg(long, default_value = "zhuye-plugin")]
+        topic: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HooksAction {
+    /// 列出已注册 hook 及启停状态。
+    Ls,
+    /// 禁用指定 hook。
+    Disable { name: String },
+    /// 启用指定 hook。
+    Enable { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum LspAction {
+    /// 列出已配置的 LSP server。
+    #[command(visible_alias = "ls")]
+    List,
+    /// 查看指定 LSP server 详细配置与强类型校验状态。
+    Status { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum TaskAction {
+    /// 列出全部或指定列表下的任务。
+    Ls {
+        #[arg(long)]
+        list: Option<String>,
+        #[arg(long)]
+        include_deleted: bool,
+    },
+    /// 显示单个任务详情。
+    Show {
+        #[arg(long)]
+        list: String,
+        task_id: u32,
+    },
+    /// 创建新任务。
+    Create {
+        #[arg(long)]
+        subject: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, default_value = "")]
+        list: String,
+        #[arg(long)]
+        active_form: Option<String>,
+    },
+    /// 更新任务状态或标题。
+    Update {
+        task_id: u32,
+        #[arg(long)]
+        list: String,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+    },
+    /// 物理删除单个任务。
+    Stop {
+        task_id: u32,
+        #[arg(long)]
+        list: String,
+    },
+    /// 清理指定团队或列表下的全部任务文件。
+    Purge {
+        #[arg(long)]
+        team: Option<String>,
+        #[arg(long)]
+        list: Option<String>,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// 团队定义管理子命令。
+    Team {
+        #[command(subcommand)]
+        action: TeamAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TeamAction {
+    /// 列出所有团队。
+    Ls,
+    /// 显示单个团队详情。
+    Show { name: String },
+    /// 创建仅含 team-lead 的新团队。
+    Create {
+        name: String,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// 删除团队定义文件。
+    Delete {
+        name: String,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// 同步团队成员 spec 到子代理工厂。
+    Sync {
+        #[arg(long)]
+        list_specs: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PipelineAction {
+    /// 运行 `pipeline.toml` 定义的 DAG 流水线。
+    Run {
+        #[arg(long, short = 'c', value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        failure_policy: Option<String>,
+        #[arg(long, short = 'o', value_name = "FILE")]
+        output: Option<PathBuf>,
+        #[arg(long = "input", value_name = "KEY=VALUE")]
+        inputs: Vec<String>,
+    },
+    /// 运行团队四阶段预设流水线（plan → prd → exec → verify）。
+    Team {
+        name: String,
+        #[arg(long)]
+        topic: String,
+    },
+}
+
+/// `preference` 二级子命令（个性化审批门的用户侧）。
 #[derive(Debug, Subcommand)]
 enum PreferenceAction {
-    /// 列全部偏好与状态(pending 项待用户确认,active 项参与注入)。
+    /// 列全部偏好与状态（pending 项待用户确认，active 项参与注入）。
     Ls,
-    /// 确认偏好(pending → active;模型经 preference 工具观察的项在此放行)。
+    /// 确认偏好（pending → active；模型经 preference 工具观察的项在此放行）。
     Accept {
-        /// 偏好 key。
+        /// 待确认的偏好 key。
         key: String,
     },
-    /// 拒绝偏好(该 key 不再被学习)。
+    /// 拒绝偏好（该 key 不再被学习）。
     Reject {
-        /// 偏好 key。
+        /// 待拒绝的偏好 key。
         key: String,
     },
-    /// 删除偏好(「忘掉这条」)。
+    /// 删除偏好（「忘掉这条」）。
     Forget {
-        /// 偏好 key。
+        /// 待删除的偏好 key。
         key: String,
     },
 }
@@ -107,18 +526,24 @@ enum DiscussionAction {
         /// discussion.toml 路径。
         #[arg(long, short = 'c', value_name = "PATH")]
         config: PathBuf,
-        /// transcript 落盘路径(缺省 → 打印到 stdout)。
+        /// transcript 落盘路径（缺省 → 打印到 stdout）。
         #[arg(long, short = 'o', value_name = "FILE")]
         output: Option<PathBuf>,
+    },
+    /// 列出历史多 agent 讨论会话。
+    Ls {
+        /// 可选：按特定 discussion id（UUID）过滤。
+        #[arg(long)]
+        discussion_id: Option<String>,
     },
 }
 
 /// `security` 二级子命令。
 #[derive(Debug, Subcommand)]
 enum SecurityAction {
-    /// 跑 `cargo audit` 并打印报告(cargo-audit 不可用时如实降级)。
+    /// 跑 `cargo audit` 并打印报告（cargo-audit 不可用时如实降级）。
     Audit {
-        /// 扫描目录(缺省 → 当前目录)。
+        /// 扫描目录（缺省 → 当前目录）。
         #[arg(long, value_name = "PATH")]
         workspace: Option<PathBuf>,
     },
@@ -127,17 +552,19 @@ enum SecurityAction {
 /// `workspace` 二级子命令。
 #[derive(Debug, Subcommand)]
 enum WorkspaceAction {
+    /// 打印当前工作区同步提示。
+    Ls,
     /// 克隆远程仓库到本地目录。
     Clone {
         /// 远程仓库 URL。
         url: String,
-        /// 目标目录(缺省 → 用仓库名)。
+        /// 目标目录（缺省 → 用仓库名）。
         #[arg(long, value_name = "DIR")]
         dest: Option<PathBuf>,
         /// 分支 / tag。
         #[arg(long, value_name = "NAME")]
         branch: Option<String>,
-        /// 浅克隆深度(0 = 全量)。
+        /// 浅克隆深度（0 = 全量）。
         #[arg(long, default_value_t = 0)]
         depth: u32,
     },
@@ -146,7 +573,7 @@ enum WorkspaceAction {
 /// `session` 二级子命令。
 #[derive(Debug, Subcommand)]
 enum SessionAction {
-    /// 列出本地 session(默认 20 条)。
+    /// 列出本地 session（默认 20 条）。
     Ls {
         #[arg(long, short = 'n', default_value_t = 20)]
         limit: usize,
@@ -175,20 +602,20 @@ enum SessionAction {
         #[arg(long, short = 'o', value_name = "FILE")]
         out: Option<PathBuf>,
     },
-    /// 跨会话按模型汇总 token 用量(v1.x 模型级统计)。
+    /// 跨会话按模型汇总 token 用量（v1.x 模型级统计）。
     Stats {
-        /// 只统计该 workspace 下的会话(缺省 → 全部会话)。
+        /// 只统计该 workspace 下的会话（缺省 → 全部会话）。
         #[arg(long, value_name = "PATH")]
         workspace: Option<String>,
     },
-    /// 跨会话全文搜索(v1.5:找回「上次那个报错 / 修法在哪个 session」)。
+    /// 跨会话全文搜索（找回历史错误信息或对话片段）。
     Search {
-        /// 搜索词(大小写不敏感子串)。
+        /// 搜索词（大小写不敏感子串）。
         query: String,
-        /// 命中数上限(默认 50)。
+        /// 命中数上限（默认 50）。
         #[arg(long, short = 'n', default_value_t = 50)]
         limit: usize,
-        /// 以 JSON 行输出(便于脚本消费)。
+        /// 以 JSON 行输出（便于脚本消费）。
         #[arg(long)]
         json: bool,
     },
@@ -197,21 +624,28 @@ enum SessionAction {
 /// `traces` 二级子命令。
 #[derive(Debug, Subcommand)]
 enum TracesAction {
-    /// 列出本地 LLM 调用 session(默认 20 条)。
+    /// 列出本地 LLM 调用 session（默认 20 条）。
     Ls {
         #[arg(long, short = 'n', default_value_t = 20)]
         limit: usize,
     },
     /// 显示某 session 的逐条 LLM 调用详情。
     Show { id: String },
-    /// 展示 span 日志(含失败调用 `model.request.failed`)。
+    /// 展示 span 日志（含失败调用 `model.request.failed`）。
     Spans {
-        /// 只看某 session 的事件(完整 UUID 或前缀);缺省 → 全部。
+        /// 只看某 session 的事件（完整 UUID 或前缀）；缺省 → 全部。
         id: Option<String>,
-        /// 回看最近 N 天(默认 7)。
+        /// 回看最近 N 天（默认 7）。
         #[arg(long, short = 'd', default_value_t = 7)]
         days: usize,
     },
+}
+
+/// 构造多线程 tokio runtime 执行异步 CLI 子命令。
+fn block_on_cli<F: std::future::Future>(fut: F) -> anyhow::Result<F::Output> {
+    let rt = tokio::runtime::Runtime::new()
+        .map_err(|e| anyhow::anyhow!("tokio runtime 初始化失败: {e}"))?;
+    Ok(rt.block_on(fut))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -220,12 +654,227 @@ fn main() -> anyhow::Result<()> {
         println!("{}", zhuye_cli::dump_slash_registry_json());
         return Ok(());
     }
-    // 全局 `--cwd` / `-C`:最早应用,后续 `current_dir()` / 配置路径都基于此。
+    // 全局 `--cwd` / `-C`：最早应用，后续 `current_dir()` / 配置路径均基于此。
     if let Some(p) = &cli.cwd {
         std::env::set_current_dir(p).map_err(|e| anyhow::anyhow!("--cwd {}: {e}", p.display()))?;
     }
     match cli.command {
         None => zhuye_cli::run(cli.tui_args),
+        Some(Command::Exec { args }) => zhuye_exec::run(*args),
+        Some(Command::Serve { args }) => zhuye_exec::serve::run_serve(*args),
+        Some(Command::Login {
+            provider,
+            api_key,
+            force,
+        }) => zhuye_cli::cli::login::run(&provider, api_key, force),
+        Some(Command::Init { force }) => {
+            let (path, written) = zhuye_cli::cli::init::run(force)?;
+            if written {
+                println!("created {}", path.display());
+            } else {
+                println!(
+                    "{} already exists (pass --force to overwrite)",
+                    path.display()
+                );
+            }
+            Ok(())
+        }
+        Some(Command::Mcp { action }) => match action {
+            McpAction::Ls => zhuye_cli::cli::mcp::ls(),
+            McpAction::Add {
+                name,
+                command,
+                args,
+                url,
+                header,
+                timeout_ms,
+            } => zhuye_cli::cli::mcp::add(&name, command, args, url, header, timeout_ms),
+            McpAction::Remove { name } => zhuye_cli::cli::mcp::remove(&name),
+            McpAction::Registry { action: ra } => match ra {
+                McpRegistryAction::Ls => zhuye_cli::cli::mcp::registry_ls(),
+                McpRegistryAction::Show { id } => zhuye_cli::cli::mcp::registry_show(&id),
+            },
+            McpAction::Test { name } => block_on_cli(zhuye_cli::cli::mcp::test(&name))?,
+            McpAction::Show { name } => zhuye_cli::cli::mcp::show(&name),
+        },
+        Some(Command::Config { action }) => match action {
+            ConfigAction::Show { reveal } => zhuye_cli::cli::config::show(reveal),
+            ConfigAction::Set { key, value } => zhuye_cli::cli::config::set(&key, &value),
+            ConfigAction::Unset { key } => zhuye_cli::cli::config::unset(&key),
+            ConfigAction::Edit => zhuye_cli::cli::config::edit(),
+            ConfigAction::Ls => zhuye_cli::cli::config::ls(),
+        },
+        Some(Command::Secrets { action }) => match action {
+            SecretsAction::Set { name } => zhuye_cli::cli::secrets::set(&name),
+            SecretsAction::Get { name } => zhuye_cli::cli::secrets::get(&name),
+            SecretsAction::List => zhuye_cli::cli::secrets::list(),
+            SecretsAction::Delete { name, yes } => zhuye_cli::cli::secrets::delete(&name, yes),
+        },
+        Some(Command::Doctor {
+            check_network,
+            dump_config,
+        }) => block_on_cli(zhuye_cli::cli::doctor::run(check_network, dump_config))?,
+        Some(Command::Models { action }) => {
+            let code = match action {
+                ModelsAction::List {
+                    provider,
+                    free_only,
+                    json,
+                    timeout_secs,
+                } => block_on_cli(zhuye_cli::cli::models::list(
+                    zhuye_cli::cli::models::ListArgs {
+                        provider,
+                        free_only,
+                        json,
+                        timeout_secs,
+                    },
+                ))??,
+                ModelsAction::Pick {
+                    provider,
+                    free_only,
+                    prefer,
+                    timeout_secs,
+                } => block_on_cli(zhuye_cli::cli::models::pick(
+                    zhuye_cli::cli::models::PickArgs {
+                        provider,
+                        free_only,
+                        prefer,
+                        timeout_secs,
+                    },
+                ))??,
+            };
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        Some(Command::Plugin { action }) => match action {
+            PluginAction::Install { path, scope } => {
+                block_on_cli(zhuye_cli::cli::plugin::install(&path, scope.into()))?
+            }
+            PluginAction::List => zhuye_cli::cli::plugin::list(),
+            PluginAction::Info { id } => zhuye_cli::cli::plugin::info(&id),
+            PluginAction::Enable { id } => zhuye_cli::cli::plugin::enable(&id),
+            PluginAction::Disable { id } => zhuye_cli::cli::plugin::disable(&id),
+            PluginAction::Uninstall { id, scope, yes } => {
+                zhuye_cli::cli::plugin::uninstall(&id, scope.into(), yes)
+            }
+            PluginAction::Show { id } => zhuye_cli::cli::plugin::show_manifest(&id),
+            PluginAction::Marketplace { action: ma } => match ma {
+                MarketplaceAction::Ls => zhuye_cli::cli::plugin::marketplace::marketplace_ls(),
+                MarketplaceAction::Add {
+                    name,
+                    from,
+                    repo,
+                    url,
+                    r#ref,
+                    sha,
+                    path,
+                } => block_on_cli(zhuye_cli::cli::plugin::marketplace::marketplace_add(
+                    &name, from, repo, url, r#ref, sha, path,
+                ))?,
+                MarketplaceAction::Remove { name } => {
+                    zhuye_cli::cli::plugin::marketplace::marketplace_remove(&name)
+                }
+                MarketplaceAction::Refresh { name } => block_on_cli(
+                    zhuye_cli::cli::plugin::marketplace::marketplace_refresh(name.as_deref()),
+                )?,
+                MarketplaceAction::Discover { topic, limit } => block_on_cli(
+                    zhuye_cli::cli::plugin::marketplace::marketplace_discover(&topic, limit),
+                )?,
+            },
+        },
+        Some(Command::Skill { action }) => match action {
+            SkillAction::Install { repo, dir } => block_on_cli(
+                zhuye_cli::cli::plugin::marketplace::skill_install(&repo, dir.as_deref()),
+            )?,
+        },
+        Some(Command::Lsp { action }) => match action {
+            LspAction::List => zhuye_cli::cli::lsp::list(),
+            LspAction::Status { name } => zhuye_cli::cli::lsp::status(&name),
+        },
+        Some(Command::Hooks { action }) => match action {
+            HooksAction::Ls => zhuye_cli::cli::hooks::ls(),
+            HooksAction::Disable { name } => zhuye_cli::cli::hooks::disable(&name),
+            HooksAction::Enable { name } => zhuye_cli::cli::hooks::enable(&name),
+        },
+        Some(Command::Task { action }) => match action {
+            TaskAction::Ls {
+                list,
+                include_deleted,
+            } => block_on_cli(zhuye_cli::cli::task::ls(list.as_deref(), include_deleted))?,
+            TaskAction::Show { list, task_id } => {
+                block_on_cli(zhuye_cli::cli::task::show(&list, task_id))?
+            }
+            TaskAction::Create {
+                subject,
+                description,
+                list,
+                active_form,
+            } => {
+                let list_id = if list.is_empty() {
+                    std::env::var("USER")
+                        .or_else(|_| std::env::var("USERNAME"))
+                        .unwrap_or_else(|_| "default".to_string())
+                } else {
+                    list
+                };
+                block_on_cli(zhuye_cli::cli::task::create(
+                    &subject,
+                    &description,
+                    &list_id,
+                    active_form.as_deref(),
+                ))?
+            }
+            TaskAction::Update {
+                task_id,
+                list,
+                status,
+                subject,
+            } => block_on_cli(zhuye_cli::cli::task::update(
+                task_id,
+                &list,
+                status.as_deref(),
+                subject.as_deref(),
+            ))?,
+            TaskAction::Stop { task_id, list } => {
+                block_on_cli(zhuye_cli::cli::task::stop(&list, task_id))?
+            }
+            TaskAction::Purge { team, list, yes } => {
+                zhuye_cli::cli::task::purge(team.as_deref(), list.as_deref(), yes)
+            }
+            TaskAction::Team { action: ta } => match ta {
+                TeamAction::Ls => block_on_cli(zhuye_cli::cli::task::team_ls())?,
+                TeamAction::Show { name } => block_on_cli(zhuye_cli::cli::task::team_show(&name))?,
+                TeamAction::Create { name, description } => block_on_cli(
+                    zhuye_cli::cli::task::team_create(&name, description.as_deref()),
+                )?,
+                TeamAction::Delete { name, yes } => {
+                    block_on_cli(zhuye_cli::cli::task::team_delete(&name, yes))?
+                }
+                TeamAction::Sync { list_specs } => {
+                    block_on_cli(zhuye_cli::cli::task::team_sync(list_specs))?
+                }
+            },
+        },
+        Some(Command::Pipeline { action }) => match action {
+            PipelineAction::Run {
+                config,
+                topic,
+                failure_policy,
+                output,
+                inputs,
+            } => block_on_cli(zhuye_cli::cli::pipeline::run(
+                &config,
+                &topic,
+                failure_policy.as_deref(),
+                output.as_deref(),
+                &inputs,
+            ))?,
+            PipelineAction::Team { name, topic } => {
+                block_on_cli(zhuye_cli::cli::pipeline::run_team(&name, &topic))?
+            }
+        },
         Some(Command::Session { action }) => match action {
             SessionAction::Ls { limit, model } => {
                 zhuye_cli::cli::session::ls(limit, model.as_deref())
@@ -247,6 +896,7 @@ fn main() -> anyhow::Result<()> {
             }
         },
         Some(Command::Workspace { action }) => match action {
+            WorkspaceAction::Ls => zhuye_cli::cli::workspace::hint(),
             WorkspaceAction::Clone {
                 url,
                 dest,
@@ -256,11 +906,10 @@ fn main() -> anyhow::Result<()> {
         },
         Some(Command::Discussion { action }) => match action {
             DiscussionAction::Run { config, output } => {
-                // 用与 zhuye-cli 同款的多线程 runtime(`Runtime::new()`):
-                // 讨论编排里有跨 task 的等待,current_thread 可能死锁。
-                let rt = tokio::runtime::Runtime::new()
-                    .map_err(|e| anyhow::anyhow!("tokio runtime 初始化失败: {e}"))?;
-                rt.block_on(zhuye_cli::cli::discussion::run(config, output))
+                block_on_cli(zhuye_cli::cli::discussion::run(config, output))?
+            }
+            DiscussionAction::Ls { discussion_id } => {
+                zhuye_cli::cli::discussion::ls(discussion_id.as_deref())
             }
         },
         Some(Command::Security { action }) => match action {
@@ -277,5 +926,20 @@ fn main() -> anyhow::Result<()> {
             TracesAction::Show { id } => zhuye_cli::cli::traces::show(&id),
             TracesAction::Spans { id, days } => zhuye_cli::cli::traces::spans(id.as_deref(), days),
         },
+        Some(Command::Update { check_only }) => zhuye_cli::cli::update::run(check_only),
+        Some(Command::Version) => {
+            println!("zhuye-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    #[test]
+    fn clap_cli_tree_is_valid() {
+        super::Cli::command().debug_assert();
     }
 }

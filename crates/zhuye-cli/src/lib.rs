@@ -72,17 +72,16 @@ pub fn dump_slash_registry_json() -> String {
 }
 
 #[derive(Debug, Default, Args)]
-#[group(multiple = false, required = false)]
 pub struct TuiArgs {
     #[arg(long)]
     pub prompt: Option<String>,
-    #[arg(long, short = 'c', group = "input")]
+    #[arg(long, short = 'c', conflicts_with_all = ["resume_by", "resume"])]
     pub continue_last: bool,
-    #[arg(long, short = 'r', value_name = "N", group = "input")]
+    #[arg(long, short = 'r', value_name = "N", conflicts_with_all = ["continue_last", "resume"])]
     pub resume_by: Option<usize>,
-    #[arg(long, group = "input")]
+    #[arg(long, conflicts_with_all = ["continue_last", "resume_by"])]
     pub resume: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["full_auto", "fullscreen"])]
     pub plan_mode: bool,
     /// 启动后进入完全托管模式(`PermissionMode::Bubble`):非高危工具通知式自动放行,
     /// 高危工具仍强制人工确认。与 `--plan-mode` 互斥。
@@ -96,6 +95,18 @@ pub struct TuiArgs {
     pub auto_root: bool,
     #[arg(long, default_value_t = false)]
     pub fullscreen: bool,
+    /// Agent 定义名（在 `~/.zhuye/agents/*.md` 与 `{workspace}/.zhuye/agents/*.md` 中查找，默认 `"default"`）。
+    #[arg(long, value_name = "NAME")]
+    pub agent: Option<String>,
+    /// 本次会话使用的提示词方案（`default`、`auto` 或 `.zhuye/prompts/*.md` 中的方案标识）。
+    #[arg(long, value_name = "PROFILE")]
+    pub prompt_profile: Option<String>,
+    /// 启动期附加的本地图片路径（可多次传入；支持 png/jpeg/gif/webp/bmp，单张 ≤10MiB）。
+    #[arg(long = "image", short = 'i', value_name = "PATH")]
+    pub images: Vec<String>,
+    /// 显式启用的插件 ID 列表（可多次传入；非空时覆盖 `[plugins].enabled_plugins`）。
+    #[arg(long = "plugin", value_name = "ID")]
+    pub plugins: Option<Vec<String>>,
 }
 
 /// 启动稳定的 ZhuYe 风格表现层,启用完整的 ZhuYe 运行时。
@@ -144,6 +155,39 @@ mod tests {
         assert!(
             FullCli::try_parse_from(["zhuye-cli", "--full-auto", "--plan-mode"]).is_err(),
             "--full-auto 与 --plan-mode 应互斥"
+        );
+        assert!(
+            FullCli::try_parse_from(["zhuye-cli", "--fullscreen", "--plan-mode"]).is_err(),
+            "--fullscreen 与 --plan-mode 应互斥"
+        );
+        assert!(
+            FullCli::try_parse_from(["zhuye-cli", "-c", "--resume", "abc"]).is_err(),
+            "-c 与 --resume 应互斥"
+        );
+        let parity = FullCli::try_parse_from([
+            "zhuye-cli",
+            "--plan-mode",
+            "--agent",
+            "reviewer",
+            "--prompt-profile",
+            "coding",
+            "--image",
+            "a.png",
+            "-i",
+            "b.jpg",
+            "--plugin",
+            "goal-queue",
+            "--plugin",
+            "smart-switch",
+        ])
+        .expect("TUI 扩展启动参数应可与运行模式组合");
+        assert!(parity.tui.plan_mode);
+        assert_eq!(parity.tui.agent.as_deref(), Some("reviewer"));
+        assert_eq!(parity.tui.prompt_profile.as_deref(), Some("coding"));
+        assert_eq!(parity.tui.images, vec!["a.png", "b.jpg"]);
+        assert_eq!(
+            parity.tui.plugins,
+            Some(vec!["goal-queue".to_string(), "smart-switch".to_string()])
         );
     }
 

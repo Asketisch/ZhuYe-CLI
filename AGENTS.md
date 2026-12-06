@@ -25,7 +25,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 | 历史行渲染 / statusline / cells / marker / notify | [src/history_render/](crates/zhuye-cli/src/history_render/AGENTS.md) |
 | 事件循环 / 按键路由 / UiState / 协议投影 / slash 执行分发 | [src/tui/](crates/zhuye-cli/src/tui/AGENTS.md) |
 | 呈现原语(vendored 上游 / 换行 / composer / 快照) | [src/tui_core/](crates/zhuye-cli/src/tui_core/AGENTS.md) |
-| headless 子命令(session / traces / discussion / security / workspace / preference / clap 路由) | [src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
+| headless 子命令(exec / serve / plugin / skill / mcp / config / hooks / task / pipeline / session 等 23 组 / clap 路由) | [src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
 | 构建面 / 依赖 / feature / bootstrap / 桩层 / picker | [crates/zhuye-cli/](crates/zhuye-cli/AGENTS.md) |
 | 测试分层 / 组字母 / coverage-audit / CI 门禁 | [tests/](tests/AGENTS.md) |
 | 构建 / 发版 / 安装脚本 | [scripts/](scripts/AGENTS.md) |
@@ -80,21 +80,20 @@ make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(�
 
 | 模块 | 职责 |
 |------|------|
-| `src/bin/main.rs` | thin binary:clap 路由。无子命令 → TUI;`session`/`traces`/`workspace`/`discussion`/`security`/`preference` → headless 执行完退出 |
+| `src/bin/main.rs` | thin binary:clap 路由。无子命令 → TUI;`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 23 个子命令 → headless 执行完退出 |
 | `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread,进入 TUI |
 | `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界 |
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
 | `slash/` | Slash 命令单一事实源(`SLASH_REGISTRY` / `parse_slash` / 动态 `/help` / `--dump-slash-registry`) |
 | `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、文本安全清理 |
 | `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根平铺按功能归组:人读渲染/overlay 视图、终端基础设施、辅助函数、引擎桩、兼容垫片(旧路径经 lib.rs 垫片兼容;归组细节见 crate 篇) |
-| `cli/`(session / traces / discussion / security / workspace / preference) | headless 子命令实现(调 zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
+| `cli/`(session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / models / pipeline / plugin / secrets / task / update + exec/serve/skill/version 入口路由) | headless 子命令实现(直连 zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
 
 ### 核心引擎(submodule,只读消费,勿改)
 
 `zhuye-agent/crates/{protocol,abilities,resources,orchestration,integrations,runtime}(烛夜更名后 crate 名为 `zhuye-*`)` 六层。
-本 crate 直接依赖的关键 crate:zhuye-core(AgentThread)、zhuye-llm(ModelRegistry)、
-zhuye-tools(内置工具)、zhuye-config、zhuye-rollout、zhuye-telemetry、
-zhuye-task/subagent、zhuye-protocol。
+本 crate 直接依赖的关键 crate:zhuye-core(AgentThread)、zhuye-exec(exec/serve/login)、zhuye-session(共享引导装配)、
+zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secrets、zhuye-plugin、zhuye-skills、zhuye-hooks、zhuye-mcp、zhuye-lsp、zhuye-task、zhuye-pipeline、zhuye-rollout、zhuye-telemetry、zhuye-subagent、zhuye-protocol。
 
 ## 关键约束(改代码前必读)
 

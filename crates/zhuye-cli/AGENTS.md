@@ -68,14 +68,15 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
     (否则子会话落「未归属」组)。升级 submodule 时若 `SubAgentFactory`
     增删装配点,同步本仓 `build_m5` 与 exec `bootstrap_m5` 对齐;
     读取侧血缘标注见 [cli 篇](src/cli/AGENTS.md) 契约 6。
-11. **MCP 生命周期事件双臂**(`bootstrap_wiring::bootstrap_m6` 同款转发 task,
-    指针 e246299 起):`ToolsChanged` 按注册表现状求差集反注册消失工具、
-    新工具绑活连接重挂(注册表是 LLM 可见面唯一真相,差集辅助函数
-    `removed_mcp_tools` 有单测);`Elicitation` 因本构建**无交互面**按
-    fail-closed 立即以 `cancel` 回执(不登记 waiter,不等 TTL;事件仍转发,
-    conversion.rs 渲染 Notice 保证可见性)。将来补表单 UI 时,需改为登记
-    `thread.config().approval_context.mcp_elicitations` 共享表 + TTL 兜底
-    (对齐 exec `bootstrap_m6`:登记必须先于发事件)。
+11. **MCP 生命周期事件双臂**(`bootstrap_wiring::bootstrap_mcp` 同款转发 task,
+    指针 e246299 起,611b20c 补齐交互面):`ToolsChanged` 按注册表现状求差集反注册
+    消失工具、新工具绑活连接重挂(注册表是 LLM 可见面唯一真相,差集辅助函数
+    `removed_mcp_tools` 有单测);`Elicitation` 先将 oneshot 发送端登记进
+    `factory.approval_context().mcp_elicitations`(先于发 `EventMsg::McpElicitation`),
+    并挂 `ZHUYE_MCP_ELICITATION_TTL_SECS`(默认 300s)超时 fail-closed `cancel`
+    保底任务;TUI 经 `adapter` / `conversion` / `views/interaction_widgets` /
+    `key_router` 渲染 `Link` 与 `Form`(`Text{secret}`/`Number`/`Boolean`/`Enum`)
+    并提交 `Op::McpElicitationResponse`。
 12. **v1.x 特性段装配单点**(`bootstrap_wiring::apply_feature_sections`,
     指针 e52bfda 起):配置段 → `AgentConfig` 的映射集中在该纯函数(与 exec
     `headless` 装配同口径)—— `[tool_journal].strict` / `[turn_scheduling].serial` /
@@ -135,6 +136,10 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       `with_approval_context(factory.approval_context())`(父子会话共享审批上下文)、
       resume 路径恢复 `last_prompt_snapshot` + `recovered_tool_executions` + 展示 `unsettled_inputs` 提醒、
       `build_side_channel_factory` + `SideChannelDriver`(复用主会话权限/sandbox/`InheritedPlanGate` 且摘除主 rollout `recorder = None`,支撑 `/side`、`/btw` 与 autopilot 旁路);
+    - **指针 `611b20c` 全能力同步**:`Cargo.toml` 镜像补 `zhuye-session`/`zhuye-secrets`/`zhuye-pipeline`;
+      `bootstrap` / `bootstrap_wiring` 将遥测、脱敏、M4/coordinator 装配、配额跟踪、`apply_zhuye_config`、活动日志与 plan/edit hook 收口委托 `zhuye_session`,保留 TUI 共享 `FilePermissionStore`、`resolve_sandbox_baseline`、`build_tool_env`、`AgentsMdHook`、`CrossSessionRecallHook`、`MemoryTool`/`PreferenceTool`;
+      `TuiArgs` 补齐 `--agent`/`--prompt-profile`/`-i|--image`/`--plugin` 并保留 `--plan-mode` 与 `--full-auto`/`--fullscreen`、`-c`/`-r`/`--resume` 互斥;
+      `config_reload` 收口使用 `old.diff(new).affects_model_registry()` 与 `section_names()`。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 

@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use zhuye_core::{AgentConfig, AgentThread};
-use zhuye_hooks::builtins::{PlanModeGate, build_read_before_edit};
 use zhuye_llm::ModelRegistry;
 use zhuye_permissions::{FilePermissionStore, StorePermissionResolver};
 use zhuye_tools::ToolRegistry;
@@ -57,6 +56,77 @@ pub struct TuiRuntimeHandles {
     pub lifecycle_tx: tokio::sync::mpsc::Sender<zhuye_protocol::Event>,
     /// resume 时探测到的未完成输入数（上次崩溃/强退遗留，TUI 启动时仅提示、不重放）。
     pub unsettled_inputs: usize,
+    /// 当前激活的 agent 定义名（默认 `"default"`，或由 `--agent` 指定）。
+    pub agent_name: String,
+    /// 共享 skills 目录（bootstrap 期扫描，供 `/skills` overlay 展示与重载）。
+    pub skills_catalog: Arc<zhuye_skills::SkillsCatalog>,
+    /// 共享记忆 store（供 `/memories` 查看与管理）。
+    pub memory_store: Arc<dyn zhuye_memory::MemoryStore>,
+    /// 启动期 `-i/--image` 已校验通过的图片路径，交给 TUI 主循环提交或预挂载到 composer。
+    pub initial_images: Vec<PathBuf>,
+}
+
+/// 将 `--prompt-profile` 字符串解析为协议层的 `PromptSelection`。
+pub(crate) fn parse_prompt_selection(profile: &str) -> zhuye_protocol::PromptSelection {
+    match profile {
+        "default" => zhuye_protocol::PromptSelection::Default,
+        "auto" => zhuye_protocol::PromptSelection::Auto,
+        other => zhuye_protocol::PromptSelection::Manual {
+            profile: other.to_string(),
+        },
+    }
+}
+
+/// 校验 `--image` 传入的图片路径（检查扩展名 png/jpeg/gif/webp/bmp、可读性与 10MiB 上限），
+/// 使非法图片在进入 raw mode 前即 fail-fast 报错退出。
+pub(crate) fn resolve_initial_images(paths: &[String]) -> Result<Vec<PathBuf>> {
+    const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+    let mut resolved = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let p = PathBuf::from(raw);
+        let ext_ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            matches!(
+                e.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+            )
+        });
+        if !ext_ok {
+            anyhow::bail!("不支持的图片格式(仅 png/jpeg/gif/webp/bmp): {raw}");
+        }
+        let meta = std::fs::metadata(&p).map_err(|e| anyhow::anyhow!("读取图片失败 {raw}: {e}"))?;
+        if !meta.is_file() {
+            anyhow::bail!("图片路径不是普通文件: {raw}");
+        }
+        if meta.len() > MAX_IMAGE_BYTES {
+            anyhow::bail!("图片超过 10MiB 上限({} bytes): {raw}", meta.len());
+        }
+        resolved.push(p);
+    }
+    Ok(resolved)
+}
+
+/// 若指定 `--prompt-profile`，在进 TUI 前应用并校验证明方案存在；
+/// 方案不存在时消费 `EventMsg::Error` 并 fail-fast。
+async fn apply_prompt_profile(thread: &AgentThread, profile: Option<&str>) -> Result<()> {
+    let Some(profile) = profile else {
+        return Ok(());
+    };
+    let selection = parse_prompt_selection(profile);
+    let sub = zhuye_protocol::Submission::with_id(
+        uuid::Uuid::new_v4().to_string(),
+        zhuye_protocol::Op::PromptCommand {
+            action: zhuye_protocol::PromptAction::Select {
+                selection: Some(selection),
+            },
+        },
+    );
+    let mut handle = thread.submit(sub).await;
+    while let Some(ev) = handle.next().await {
+        if let zhuye_protocol::EventMsg::Error(err) = ev.msg {
+            anyhow::bail!("{}", err.message);
+        }
+    }
+    Ok(())
 }
 
 /// 加载 config + 构建 ZhuYe runtime,然后进入 TUI 主循环。
@@ -290,11 +360,20 @@ pub(crate) async fn assemble_runtime(
     workspace: PathBuf,
 ) -> Result<(Arc<AgentThread>, TuiRuntimeHandles)> {
     use crate::bootstrap_wiring::{
-        SideChannelSecurity, apply_coordinator_from_config, bootstrap_lsp, bootstrap_mcp, build_m4,
-        build_m5, build_quota_tracker, build_sanitizer, build_side_channel_factory,
-        build_telemetry_sink, spawn_autopilot_driver, spawn_cron_driver,
+        SideChannelSecurity, bootstrap_lsp, bootstrap_mcp, build_m5, build_side_channel_factory,
+        register_tui_m4_tools, spawn_autopilot_driver, spawn_cron_driver,
         spawn_memory_consolidation_task, wire_goal_queue_plugin,
     };
+
+    // 0. 启动期参数前置解析与校验（在进 TUI 前对非法图片路径 fail-fast）。
+    let initial_images = resolve_initial_images(&args.images)?;
+    let agent_name = args
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
 
     // 1. 解析 registry + model。
     let registry = Arc::new(ModelRegistry::new());
@@ -319,8 +398,11 @@ pub(crate) async fn assemble_runtime(
     zhuye_llm::set_context_window_overrides(&zhuye_cfg.effective_context_window_overrides(&model));
 
     // 1.5 sanitizer + hook engine + builtin tools。
-    let sanitizer = build_sanitizer(zhuye_cfg.sanitize.as_ref());
-    let plugin_enabled_ids = zhuye_cfg.plugins.enabled_plugins.clone();
+    let sanitizer = zhuye_session::build_sanitizer(zhuye_cfg.sanitize.as_ref());
+    let plugin_enabled_ids = match args.plugins.as_deref() {
+        Some(list) if !list.is_empty() => list.to_vec(),
+        _ => zhuye_cfg.plugins.enabled_plugins.clone(),
+    };
     let plugin_disabled_ids = zhuye_cfg.plugins.disabled_plugins.clone();
     let hook_engine =
         build_hook_engine(&zhuye_cfg.hooks, &plugin_enabled_ids, &plugin_disabled_ids);
@@ -438,29 +520,37 @@ pub(crate) async fn assemble_runtime(
         zhuye_rollout::JsonlRolloutWriter::new(zhuye_rollout::path::default_base(), session_id),
     );
 
-    let telemetry = build_telemetry_sink(&zhuye_cfg);
+    let telemetry = zhuye_session::build_telemetry_sink(&zhuye_cfg, None);
     let compact_prefix_slot: zhuye_core::config::CompactPrefixSlot =
         Arc::new(parking_lot::RwLock::new(None));
-    let m4 = build_m4(
-        &workspace,
-        "default",
-        &model,
-        &registry,
-        session_id,
-        zhuye_cfg.compact.trigger_tokens,
-        &zhuye_cfg,
-        telemetry.clone(),
-        Some(recorder.clone()),
-        &tools,
-        compact_prefix_slot.clone(),
-    );
+    let mut m4_out = zhuye_session::bootstrap_m4(zhuye_session::M4BootstrapOptions {
+        workspace: &workspace,
+        agent_name: &agent_name,
+        model: &model,
+        registry: &registry,
+        thread_id: session_id,
+        cfg: &zhuye_cfg,
+        extra_prompt_dirs: &[],
+        extra_skill_dirs: &[],
+        rollout_base: None,
+        rollout_enabled: false,
+        toml_trigger_tokens: zhuye_cfg.compact.trigger_tokens,
+        telemetry: telemetry.clone(),
+        compact_prefix_slot: Some(compact_prefix_slot.clone()),
+        tools: Some(&tools),
+    });
+    m4_out.deps.recorder = Some(recorder.clone());
+    register_tui_m4_tools(&tools, &m4_out, &agent_name, session_id);
+    let skills_catalog = m4_out.deps.skills.clone();
+    let memory_store = m4_out.deps.memory.clone();
+    let m4 = m4_out.deps;
     let skills_for_plugins = m4.skills.clone();
 
     let cancel = tokio_util::sync::CancellationToken::new();
 
     let factory = build_m5(
         &workspace,
-        "default",
+        &agent_name,
         &model,
         &registry,
         session_id,
@@ -486,7 +576,13 @@ pub(crate) async fn assemble_runtime(
             tracing::warn!(error = %e, "coordinator: sync_team_specs 失败");
         }
     }
-    apply_coordinator_from_config(&zhuye_cfg, &workspace, Some(&m4), &factory, &tools);
+    zhuye_session::apply_coordinator_from_config(
+        &zhuye_cfg,
+        &workspace,
+        Some(&m4),
+        &factory,
+        &tools,
+    );
 
     // 回合级装配:token 预算 / 最大迭代 / 配额跟踪 / 工具级 env / sandbox。
     let token_budget = zhuye_core::config::token_budget_from_env(
@@ -497,7 +593,7 @@ pub(crate) async fn assemble_runtime(
     );
     let max_iterations =
         zhuye_core::config::max_iterations_from_env(zhuye_cfg.active.max_iterations);
-    let quota_tracker = build_quota_tracker(&zhuye_cfg);
+    let quota_tracker = zhuye_cfg.build_quota_tracker();
     if let Some(t) = &quota_tracker {
         t.load_state();
     }
@@ -529,26 +625,33 @@ pub(crate) async fn assemble_runtime(
     // 6. AgentConfig + AgentThread。
     let initial_mode = resolve_initial_permission_mode(args);
     let cfg = {
-        let mut c = AgentConfig::new(model.clone(), workspace.clone())
-            .with_approvals(true)
-            .with_sandbox_default(sandbox_default)
-            .with_sandbox_writable(sandbox_writable.clone())
-            .with_sandbox_network(sandbox_network)
-            .with_m4(m4)
-            .with_approval_context(factory.approval_context())
-            .with_initial_effort(zhuye_cfg.resolve_reasoning_effort())
-            .with_initial_permission_mode(initial_mode)
-            .with_policy(Arc::new(zhuye_cfg.routing_policy_with(&model)))
-            .with_token_budget(token_budget)
-            .with_max_iterations(max_iterations)
-            .with_quota_tracker(quota_tracker.clone())
-            .with_tool_env(tool_env)
-            .with_telemetry(telemetry.clone())
-            .with_cancel(cancel.clone())
-            .with_subagent_runtime(subagent_runtime)
-            .with_session_id(session_id)
-            .with_context_window_overrides(zhuye_cfg.effective_context_window_overrides(&model))
-            .with_compact_main_prefix_slot(compact_prefix_slot);
+        let mut c = zhuye_session::apply_zhuye_config(
+            AgentConfig::new(model.clone(), workspace.clone()),
+            &zhuye_cfg,
+            zhuye_session::AgentConfigOptions {
+                initial_permission_mode: Some(initial_mode),
+                approvals: Some(true),
+                cancel: Some(cancel.clone()),
+                session_id: Some(session_id),
+                telemetry: telemetry.clone(),
+                quota_tracker: quota_tracker.clone(),
+                token_budget,
+                max_iterations: Some(max_iterations),
+                compact_prefix_slot: Some(compact_prefix_slot),
+                policy: Some(Arc::new(zhuye_cfg.routing_policy_with(&model))),
+                tool_defer_enabled: gates.tool_defer,
+                prompt_guard: prompt_guard.clone(),
+                guard_stats: guard_stats.clone(),
+                subagent_runtime: Some(subagent_runtime),
+                approval_context: Some(factory.approval_context()),
+                m4: Some(m4),
+                ..Default::default()
+            },
+        )
+        .with_sandbox_default(sandbox_default)
+        .with_sandbox_writable(sandbox_writable.clone())
+        .with_sandbox_network(sandbox_network)
+        .with_tool_env(tool_env);
         if !prior_messages.is_empty() {
             c = c.with_preload_messages(prior_messages.clone());
         }
@@ -558,10 +661,6 @@ pub(crate) async fn assemble_runtime(
             c = c.with_permission_resolver(resolver);
         }
         c.yolo_classifier = Some(Arc::new(zhuye_permissions::HeuristicYoloClassifier));
-        crate::bootstrap_wiring::apply_feature_sections(&mut c, &zhuye_cfg);
-        c.prompt_guard = prompt_guard.clone();
-        c.guard_stats = guard_stats.clone();
-        c.tool_defer_enabled = gates.tool_defer;
         let side_channel_driver = zhuye_core::side_channel::SideChannelDriver::new_with_context(
             zhuye_core::side_channel::SideChannelRegistry::new(),
             c.workspace.clone(),
@@ -599,21 +698,13 @@ pub(crate) async fn assemble_runtime(
         Some(hook_engine.clone()),
     ));
 
-    if zhuye_cfg
-        .telemetry
-        .as_ref()
-        .is_none_or(|t| t.activity_enabled())
-    {
-        let logger = zhuye_telemetry::ActivityLogger::with_default_home();
-        let rx = thread.subscribe_session();
-        tokio::spawn(zhuye_telemetry::pump_events(logger, rx));
-    }
+    zhuye_session::maybe_spawn_activity_logger(&thread, &zhuye_cfg);
 
     spawn_cron_driver(&tools, &thread, session_id, cancel.clone());
     spawn_autopilot_driver(&thread, cancel.clone());
 
-    // 7. 内置 hooks。
-    thread.register_hook(PlanModeGate::default_mode());
+    // 7. 内置 hooks（Plan / ReadBeforeEdit 委托 zhuye_session 共享装配）。
+    zhuye_session::register_plan_and_edit_hooks(&thread, &zhuye_cfg);
     if zhuye_cfg.active.agents_md.unwrap_or(true) {
         let user_data_dir = zhuye_config::data_path_or_relative(&[]);
         thread.register_hook(zhuye_exec::builtin_hooks::AgentsMdHook::new(
@@ -629,12 +720,6 @@ pub(crate) async fn assemble_runtime(
         recall_hook
     };
     thread.register_hook(recall_hook);
-    let rbe_section = zhuye_cfg.hooks.read_before_edit.as_ref();
-    let (_rbe_state, rbe_hook) = build_read_before_edit(
-        rbe_section.and_then(|s| s.enabled),
-        rbe_section.and_then(|s| s.mtime_drift_tolerance_ms),
-    );
-    thread.register_hook(rbe_hook);
 
     // 8. CLI 启动模式日志。
     if args.plan_mode {
@@ -645,7 +730,13 @@ pub(crate) async fn assemble_runtime(
 
     // 9. MCP / LSP bootstrap（未挂载外部 MCP 时仅构造一份空管理器供资源/插件双侧共用）。
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::channel::<zhuye_protocol::Event>(64);
-    let mcp_manager = bootstrap_mcp(&zhuye_cfg, lifecycle_tx.clone(), tools.clone()).await;
+    let mcp_manager = bootstrap_mcp(
+        &zhuye_cfg,
+        lifecycle_tx.clone(),
+        tools.clone(),
+        factory.approval_context().mcp_elicitations.clone(),
+    )
+    .await;
     let lsp_manager = bootstrap_lsp(
         &zhuye_cfg,
         lifecycle_tx.clone(),
@@ -722,7 +813,8 @@ pub(crate) async fn assemble_runtime(
         session_id,
         cancel.clone(),
     );
-    spawn_memory_consolidation_task(&workspace, "default", cancel.clone());
+    spawn_memory_consolidation_task(&workspace, &agent_name, cancel.clone());
+    apply_prompt_profile(&thread, args.prompt_profile.as_deref()).await?;
 
     let handles = TuiRuntimeHandles {
         lifecycle_rx,
@@ -740,6 +832,10 @@ pub(crate) async fn assemble_runtime(
         hook_engine,
         lifecycle_tx,
         unsettled_inputs: unsettled_inputs.len(),
+        agent_name,
+        skills_catalog,
+        memory_store,
+        initial_images,
     };
     Ok((thread, handles))
 }
@@ -944,6 +1040,66 @@ mod tests {
         assert!(
             child_token.is_cancelled(),
             "handles.cancel 须级联取消子令牌"
+        );
+    }
+
+    #[test]
+    fn resolve_initial_images_and_prompt_selection_validate_inputs() {
+        assert_eq!(
+            parse_prompt_selection("default"),
+            zhuye_protocol::PromptSelection::Default
+        );
+        assert_eq!(
+            parse_prompt_selection("auto"),
+            zhuye_protocol::PromptSelection::Auto
+        );
+        assert_eq!(
+            parse_prompt_selection("coding"),
+            zhuye_protocol::PromptSelection::Manual {
+                profile: "coding".into()
+            }
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("sample.png");
+        std::fs::write(&img, b"\x89PNG\r\n\x1a\n").unwrap();
+        let txt = dir.path().join("note.txt");
+        std::fs::write(&txt, b"hello").unwrap();
+
+        let ok = resolve_initial_images(&[img.display().to_string()]).expect("合法 png 应通过");
+        assert_eq!(ok, vec![img]);
+        assert!(resolve_initial_images(&[txt.display().to_string()]).is_err());
+        assert!(resolve_initial_images(&["/nonexistent/missing.png".into()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn assemble_runtime_respects_agent_and_prompt_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = zhuye_config::ZhuyeConfig {
+            model_group: vec![zhuye_config::ModelGroupSection {
+                id: "mock".into(),
+                endpoint: "mock".into(),
+                model: Some("mock-1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        cfg.active.group = Some("mock".into());
+        let args = TuiArgs {
+            agent: Some("reviewer".into()),
+            prompt_profile: Some("auto".into()),
+            ephemeral_tasks: true,
+            ephemeral_teams: true,
+            ..Default::default()
+        };
+
+        let (thread, handles) = assemble_runtime(&args, cfg, dir.path().to_path_buf())
+            .await
+            .expect("--agent + --prompt-profile 应成功装配");
+        assert_eq!(handles.agent_name, "reviewer");
+        assert_eq!(
+            thread.config().current_prompt_selection(),
+            zhuye_protocol::PromptSelection::Auto
         );
     }
 }

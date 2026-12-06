@@ -1,6 +1,4 @@
-//! `/skills` overlay — Skills Hub 显示当前技能列表 + 启用/禁用状态。
-//!
-//! 简化为：扫描已注册技能（来自配置/文件系统），显示列表，不直接修改状态。
+//! `/skills` overlay — Skills Hub 展示真实已扫描技能目录 + 内置技能状态。
 
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -22,53 +20,95 @@ pub struct SkillEntry {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    pub activated: bool,
+    pub source: String,
 }
 
 impl SkillEntry {
     pub fn checkbox(&self) -> &'static str {
-        if self.enabled { "[x]" } else { "[ ]" }
+        if self.activated {
+            "[*]"
+        } else if self.enabled {
+            "[x]"
+        } else {
+            "[ ]"
+        }
     }
 }
 
-/// 扫描已注册技能（简化实现：从已知的内置路径检测）。
-pub fn load_skills() -> Vec<SkillEntry> {
-    // 简化实现：从 Cargo.toml 技能位置扫描
+/// 扫描当前目录或使用 `SkillsCatalog` 构建真实技能列表：
+/// 1. 优先收录已扫描 catalog（来自 `{workspace,.zhuye,.agents,~/.zhuye,~/.agents}` 及已启用插件/bundled_skills）；
+/// 2. 对未在 catalog 中的内置技能以未启用 `[ ]` 展示，便于发现可用内置能力。
+pub fn load_skills_from_catalog(catalog: Option<&zhuye_skills::SkillsCatalog>) -> Vec<SkillEntry> {
     let mut skills: Vec<SkillEntry> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
 
-    // 内置技能（基于当前 TUI 已知功能）
-    let builtin = [
-        ("slash_popup", "Slash command popup (ComposerInput)", true),
-        ("file_mentions", "@file mentions in composer", true),
-        ("transcript_overlay", "Ctrl+T transcript pager", true),
-        ("plan_mode", "Plan mode approval overlay", true),
-        ("diff_overlay", "/diff unified diff viewer", true),
-        ("theme_picker", "/theme dark/light/no-color", true),
-        ("keymap_picker", "/keymap binding viewer", true),
-        ("statusline_picker", "/statusline item toggle", true),
-        ("image_picker", "/image file picker", true),
-        ("copy_history", "/copy agent reply selection", true),
-        ("fork_rewind", "/fork + /rewind session selection", true),
-        ("checkpoint", "/checkpoint git snapshot overlay", true),
-        ("skills_hub", "This overlay (skill list)", true),
-        ("traces", "/traces span event viewer", true),
-    ];
+    if let Some(cat) = catalog {
+        let mut names = cat.names();
+        names.sort();
+        for name in names {
+            if let Some(meta) = cat.get(&name) {
+                let source = meta
+                    .plugin_id
+                    .as_deref()
+                    .map(|p| format!("plugin:{p}"))
+                    .unwrap_or_else(|| meta.path.display().to_string());
+                let desc = if meta.description.trim().is_empty() {
+                    "(no description)".to_string()
+                } else {
+                    meta.description.clone()
+                };
+                skills.push(SkillEntry {
+                    activated: cat.is_activated(&name),
+                    name,
+                    description: desc,
+                    enabled: true,
+                    source,
+                });
+                seen.insert(meta.name);
+            }
+        }
+    }
 
-    for (name, desc, enabled) in builtin {
+    for meta in zhuye_skills::bundled_skills() {
+        if seen.contains(&meta.name) {
+            continue;
+        }
         skills.push(SkillEntry {
-            name: name.to_string(),
-            description: desc.to_string(),
-            enabled,
+            name: meta.name,
+            description: meta.description,
+            enabled: false,
+            activated: false,
+            source: "bundled (enable [active].bundled_skills = true)".to_string(),
         });
     }
+
     skills
+}
+
+/// 默认加载（未持有 `SkillsCatalog` 时扫一遍当前 cwd 默认目录 + 内置技能参考）。
+pub fn load_skills() -> Vec<SkillEntry> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let dirs = zhuye_config::default_skill_dirs(&cwd);
+    let refs: Vec<&std::path::Path> = dirs.iter().map(std::path::PathBuf::as_path).collect();
+    let catalog = zhuye_skills::SkillsCatalog::new();
+    catalog.scan(&refs);
+    load_skills_from_catalog(Some(&catalog))
+}
+
+/// 使用共享 `SkillsCatalog` 填充 `SkillsHubState`。
+pub fn populate_from_catalog(catalog: Option<&zhuye_skills::SkillsCatalog>) -> SkillsHubState {
+    SkillsHubState {
+        selected: 0,
+        skills: load_skills_from_catalog(catalog),
+    }
 }
 
 /// 填充 SkillsHubState。
 pub fn populate() -> SkillsHubState {
-    let skills = load_skills();
     SkillsHubState {
         selected: 0,
-        skills,
+        skills: load_skills(),
     }
 }
 
@@ -76,6 +116,8 @@ pub fn populate() -> SkillsHubState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillsHubAction {
     Close,
+    Reload,
+    Inspect,
     Nop,
 }
 
@@ -100,10 +142,8 @@ pub fn handle_key(state: &mut SkillsHubState, k: crossterm::event::KeyEvent) -> 
             state.selected = (state.selected + 1).min(last);
             SkillsHubAction::Nop
         }
-        KeyCode::Char('e') | KeyCode::Char('d') => {
-            // 简化：只提示（不直接切换，避免状态不一致）
-            SkillsHubAction::Nop
-        }
+        KeyCode::Char('r') => SkillsHubAction::Reload,
+        KeyCode::Enter => SkillsHubAction::Inspect,
         _ => SkillsHubAction::Nop,
     }
 }
@@ -171,8 +211,12 @@ pub fn draw(state: &SkillsHubState, frame: &mut Frame, area: Rect) {
 
     let hint = Line::from(Span::styled(
         format!(
-            " {}/{} · j/k navigate · Esc/q close ",
-            state.selected + 1,
+            " {}/{} · j/k navigate · Enter details · r reload · Esc/q close ",
+            if state.skills.is_empty() {
+                0
+            } else {
+                state.selected + 1
+            },
             state.skills.len()
         ),
         Style::default().fg(Color::DarkGray),
@@ -214,10 +258,12 @@ mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
-    fn load_skills_returns_builtins() {
-        let skills = load_skills();
+    fn load_skills_returns_catalog_and_bundled() {
+        let catalog = zhuye_skills::SkillsCatalog::new();
+        let skills = load_skills_from_catalog(Some(&catalog));
         assert!(!skills.is_empty());
-        assert!(skills.iter().all(|s| s.enabled));
+        // 空 catalog 时仅展示未启用的内置参考列表，不应假装全部已启用。
+        assert!(skills.iter().all(|s| !s.enabled));
     }
 
     #[test]

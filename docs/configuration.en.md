@@ -37,23 +37,29 @@ Launching without a subcommand starts the TUI. Common flags (see
 `zhuye-cli --help` for the full list):
 
 ```bash
-zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
+zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
+            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # Examples
-zhuye-cli --prompt "refactor this module for me"  # launch with an initial prompt
-zhuye-cli --resume sess_abc123            # resume a specific session
-zhuye-cli -c                              # continue the last session
-zhuye-cli -r 2                            # resume the 2nd most recent session
-zhuye-cli --plan-mode                     # start in Plan mode
-zhuye-cli --full-auto                     # full-auto mode (Bubble, auto-approves non-critical ops; alias --yolo)
-zhuye-cli --fullscreen                    # alternate-screen fullscreen (also ZHUYE_CLI_FULLSCREEN=1)
-zhuye-cli --cwd /path/to/project          # set the working directory
+zhuye-cli --prompt "refactor this module for me"            # launch with an initial prompt
+zhuye-cli --agent reviewer --prompt "review current branch" # select an agent profile + prompt
+zhuye-cli --prompt-profile concise                          # activate a prompt-profile layer
+zhuye-cli -i ./diagram.png --prompt "analyze diagram"       # attach an image at launch
+zhuye-cli --plugin ./my-plugin                              # load an extra local plugin directory
+zhuye-cli --resume sess_abc123                              # resume a specific session
+zhuye-cli -c                                                # continue the last session
+zhuye-cli -r 2                                              # resume the 2nd most recent session
+zhuye-cli --plan-mode                                       # start in Plan mode
+zhuye-cli --full-auto                                       # full-auto mode (Bubble, auto-approves non-critical ops; alias --yolo)
+zhuye-cli --fullscreen                                      # alternate-screen fullscreen (also ZHUYE_CLI_FULLSCREEN=1)
+zhuye-cli --cwd /path/to/project                            # set the working directory
 ```
 
-With a subcommand (`session` / `traces`) the binary runs headlessly and exits
-when done; see the "CLI subcommands" section of the README for usage.
+With a subcommand (23 headless groups including `exec` / `serve` / `session` / `traces` /
+`plugin` / `task`, etc.) the binary runs headlessly and exits when done; see the "CLI Subcommands"
+section of the README or `zhuye-cli <subcommand> --help`.
 
 ## 3. Environment Variables
 
@@ -64,6 +70,7 @@ when done; see the "CLI subcommands" section of the README for usage.
 | `ZHUYE_HOME` | Data directory, defaults to `~/.zhuye` |
 | `ZHUYE_CLI_FULLSCREEN` | `=1` enables alternate-screen fullscreen mode (equivalent to `--fullscreen`) |
 | `ZHUYE_SANDBOX_OS_LEVEL` | `=1` enables the OS-level sandbox (macOS Seatbelt / Linux Landlock) |
+| `ZHUYE_MCP_ELICITATION_TTL_SECS` | Pending MCP elicitation timeout in seconds (default `300`, fail-closed `cancel` on expiry) |
 | `RUST_LOG` | Log filtering, defaults to `warn,zhuye=info` |
 
 ## 4. Common config.toml Sections

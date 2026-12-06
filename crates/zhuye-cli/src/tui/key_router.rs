@@ -403,11 +403,17 @@ fn handle_centered_overlay_key(
                                 return;
                             };
                             let up_to = get_selected_turn_id(&overlay, &state.user_prompt_turns);
+                            let branch = overlay
+                                .fork_branch_name
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("tui-fork");
                             let base = zhuye_rollout::path::default_base();
                             match zhuye_rollout::index::fork_with_history(
                                 &base,
                                 parent_id,
-                                "tui-fork",
+                                branch,
                                 up_to.as_ref(),
                             ) {
                                 Ok(child_id) => {
@@ -418,7 +424,7 @@ fn handle_centered_overlay_key(
                                         })
                                         .unwrap_or_default();
                                     state.history.push(UiHistoryItem::Notice(format!(
-                                        "/fork: forked{preview}\n  → {child_id}\n  Resume with: zhuye-cli --resume {child_id}"
+                                        "/fork: forked ({branch}){preview}\n  → {child_id}\n  Resume with: zhuye-cli --resume {child_id}"
                                     )));
                                 }
                                 Err(e) => state.history.push(UiHistoryItem::Error(format!(
@@ -428,12 +434,17 @@ fn handle_centered_overlay_key(
                         }
                         ForkRewindMode::Rewind => {
                             if let Some(t) = text {
+                                let target_turn =
+                                    get_selected_turn_id(&overlay, &state.user_prompt_turns)
+                                        .map(|id| id.to_string());
                                 state.composer.clear();
                                 state.composer.handle_paste(t);
                                 emit_op(
                                     thread,
                                     event_tx,
-                                    zhuye_protocol::Op::Rewind { to_turn_id: None },
+                                    zhuye_protocol::Op::Rewind {
+                                        to_turn_id: target_turn,
+                                    },
                                 );
                                 state.history.push(UiHistoryItem::Notice(
                                     "/rewind: loaded prompt — edit and Enter to re-send.".into(),
@@ -486,6 +497,25 @@ fn handle_centered_overlay_key(
             use crate::picker::skills_hub::{SkillsHubAction, handle_key as sh_key};
             match sh_key(o, key) {
                 SkillsHubAction::Close => state.overlay = None,
+                SkillsHubAction::Reload => {
+                    slash_exec::rescan_skills_and_extensions(state, thread, event_tx);
+                    if let Some(LocalOverlay::SkillsHub(hub)) = state.overlay.as_mut() {
+                        *hub = crate::picker::skills_hub::populate_from_catalog(
+                            state.skills_catalog.as_deref(),
+                        );
+                    }
+                }
+                SkillsHubAction::Inspect => {
+                    if let Some(skill) = o.skills.get(o.selected).cloned() {
+                        state.history.push(UiHistoryItem::Notice(format!(
+                            "/skills: {} {} · {}\n  source: {}",
+                            skill.checkbox(),
+                            skill.name,
+                            skill.description,
+                            skill.source
+                        )));
+                    }
+                }
                 SkillsHubAction::Nop => {}
             }
         }
@@ -607,6 +637,10 @@ pub(crate) fn handle_key<T: TerminalOps>(
                 .push(UiHistoryItem::Notice("已取消回答(空文本回送)。".into()));
         }
         return Ok(false);
+    }
+
+    if let Some(handled) = handle_mcp_elicitation_key(key, state, thread, event_tx) {
+        return Ok(handled);
     }
 
     if let Some(plan) = state.pending.plan_approval.clone() {
@@ -854,12 +888,19 @@ pub(crate) fn handle_key<T: TerminalOps>(
                     .push(UiHistoryItem::UserAnswer(format!("(回答) {text}")));
                 return Ok(false);
             }
-            if text.is_empty() {
+            if let Some(mut pending) = state.pending.mcp_elicitation.take() {
+                submit_mcp_elicitation_field(&mut pending, &text, state, thread, event_tx);
                 return Ok(false);
             }
             let images = state.composer.attached_image_paths();
+            if text.is_empty() && images.is_empty() {
+                return Ok(false);
+            }
             if !images.is_empty() && !text.starts_with('/') {
-                let mut items = vec![zhuye_protocol::UserInputItem::Text { text: text.clone() }];
+                let mut items = Vec::with_capacity(images.len() + 1);
+                if !text.trim().is_empty() {
+                    items.push(zhuye_protocol::UserInputItem::Text { text: text.clone() });
+                }
                 for p in &images {
                     items.push(zhuye_protocol::UserInputItem::LocalImage { path: p.clone() });
                 }
@@ -871,10 +912,12 @@ pub(crate) fn handle_key<T: TerminalOps>(
                             .unwrap_or_else(|| p.display().to_string())
                     })
                     .collect();
-                state.history.push(UiHistoryItem::User(format!(
-                    "{text}  [🖼 {}]",
-                    names.join(", ")
-                )));
+                let label = if text.trim().is_empty() {
+                    format!("[🖼 {}]", names.join(", "))
+                } else {
+                    format!("{text}  [🖼 {}]", names.join(", "))
+                };
+                state.history.push(UiHistoryItem::User(label));
                 spawn_submission(
                     thread,
                     event_tx,
@@ -895,10 +938,289 @@ pub(crate) fn handle_key<T: TerminalOps>(
 }
 
 /// D2 修复：将 composer 内部 `InsertHistoryCell` 队列转发到 `UiState::history`。
-fn flush_composer_notices(state: &mut UiState) {
+pub(crate) fn flush_composer_notices(state: &mut UiState) {
     for msg in state.composer.take_notices() {
         state.history.push(UiHistoryItem::Notice(msg));
     }
+}
+
+/// 第 3 层：处理 MCP Elicitation 的热键（Link / 空 Form / Boolean 字段 / Esc 取消）。
+/// 返回 `Some(false)` 表示按键已消费，返回 `None` 表示交由 `composer` 采集文本/数字/枚举。
+fn handle_mcp_elicitation_key(
+    key: KeyEvent,
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) -> Option<bool> {
+    use zhuye_protocol::{McpElicitationFieldKind as Fk, McpElicitationKind as Ek};
+
+    let pending = state.pending.mcp_elicitation.as_ref()?;
+    let request_id = pending.request_id.clone();
+    let server = pending.server.clone();
+
+    if key.code == KeyCode::Esc
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        state.pending.mcp_elicitation = None;
+        emit_op(
+            thread,
+            event_tx,
+            zhuye_protocol::Op::McpElicitationResponse(zhuye_protocol::McpElicitationResponse {
+                id: request_id,
+                action: "cancel".into(),
+                content: None,
+            }),
+        );
+        state.history.push(UiHistoryItem::Notice(format!(
+            "🔌 MCP「{server}」交互已取消。"
+        )));
+        return Some(false);
+    }
+
+    match &pending.kind {
+        Ek::Link { .. } => {
+            let act = match key.code {
+                KeyCode::Char('y' | 'Y' | 'a' | 'A') | KeyCode::Enter => Some("accept"),
+                KeyCode::Char('d' | 'D') => Some("decline"),
+                KeyCode::Char('c' | 'C') => Some("cancel"),
+                _ => None,
+            };
+            if let Some(action) = act {
+                state.pending.mcp_elicitation = None;
+                emit_op(
+                    thread,
+                    event_tx,
+                    zhuye_protocol::Op::McpElicitationResponse(
+                        zhuye_protocol::McpElicitationResponse {
+                            id: request_id,
+                            action: action.into(),
+                            content: None,
+                        },
+                    ),
+                );
+                state.history.push(UiHistoryItem::Notice(format!(
+                    "🔌 MCP「{server}」链接交互已回执: {action}."
+                )));
+            }
+            Some(false)
+        }
+        Ek::Form { fields } => match fields.get(pending.current_field) {
+            None => {
+                let act = match key.code {
+                    KeyCode::Char('y' | 'Y' | 'a' | 'A') | KeyCode::Enter => Some("accept"),
+                    KeyCode::Char('d' | 'D') => Some("decline"),
+                    KeyCode::Char('c' | 'C') => Some("cancel"),
+                    _ => None,
+                };
+                if let Some(action) = act {
+                    let taken = state.pending.mcp_elicitation.take()?;
+                    let content = if action == "accept" {
+                        Some(serde_json::Value::Object(taken.answers))
+                    } else {
+                        None
+                    };
+                    emit_op(
+                        thread,
+                        event_tx,
+                        zhuye_protocol::Op::McpElicitationResponse(
+                            zhuye_protocol::McpElicitationResponse {
+                                id: request_id,
+                                action: action.into(),
+                                content,
+                            },
+                        ),
+                    );
+                    state.history.push(UiHistoryItem::Notice(format!(
+                        "🔌 MCP「{server}」表单交互已回执: {action}."
+                    )));
+                }
+                Some(false)
+            }
+            Some(field) if matches!(field.kind, Fk::Boolean) => {
+                let val_opt = match key.code {
+                    KeyCode::Char('y' | 'Y' | 't' | 'T' | '1') => Some(Some(true)),
+                    KeyCode::Char('n' | 'N' | 'f' | 'F' | '0') => Some(Some(false)),
+                    KeyCode::Enter if !field.required => Some(None),
+                    _ => None,
+                };
+                if let Some(val) = val_opt {
+                    let mut taken = state.pending.mcp_elicitation.take()?;
+                    let field_name = match &taken.kind {
+                        Ek::Form { fields } => fields[taken.current_field].name.clone(),
+                        Ek::Link { .. } => return Some(false),
+                    };
+                    if let Some(b) = val {
+                        taken
+                            .answers
+                            .insert(field_name.clone(), serde_json::Value::Bool(b));
+                        state
+                            .history
+                            .push(UiHistoryItem::UserAnswer(format!("({field_name}) {b}")));
+                    }
+                    advance_mcp_elicitation_form(taken, state, thread, event_tx);
+                }
+                Some(false)
+            }
+            Some(_) => None,
+        },
+    }
+}
+
+/// 将当前 `Form` 文本/数字/枚举输入校验写入 `answers`，并在全字段收集完毕后回送 `accept`。
+fn submit_mcp_elicitation_field(
+    pending: &mut crate::events::McpElicitationPendingState,
+    raw: &str,
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) {
+    use zhuye_protocol::{McpElicitationFieldKind as Fk, McpElicitationKind as Ek};
+
+    let field = match &pending.kind {
+        Ek::Form { fields } => match fields.get(pending.current_field) {
+            Some(f) => f.clone(),
+            None => {
+                finish_mcp_elicitation_accept(pending.clone(), state, thread, event_tx);
+                return;
+            }
+        },
+        Ek::Link { .. } => return,
+    };
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        if field.required {
+            state.history.push(UiHistoryItem::Notice(format!(
+                "🔌 MCP「{}」字段 '{}' 为必填项，请输入内容（Esc 取消）。",
+                pending.server, field.name
+            )));
+            state.pending.mcp_elicitation = Some(pending.clone());
+            return;
+        }
+        advance_mcp_elicitation_form(pending.clone(), state, thread, event_tx);
+        return;
+    }
+
+    let parsed_val: Result<serde_json::Value, String> = match &field.kind {
+        Fk::Text { .. } => Ok(serde_json::Value::String(raw.to_string())),
+        Fk::Number { integer: true } => trimmed
+            .parse::<i64>()
+            .map(|n| serde_json::Value::Number(n.into()))
+            .map_err(|_| format!("字段 '{}' 需要整数。", field.name)),
+        Fk::Number { integer: false } => trimmed
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .and_then(serde_json::Number::from_f64)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| format!("字段 '{}' 需要有效数值。", field.name)),
+        Fk::Boolean => match trimmed.to_ascii_lowercase().as_str() {
+            "true" | "y" | "yes" | "1" => Ok(serde_json::Value::Bool(true)),
+            "false" | "n" | "no" | "0" => Ok(serde_json::Value::Bool(false)),
+            _ => Err(format!("字段 '{}' 需要 true/false（y/n）。", field.name)),
+        },
+        Fk::Enum { options, multi } => {
+            let resolve_one = |tok: &str| -> Option<String> {
+                if let Ok(idx) = tok.parse::<usize>()
+                    && idx >= 1
+                    && idx <= options.len()
+                {
+                    return options.get(idx - 1).cloned();
+                }
+                options.iter().find(|o| o.as_str() == tok).cloned()
+            };
+            if *multi {
+                let mut chosen = Vec::new();
+                for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    match resolve_one(part) {
+                        Some(o) => chosen.push(serde_json::Value::String(o)),
+                        None => {
+                            state.history.push(UiHistoryItem::Notice(format!(
+                                "🔌 MCP 选项无效 '{part}'，请输入 1..{} 或选项名。",
+                                options.len()
+                            )));
+                            state.pending.mcp_elicitation = Some(pending.clone());
+                            return;
+                        }
+                    }
+                }
+                Ok(serde_json::Value::Array(chosen))
+            } else {
+                resolve_one(trimmed)
+                    .map(serde_json::Value::String)
+                    .ok_or_else(|| {
+                        format!(
+                            "选项无效 '{trimmed}'，请输入 1..{} 或精确选项名。",
+                            options.len()
+                        )
+                    })
+            }
+        }
+    };
+
+    match parsed_val {
+        Ok(val) => {
+            let is_secret = matches!(field.kind, Fk::Text { secret: true });
+            let preview = if is_secret {
+                "<敏感值已隐藏>".to_string()
+            } else {
+                val.to_string()
+            };
+            pending.answers.insert(field.name.clone(), val);
+            state.history.push(UiHistoryItem::UserAnswer(format!(
+                "({}) {preview}",
+                field.name
+            )));
+            advance_mcp_elicitation_form(pending.clone(), state, thread, event_tx);
+        }
+        Err(msg) => {
+            state
+                .history
+                .push(UiHistoryItem::Notice(format!("🔌 MCP: {msg}（Esc 取消）")));
+            state.pending.mcp_elicitation = Some(pending.clone());
+        }
+    }
+}
+
+fn advance_mcp_elicitation_form(
+    mut pending: crate::events::McpElicitationPendingState,
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) {
+    let total = match &pending.kind {
+        zhuye_protocol::McpElicitationKind::Form { fields } => fields.len(),
+        zhuye_protocol::McpElicitationKind::Link { .. } => 0,
+    };
+    pending.current_field += 1;
+    if pending.current_field >= total {
+        finish_mcp_elicitation_accept(pending, state, thread, event_tx);
+    } else {
+        state.pending.mcp_elicitation = Some(pending);
+    }
+}
+
+fn finish_mcp_elicitation_accept(
+    pending: crate::events::McpElicitationPendingState,
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) {
+    let server = pending.server;
+    emit_op(
+        thread,
+        event_tx,
+        zhuye_protocol::Op::McpElicitationResponse(zhuye_protocol::McpElicitationResponse {
+            id: pending.request_id,
+            action: "accept".into(),
+            content: Some(serde_json::Value::Object(pending.answers)),
+        }),
+    );
+    state.history.push(UiHistoryItem::Notice(format!(
+        "🔌 MCP「{server}」表单已提交。"
+    )));
 }
 
 /// 鼠标事件转合成键盘事件。
@@ -1192,6 +1514,7 @@ mod tests {
                 user_prompt_indices: vec![0],
                 selected: 0,
                 mode: fork_rewind::ForkRewindMode::Fork,
+                fork_branch_name: None,
             }),
             LocalOverlay::CopyHistory(copy_history::CopyHistoryState::default()),
             LocalOverlay::SkillsHub(skills_hub::populate()),
@@ -1648,5 +1971,156 @@ mod tests {
             approval_hint_hit(&state, viewport, screen, 28, hint_row),
             Some('s')
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_elicitation_link_and_form_unlock_waiters() {
+        use zhuye_protocol::{McpElicitationField, McpElicitationFieldKind, McpElicitationKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let thread = test_thread(dir.path());
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        // 1. Link accept 路径：按下 'y' 后 Op::McpElicitationResponse 解锁 waiter。
+        let (waiter_tx, waiter_rx) = tokio::sync::oneshot::channel();
+        thread
+            .config()
+            .approval_context
+            .mcp_elicitations
+            .lock()
+            .insert("el-link".into(), waiter_tx);
+
+        let mut state = UiState::default();
+        state.pending.mcp_elicitation = Some(crate::events::McpElicitationPendingState {
+            request_id: "el-link".into(),
+            server: "oauth".into(),
+            message: "login".into(),
+            kind: McpElicitationKind::Link {
+                url: "https://example.com".into(),
+            },
+            current_field: 0,
+            answers: serde_json::Map::new(),
+        });
+
+        let mut guard = MockTerminal::default();
+        handle_key(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &mut state,
+            &mut guard,
+            &thread,
+            &tx,
+        )
+        .unwrap();
+        assert!(state.pending.mcp_elicitation.is_none());
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(2), waiter_rx)
+            .await
+            .expect("waiter 应及时收到应答")
+            .unwrap();
+        assert_eq!(resp.id, "el-link");
+        assert_eq!(resp.action, "accept");
+
+        // 2. Form 逐字段收集（Text secret + Number integer + Boolean + Enum）并屏蔽 secret 回显。
+        let (f_tx, f_rx) = tokio::sync::oneshot::channel();
+        thread
+            .config()
+            .approval_context
+            .mcp_elicitations
+            .lock()
+            .insert("el-form".into(), f_tx);
+        state.pending.mcp_elicitation = Some(crate::events::McpElicitationPendingState {
+            request_id: "el-form".into(),
+            server: "github".into(),
+            message: "auth".into(),
+            kind: McpElicitationKind::Form {
+                fields: vec![
+                    McpElicitationField {
+                        name: "token".into(),
+                        title: None,
+                        description: None,
+                        required: true,
+                        kind: McpElicitationFieldKind::Text { secret: true },
+                    },
+                    McpElicitationField {
+                        name: "ttl".into(),
+                        title: None,
+                        description: None,
+                        required: true,
+                        kind: McpElicitationFieldKind::Number { integer: true },
+                    },
+                    McpElicitationField {
+                        name: "remember".into(),
+                        title: None,
+                        description: None,
+                        required: true,
+                        kind: McpElicitationFieldKind::Boolean,
+                    },
+                    McpElicitationField {
+                        name: "scope".into(),
+                        title: None,
+                        description: None,
+                        required: true,
+                        kind: McpElicitationFieldKind::Enum {
+                            options: vec!["repo".into(), "read:org".into()],
+                            multi: false,
+                        },
+                    },
+                ],
+            },
+            current_field: 0,
+            answers: serde_json::Map::new(),
+        });
+
+        let mut p = state.pending.mcp_elicitation.take().unwrap();
+        submit_mcp_elicitation_field(&mut p, "super-secret-ghp", &mut state, &thread, &tx);
+        assert!(state.pending.mcp_elicitation.is_some());
+        assert!(!state.history.iter().any(|h| matches!(
+            h,
+            UiHistoryItem::UserAnswer(s) if s.contains("super-secret-ghp")
+        )));
+
+        let mut p = state.pending.mcp_elicitation.take().unwrap();
+        submit_mcp_elicitation_field(&mut p, "60", &mut state, &thread, &tx);
+        assert_eq!(
+            state
+                .pending
+                .mcp_elicitation
+                .as_ref()
+                .unwrap()
+                .current_field,
+            2
+        );
+
+        handle_key(
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            &mut state,
+            &mut guard,
+            &thread,
+            &tx,
+        )
+        .unwrap();
+        assert_eq!(
+            state
+                .pending
+                .mcp_elicitation
+                .as_ref()
+                .unwrap()
+                .current_field,
+            3
+        );
+
+        let mut p = state.pending.mcp_elicitation.take().unwrap();
+        submit_mcp_elicitation_field(&mut p, "2", &mut state, &thread, &tx);
+        assert!(state.pending.mcp_elicitation.is_none());
+
+        let form_resp = tokio::time::timeout(std::time::Duration::from_secs(2), f_rx)
+            .await
+            .expect("form waiter 应及时解锁")
+            .unwrap();
+        assert_eq!(form_resp.action, "accept");
+        let obj = form_resp.content.expect("form 应携带 JSON 对象");
+        assert_eq!(obj["token"], "super-secret-ghp");
+        assert_eq!(obj["ttl"], 60);
+        assert_eq!(obj["remember"], true);
+        assert_eq!(obj["scope"], "read:org");
     }
 }

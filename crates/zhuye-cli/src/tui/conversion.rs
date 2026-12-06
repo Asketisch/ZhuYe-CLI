@@ -307,31 +307,40 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
         McpToolInvoked(_) => return None,
         // v1.x MCP elicitation:server 请求宿主用户交互(form 表单 / url 引导)。
         // 本构建暂无交互面(表单 UI 留待后续迭代),宿主装配侧按 fail-closed
-        // 立即以 cancel 回执(不让 server 侧干等 TTL);此处只做可见性提示,
-        // 告知用户请求发生过且已被取消。引擎侧 fail-closed 兜底见
-        // zhuye-exec bootstrap_m6(与审批门同口径)。
-        McpElicitation(me) => UiEventKind::Notice(match &me.kind {
-            zhuye_protocol::McpElicitationKind::Form { fields } => format!(
-                "🔌 MCP「{}」请求交互:{}(表单 {} 项,本构建暂未支持应答,请求已自动取消)",
-                me.server,
-                me.message,
-                fields.len()
-            ),
-            zhuye_protocol::McpElicitationKind::Link { url } => format!(
-                "🔌 MCP「{}」请求交互:{}(引导链接 {url},本构建暂未支持应答,请求已自动取消)",
-                me.server, me.message
-            ),
-        }),
-        // v1.3 SDK 远程工具执行请求仅存在于 serve 模式(SDK 客户端经
-        // Op::RegisterTools 注册远程工具后,core 请客户端本地执行并等回执)。
-        // TUI 内置运行 agent、不注册远程工具,此事件按构造不可能出现,忽略。
+        // v1.x MCP elicitation:投递给 TUI 渲染交互式表单或链接确认面板，
+        // 用户裁决后通过 Op::McpElicitationResponse 解锁 waiter。
+        McpElicitation(me) => UiEventKind::McpElicitationRequested {
+            request_id: me.request_id,
+            server: me.server,
+            message: me.message,
+            kind: me.kind,
+        },
         // v1.5:`/rewind` 的回执 —— 回报实际截断的记录数,让用户确认
         // 对话回退已生效(会话 JSONL 的 .bak 备份由 writer 侧保证)。
         TurnRewound(e) => UiEventKind::Notice(match e.truncated_after {
             0 => "Rewound: nothing to drop (already at the last turn boundary).".to_string(),
             n => format!("Rewound: dropped {n} conversation record(s). A .bak backup was kept."),
         }),
-        ToolExecutionRequest(_) | ShutdownComplete | PermissionBubble(_) | CollabMessage(_) => {
+        PermissionBubble(pb) => UiEventKind::Notice(match pb.args_preview {
+            Some(args) if !args.trim().is_empty() => {
+                format!("🟢 自动放行 [{:?}] {}({})", pb.risk, pb.tool_name, args)
+            }
+            _ => format!("🟢 自动放行 [{:?}] {}", pb.risk, pb.tool_name),
+        }),
+        CollabMessage(cm) => {
+            let preview: String = cm.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short = if preview.chars().count() > 160 {
+                let s: String = preview.chars().take(160).collect();
+                format!("{s}…")
+            } else {
+                preview
+            };
+            UiEventKind::Notice(format!(
+                "💬 讨论第 {} 轮 · {} ({}): {short}",
+                cm.round, cm.from, cm.kind
+            ))
+        }
+        ToolExecutionRequest(_) | ShutdownComplete => {
             return None;
         }
         // v1.x 流锚点恢复:恢复时发现结果未知的工具执行(进程中断/超时后
@@ -1293,9 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn convert_mcp_elicitation_form_notice_reports_fields_and_cancel() {
-        // v1.x MCP elicitation:本构建无交互面,宿主已 fail-closed cancel,
-        // Notice 须让用户看到「谁在请求、请求什么、已被取消」。
+    fn convert_mcp_elicitation_form_becomes_interactive_request() {
         use zhuye_protocol::event_msg::EventMsg;
         let ev = zhuye_protocol::Event::new(
             "t",
@@ -1325,18 +1332,23 @@ mod tests {
         );
         let out = convert_event(ev).expect("McpElicitation 不应被丢弃");
         match out.kind {
-            UiEventKind::Notice(text) => {
-                assert!(text.contains("github"), "应含 server 名:{text}");
-                assert!(text.contains("需要仓库授权"), "应含提示语:{text}");
-                assert!(text.contains("2 项"), "应含表单项数:{text}");
-                assert!(text.contains("已自动取消"), "应说明已取消:{text}");
+            UiEventKind::McpElicitationRequested {
+                request_id,
+                server,
+                message,
+                kind: zhuye_protocol::McpElicitationKind::Form { fields },
+            } => {
+                assert_eq!(request_id, "req-1");
+                assert_eq!(server, "github");
+                assert_eq!(message, "需要仓库授权");
+                assert_eq!(fields.len(), 2);
             }
-            other => panic!("期望 Notice,得到 {other:?}"),
+            other => panic!("期望 McpElicitationRequested,得到 {other:?}"),
         }
     }
 
     #[test]
-    fn convert_mcp_elicitation_link_notice_shows_url() {
+    fn convert_mcp_elicitation_link_preserves_url() {
         use zhuye_protocol::event_msg::EventMsg;
         let ev = zhuye_protocol::Event::new(
             "t",
@@ -1351,14 +1363,50 @@ mod tests {
         );
         let out = convert_event(ev).expect("McpElicitation 不应被丢弃");
         match out.kind {
-            UiEventKind::Notice(text) => {
-                assert!(
-                    text.contains("https://example.com/auth"),
-                    "应含引导链接:{text}"
-                );
+            UiEventKind::McpElicitationRequested {
+                kind: zhuye_protocol::McpElicitationKind::Link { url },
+                ..
+            } => {
+                assert_eq!(url, "https://example.com/auth");
             }
-            other => panic!("期望 Notice,得到 {other:?}"),
+            other => panic!("期望 McpElicitationRequested::Link,得到 {other:?}"),
         }
+    }
+
+    #[test]
+    fn permission_bubble_and_collab_message_render_as_notices() {
+        use zhuye_protocol::event_msg::{CollabMessageEvent, EventMsg, PermissionBubbleEvent};
+        use zhuye_protocol::item::RiskLevel;
+        let pb = zhuye_protocol::Event::new(
+            "b",
+            EventMsg::PermissionBubble(PermissionBubbleEvent {
+                tool_name: "read".into(),
+                args_preview: Some("path=src/lib.rs".into()),
+                risk: RiskLevel::Low,
+            }),
+        );
+        let pb_ui = convert_event(pb).expect("PermissionBubble 应转为 Notice");
+        assert!(matches!(
+            pb_ui.kind,
+            UiEventKind::Notice(ref t) if t.contains("read") && t.contains("path=src/lib.rs")
+        ));
+
+        let cm = zhuye_protocol::Event::new(
+            "c",
+            EventMsg::CollabMessage(CollabMessageEvent {
+                id: "d-1".into(),
+                from: "architect".into(),
+                kind: "utterance".into(),
+                content: "suggest splitting storage module".into(),
+                round: 1,
+                token_usage: None,
+            }),
+        );
+        let cm_ui = convert_event(cm).expect("CollabMessage 应转为 Notice");
+        assert!(matches!(
+            cm_ui.kind,
+            UiEventKind::Notice(ref t) if t.contains("architect") && t.contains("suggest splitting")
+        ));
     }
 
     #[test]

@@ -40,13 +40,14 @@ Launching without a subcommand enters the TUI; subcommands such as `session`
 
 | Module | Responsibility |
 |------|------|
-| `src/bin/main.rs` | Thin binary: clap routing. No subcommand → TUI; `session`/`traces`/`workspace`/`discussion`/`security`/`preference` → headless, exit when done |
-| `bootstrap.rs` | Loads config, builds the ModelRegistry / provider / ToolRegistry / AgentThread, enters the TUI |
-| `tui/` + `events.rs` + `adapter.rs` | The **local** event loop, layout, the `UiEvent`/`UiState` state machine, and the protocol-event adaptation boundary |
+| `src/bin/main.rs` | Thin binary: clap routing. No subcommand → TUI; 23 subcommands (`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version`) → headless, exit when done |
+| `bootstrap.rs` | Loads config, builds the ModelRegistry / provider / ToolRegistry / AgentThread (delegating shared wiring to `zhuye-session`), enters the TUI |
+| `tui/` + `events.rs` + `adapter.rs` | The **local** event loop, layout, the `UiEvent`/`UiState` state machine, protocol-event adaptation boundary, and `execute_slash` dispatch |
+| `slash/` | Single source of truth for slash commands (`SLASH_REGISTRY`), unique parser `parse_slash`, and `--dump-slash-registry` |
 | `tui_core/` | Self-contained presentation primitives (custom terminal backend, streaming history insertion, CJK wrapping, composer, etc.) |
-| `history_render/` (root `history_render.rs` + directory) | History line rendering, statusline, the slash legacy channel |
-| `cli/` (session / traces / discussion / security / workspace / preference) | Headless subcommand implementations (calling zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
-| `views/`, `term/`, `utils/`, `crate_stubs/`, `compat/` | Former src-root flat files grouped by function: human-readable/overlay views, terminal infrastructure, helpers, `zhuye_*` engine stubs, compatibility shims (old paths kept compatible via lib.rs re-exports) |
+| `history_render/` (root `history_render.rs` + directory) | History line rendering, statusline, text sanitization |
+| `cli/` (session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / models / pipeline / plugin / secrets / task / update + exec/serve/skill/version routes) | Headless subcommand implementations (calling zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
+| `views/`, `term/`, `utils/`, `crate_stubs/`, `compat/` | Grouped src modules: human-readable/interaction/overlay views, terminal infrastructure, helpers, `zhuye_*` engine stubs, compatibility shims |
 
 Dependencies are strictly one-way: `tui` → `tui_core` / `adapter` / `events`
 / `history_render` / `terminal`; no module may reference `crate::tui` back.
@@ -59,7 +60,8 @@ The TUI event loop is **locally single-threaded**:
   terminal events, `handle_key` does key routing, and `draw` /
   `draw_fullscreen` render;
 - `events.rs` defines `UiState` (shared mutable state), `LoopState`, and the
-  pending-approval states (`PendingApproval` / `PlanApprovalState`);
+  pending-interaction states (`PendingApproval` / `PlanApprovalState` /
+  `McpElicitationPendingState`);
 - `adapter.rs` defines `UiEvent` / `UiHistoryItem` and the state reducer
   `apply_event` — engine events are reduced here into UI state changes plus
   the lines that need flushing into the scrollback;

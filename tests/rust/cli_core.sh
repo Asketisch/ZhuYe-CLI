@@ -72,7 +72,7 @@ assert_exit_nonzero "未知参数非 0 退出" "$LAST_RC"
 
 # ── 3. 子命令层级 ─────────────────────────────────────────────────────────
 
-for sub in session traces workspace discussion security preference; do
+for sub in exec serve login init mcp config secrets doctor models plugin skill lsp hooks task pipeline session traces workspace discussion security preference update version; do
     run_cli "$TMP/${sub}_help.txt" "$sub" --help
     assert_contains "$sub --help 含 usage" "Usage:" "$TMP/${sub}_help.txt"
 done
@@ -181,15 +181,19 @@ assert_contains "TUI 参数含 resume" "resume" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 plan-mode" "plan-mode" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 full-auto" "full-auto" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 fullscreen" "fullscreen" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 agent" "--agent" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 prompt-profile" "--prompt-profile" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 image" "--image" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 plugin" "--plugin" "$TMP/tui_help.txt"
 
 # ── 8. TUI 模式参数在子命令存在时被忽略(不报错)──────────────────────────
 
 # `TuiArgs` 被 flatten 进顶层;带子命令时这些参数被忽略(clap 允许,
 # 因为 group 只在 TUI 模式下有意义)。断言不因它们而失败。
 #
-# 注意:`TuiArgs` 的 group 是 `multiple = false` —— `--plan-mode` 与
-# `--fullscreen` **互斥**,同时给会被 clap 拒绝(这也是一条契约)。
-run_cli "$TMP/tui_with_sub.txt" --plan-mode session ls
+# 注意:`--plan-mode` 与 `--fullscreen`、`--full-auto` **互斥**,
+# 同时给会被 clap 拒绝(这也是一条契约)。
+run_cli "$TMP/tui_with_sub.txt" --plan-mode --agent reviewer --prompt-profile coding --plugin foo session ls
 assert_contains "TUI 参数与子命令共存时仍走子命令" "session_id" "$TMP/tui_with_sub.txt"
 
 run_cli "$TMP/tui_conflict.txt" --plan-mode --fullscreen session ls

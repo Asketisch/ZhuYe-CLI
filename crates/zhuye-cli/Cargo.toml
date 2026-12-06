@@ -143,6 +143,13 @@ zhuye-prompt   = { workspace = true }
 # 导出,与 M4Deps 的 `preferences_path` 注入侧同源(同读 `$ZHUYE_HOME/
 # preferences.json`),随 bootstrap 一并注册(与 exec bootstrap_m4 同口径)。
 zhuye-exec     = { workspace = true }
+# 上游 2b2f060 新增共享会话装配层，收拢 M4 / 观测性 / 侧通道 / coordinator 装配逻辑。
+zhuye-session  = { workspace = true }
+# headless 全量 CLI 子命令对等（secrets / pipeline / hooks / config / mcp 等）。
+zhuye-secrets  = { workspace = true }
+zhuye-pipeline = { workspace = true }
+toml_edit      = "0.22"
+fs2            = "0.4"
 syntect             = "5"
 # v0.4.x markdown 渲染:把 Agent/User 文本的 CommonMark 结构(标题/强调/
 # 列表/引用/表格/代码块)渲染成带样式的 ratatui `Line`。代码块仍走 syntect。

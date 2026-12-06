@@ -161,8 +161,11 @@ pub(crate) fn draw(
     if let Some(ref ask) = state.pending.ask_user {
         frame.render_widget_ref(interaction_widgets::ask_user_block(ask), layout[4]);
     }
+    if let Some(ref mcp) = state.pending.mcp_elicitation {
+        frame.render_widget_ref(interaction_widgets::mcp_elicitation_block(mcp), layout[5]);
+    }
 
-    let composer_area = layout[5];
+    let composer_area = layout[6];
     state.composer.render_ref(composer_area, frame.buffer_mut());
     if let Some((x, y)) = state.composer.cursor_pos(composer_area) {
         frame.set_cursor_position((x, y));
@@ -180,7 +183,7 @@ pub(crate) fn draw(
         {
             hud_lines.push(metrics.clone());
         }
-        frame.render_widget_ref(Paragraph::new(hud_lines), layout[6]);
+        frame.render_widget_ref(Paragraph::new(hud_lines), layout[7]);
     }
 
     overlay::render_centered_overlays(frame, state, area);
@@ -235,7 +238,10 @@ pub(crate) fn draw_fullscreen(
     if let Some(ref ask) = state.pending.ask_user {
         frame.render_widget_ref(interaction_widgets::ask_user_block(ask), layout[5]);
     }
-    let composer_area = layout[6];
+    if let Some(ref mcp) = state.pending.mcp_elicitation {
+        frame.render_widget_ref(interaction_widgets::mcp_elicitation_block(mcp), layout[6]);
+    }
+    let composer_area = layout[7];
     state.composer.render_ref(composer_area, frame.buffer_mut());
     if let Some((x, y)) = state.composer.cursor_pos(composer_area) {
         frame.set_cursor_position((x, y));
@@ -252,7 +258,7 @@ pub(crate) fn draw_fullscreen(
         {
             hud_lines.push(metrics.clone());
         }
-        frame.render_widget_ref(Paragraph::new(hud_lines), layout[7]);
+        frame.render_widget_ref(Paragraph::new(hud_lines), layout[8]);
     }
 
     overlay::render_centered_overlays(frame, state, area);

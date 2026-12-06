@@ -66,19 +66,24 @@ Rust 版本由 `rust-toolchain.toml` 锁定(stable,edition 2024;MSRV 1.89 见根
 无子命令默认启动 TUI。常用参数(完整列表见 `zhuye-cli --help`):
 
 ```bash
-zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
+zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
+            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # 示例
-zhuye-cli --prompt "帮我重构这个模块"  # 直接带 prompt 启动
-zhuye-cli --resume sess_abc123     # 恢复指定 session
-zhuye-cli -c                       # 继续上一次会话
-zhuye-cli -r 2                     # 恢复最近第 2 个 session
-zhuye-cli --plan-mode              # 以 Plan mode 启动
-zhuye-cli --full-auto              # 完全托管模式(Bubble,非高危自动放行;别名 --yolo)
-zhuye-cli --fullscreen             # 全屏模式(备用屏;也可用 ZHUYE_CLI_FULLSCREEN=1)
-zhuye-cli --cwd /path/to/project   # 指定工作目录
+zhuye-cli --prompt "帮我重构这个模块"      # 直接带 prompt 启动
+zhuye-cli --agent reviewer --prompt "审查当前分支"  # 指定 agent 档案与首轮任务
+zhuye-cli --prompt-profile concise        # 启用会话 prompt-profile 层
+zhuye-cli -i ./diagram.png --prompt "分析图" # 附加图片启动(或预先挂载到输入栏)
+zhuye-cli --plugin ./my-plugin            # 额外加载本地插件目录
+zhuye-cli --resume sess_abc123            # 恢复指定 session
+zhuye-cli -c                              # 继续上一次会话
+zhuye-cli -r 2                            # 恢复最近第 2 个 session
+zhuye-cli --plan-mode                     # 以 Plan mode 启动
+zhuye-cli --full-auto                     # 完全托管模式(Bubble,非高危自动放行;别名 --yolo)
+zhuye-cli --fullscreen                    # 全屏模式(备用屏;也可用 ZHUYE_CLI_FULLSCREEN=1)
+zhuye-cli --cwd /path/to/project          # 指定工作目录
 ```
 
 ## TUI 内 slash 命令
@@ -92,18 +97,25 @@ zhuye-cli --cwd /path/to/project   # 指定工作目录
 | `/plan` | 进入 Plan mode(先出 plan 草稿,审批后执行) |
 | `/goal` | 设置/查看长任务目标 |
 | `/loop <secs> <cmd>` | 按间隔重复执行命令(`/loop stop` 取消) |
-| `/fork` | 从历史 user prompt 处 fork 新子会话 |
+| `/fork [name]` | 打开 fork/rewind 选择器或按指定名称 fork 会话 |
 | `/rename <name>` | 重命名当前 session |
 | `/resume` / `/archive` / `/delete` | 恢复 / 归档 / 删除会话 |
 | `/compact [focus]` | 压缩上下文(可附聚焦指示,如 `/compact focus on auth`) |
 | `/review` | 审查当前变更 |
-| `/mcp` / `/skills` / `/plugins` / `/hooks` | 管理扩展能力 |
+| `/mcp` / `/skills [reload]` / `/plugins` / `/hooks` | 管理扩展能力(`/hooks ls\|enable\|disable <name>`) |
+| `/memories` / `/agent` / `/side` | 检查记忆作用域、agent 档案与旁路对话(`/side ls\|cancel`) |
+| `/title [name\|reset]` / `/debug-config` | 设置终端标题 / 查看脱敏运行时配置与状态 |
 | `/theme` / `/keymap` / `/vim` | 外观与按键 |
 | `/quit` | 退出 |
 
 ## CLI 子命令
 
-带子命令走 headless 路径,执行完即退出,不进 TUI。
+带子命令走 headless 路径,执行完即退出,不进 TUI。现已对齐引擎全部 23 组子命令:
+
+- **会话与自动化引擎**:`exec`(非交互单次/流式执行)、`serve`(HTTP API 服务)、`login`(API Key/端点配置与校验)、`init`(初始化工作区 `AGENTS.md`)、`update`(自更新)、`version`
+- **模型、配置与安全**:`models`、`config`(`show`/`get`/`set`/`unset`/`edit`/`doctor`)、`secrets`(`set`/`list`/`delete`)、`doctor`(含 `--dump-config`)、`security`(`audit`)、`preference`(`ls`/`accept`/`reject`/`forget`)
+- **扩展与集成**:`plugin`(含 `marketplace`)、`skill`、`mcp`、`lsp`、`hooks`(`ls`/`disable`/`enable`)、`workspace`(`clone`/`ls`)
+- **编排与遥测**:`task`(含 `team`)、`pipeline`(`run`/`team`)、`discussion`(`run`/`ls`)、`session`、`traces`
 
 ### `session`(本地 session 管理)
 

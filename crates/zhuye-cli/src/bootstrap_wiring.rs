@@ -696,8 +696,21 @@ fn removed_mcp_tools(
         .collect()
 }
 
+/// MCP elicitation 等待宿主裁决的默认超时（秒，可通过 `ZHUYE_MCP_ELICITATION_TTL_SECS` 覆盖）。
+const MCP_ELICITATION_TTL_SECS: u64 = 300;
+
+fn mcp_elicitation_ttl() -> std::time::Duration {
+    let secs = std::env::var("ZHUYE_MCP_ELICITATION_TTL_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(MCP_ELICITATION_TTL_SECS);
+    std::time::Duration::from_secs(secs)
+}
+
 /// 启动 `[mcp_servers]` 配置的 MCP server 集合(与 exec 的 `bootstrap_m6`
-/// 同逻辑;差异:`tools` 走参数,生命周期事件发到 caller 给的 channel)。
+/// 同逻辑;差异:`tools` 走参数,生命周期事件发到 caller 给的 channel，
+/// elicitation 回执 waiter 登记进父子共享的 `elicitation_waiters`)。
 ///
 /// 单 server 启动失败仅 warn,不阻塞其它 server 与 agent 启动。
 /// 返回 `Arc<McpConnectionManager>` 供插件层复用(资源读取工具)。
@@ -705,6 +718,7 @@ pub(crate) async fn bootstrap_mcp(
     initial_cfg: &zhuye_config::ZhuyeConfig,
     event_tx: tokio::sync::mpsc::Sender<Event>,
     tools: Arc<ToolRegistry>,
+    elicitation_waiters: zhuye_tools::McpElicitationWaiters,
 ) -> Option<Arc<McpConnectionManager>> {
     let configs = match initial_cfg.mcp_server_configs() {
         Ok(c) if c.is_empty() => return None,
@@ -719,6 +733,7 @@ pub(crate) async fn bootstrap_mcp(
 
     // 后台 task:MCP 生命周期事件 → protocol Event → TUI 事件循环。
     let event_tx_clone = event_tx.clone();
+    let elicitations = elicitation_waiters;
     // ToolsChanged 刷新需要:注册表(权威面,求「消失的工具」差集)与
     // 活连接句柄(新工具必须绑到该 server 的现有 peer,不能新建连接)。
     let registry_for_task = tools.clone();
@@ -788,18 +803,44 @@ pub(crate) async fn bootstrap_mcp(
                     .await;
                     continue;
                 }
-                // v1.x MCP elicitation:server 请求宿主用户交互(form 表单 /
-                // url 引导)。本构建暂无交互面(UI 留待后续迭代),按 fail-closed
-                // 立即以 cancel 回执 —— 不登记 waiter、不让 server 侧干等 TTL
-                // (zhuye-exec 的 300s 兜底在此等价收敛为即时了结)。事件仍
-                // 转发,TUI 转换层渲染 Notice 保证可见性。
+                // v1.x MCP elicitation:先登记回执 waiter 再推事件给 TUI 渲染交互面板；
+                // TUI 回送 `Op::McpElicitationResponse` 解锁，超时则 fail-closed cancel。
                 McpLifecycleEvent::Elicitation { event, respond } => {
-                    let _ = respond.send(zhuye_protocol::McpElicitationResponse {
-                        id: event.request_id.clone(),
-                        action: "cancel".into(),
-                        content: None,
+                    let request_id = event.request_id.clone();
+                    let server = event.server.clone();
+                    elicitations.lock().insert(request_id.clone(), respond);
+                    let ev = Event::new(
+                        EVENT_ID_NONE,
+                        zhuye_protocol::event_msg::EventMsg::McpElicitation(event),
+                    );
+                    if event_tx_clone.send(ev).await.is_err() {
+                        if let Some(tx) = elicitations.lock().remove(&request_id) {
+                            let _ = tx.send(zhuye_protocol::McpElicitationResponse {
+                                id: request_id,
+                                action: "cancel".into(),
+                                content: None,
+                            });
+                        }
+                        break;
+                    }
+                    let waiters = elicitations.clone();
+                    let ttl = mcp_elicitation_ttl();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(ttl).await;
+                        if let Some(tx) = waiters.lock().remove(&request_id) {
+                            tracing::warn!(
+                                server = %server,
+                                request_id = %request_id,
+                                "MCP elicitation 未在 TTL 内获用户应答；按 cancel 了结"
+                            );
+                            let _ = tx.send(zhuye_protocol::McpElicitationResponse {
+                                id: request_id,
+                                action: "cancel".into(),
+                                content: None,
+                            });
+                        }
                     });
-                    zhuye_protocol::event_msg::EventMsg::McpElicitation(event)
+                    continue;
                 }
             };
             if event_tx_clone
@@ -1123,6 +1164,26 @@ pub(crate) struct SideChannelSecurity {
 /// - 独立工具注册表副本（避免侧通道 session 工具反向污染主会话）；
 /// - `recorder = None`（旁路对话不落主会话 rollout）；
 /// - 继承主会话权限解析器、YOLO 分类器、sandbox 与 Plan 模式门控钩子。
+/// 在 `ToolRegistry` 上挂载 TUI / exec 共享的 M4 工具（`MemoryTool` 与 `PreferenceTool`）。
+pub(crate) fn register_tui_m4_tools(
+    tools: &ToolRegistry,
+    out: &zhuye_session::M4BootstrapOutput,
+    agent_name: &str,
+    thread_id: ThreadId,
+) {
+    tools.register_runtime_tool(Arc::new(
+        zhuye_exec::MemoryTool::with_editor(
+            out.memory_stack.file.clone(),
+            out.memory_stack.editor(),
+            agent_name.to_string(),
+        )
+        .with_session(zhuye_rollout::path::default_base(), thread_id),
+    ));
+    tools.register_runtime_tool(Arc::new(zhuye_exec::PreferenceTool::new(
+        &out.preferences_path,
+    )));
+}
+
 pub(crate) fn build_side_channel_factory(
     registry: SharedModelRegistry,
     tools: Arc<ToolRegistry>,
@@ -1144,34 +1205,43 @@ pub(crate) fn build_side_channel_factory(
             }
             side_tools
                 .set_prompt_guard(security.prompt_guard.clone(), security.guard_stats.clone());
-            let m4 = build_m4(
-                &workspace,
+            let side_tid = ThreadId::new();
+            let m4_out = zhuye_session::bootstrap_m4(zhuye_session::M4BootstrapOptions {
+                workspace: &workspace,
                 agent_name,
-                &model,
-                &registry,
-                ThreadId::new(),
-                cfg.compact.trigger_tokens,
+                model: &model,
+                registry: &registry,
+                thread_id: side_tid,
+                cfg: &cfg,
+                extra_prompt_dirs: &[],
+                extra_skill_dirs: &[],
+                rollout_base: None,
+                rollout_enabled: false,
+                toml_trigger_tokens: cfg.compact.trigger_tokens,
+                telemetry: telemetry.clone(),
+                compact_prefix_slot: None,
+                tools: Some(&side_tools),
+            });
+            register_tui_m4_tools(&side_tools, &m4_out, agent_name, side_tid);
+            let mut thread_cfg = zhuye_session::apply_zhuye_config(
+                zhuye_core::AgentConfig::new(model.clone(), workspace),
                 &cfg,
-                telemetry.clone(),
-                None,
-                &side_tools,
-                Arc::new(parking_lot::RwLock::new(None)),
-            );
-            let mut thread_cfg = zhuye_core::AgentConfig::new(model.clone(), workspace)
-                .with_m4(m4)
-                .with_policy(Arc::new(cfg.routing_policy_with(&model)))
-                .with_sandbox_default(security.sandbox_default)
-                .with_sandbox_writable(security.sandbox_writable.clone())
-                .with_sandbox_network(security.sandbox_network)
-                .with_approvals(security.approvals)
-                .with_context_window_overrides(cfg.effective_context_window_overrides(&model))
-                .with_initial_effort(cfg.resolve_reasoning_effort())
-                .with_cancel(cancel);
+                zhuye_session::AgentConfigOptions {
+                    m4: Some(m4_out.deps),
+                    approvals: Some(security.approvals),
+                    cancel: Some(cancel),
+                    telemetry: telemetry.clone(),
+                    policy: Some(Arc::new(cfg.routing_policy_with(&model))),
+                    tool_defer_enabled: security.tool_defer_enabled,
+                    prompt_guard: security.prompt_guard.clone(),
+                    guard_stats: security.guard_stats.clone(),
+                    ..Default::default()
+                },
+            )
+            .with_sandbox_default(security.sandbox_default)
+            .with_sandbox_writable(security.sandbox_writable.clone())
+            .with_sandbox_network(security.sandbox_network);
             thread_cfg.inherited_approval_mode = Some(security.parent_mode.clone());
-            apply_feature_sections(&mut thread_cfg, &cfg);
-            thread_cfg.prompt_guard = security.prompt_guard.clone();
-            thread_cfg.guard_stats = security.guard_stats.clone();
-            thread_cfg.tool_defer_enabled = security.tool_defer_enabled;
             thread_cfg.yolo_classifier = security.yolo_classifier.clone();
             thread_cfg.yolo_threshold = security.yolo_threshold;
             if let Some(resolver) = &security.permission_resolver {
@@ -1181,7 +1251,7 @@ pub(crate) fn build_side_channel_factory(
                 thread_cfg,
                 registry.clone(),
                 side_tools,
-                Some(build_sanitizer(cfg.sanitize.as_ref())),
+                Some(zhuye_session::build_sanitizer(cfg.sanitize.as_ref())),
                 None,
             );
             thread.register_hook(zhuye_core::side_channel::InheritedPlanGate::new(
@@ -1863,7 +1933,7 @@ mod tests {
                     quota: Some(zhuye_config::QuotaConfig {
                         window_secs: 300,
                         max_tokens: 0,
-                        check_via: Some(src.clone()),
+                        check_via: Some(*src),
                     }),
                 }],
                 ..Default::default()

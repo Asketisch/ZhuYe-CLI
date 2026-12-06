@@ -79,14 +79,16 @@ pub(crate) fn execute_slash<T: TerminalOps>(
             state.history.push(UiHistoryItem::Notice(msg.into()));
         }
         SlashCommandId::Skills => {
-            overlay::open_skills_hub(state);
+            if matches!(
+                parsed.raw_args.as_deref().map(str::trim),
+                Some("reload" | "rescan")
+            ) {
+                rescan_skills_and_extensions(state, thread, event_tx);
+            } else {
+                overlay::open_skills_hub(state);
+            }
         }
-        SlashCommandId::Hooks => {
-            state.history.push(UiHistoryItem::Notice(
-                "/hooks: 生命周期 hooks 浏览未接入当前构建。配置见 ~/.zhuye/config.toml [hooks]."
-                    .into(),
-            ));
-        }
+        SlashCommandId::Hooks => handle_hooks_slash(state, parsed.raw_args.as_deref()),
         SlashCommandId::Rewind => overlay::open_rewind_select(state),
         SlashCommandId::Compact => submit_compact(state, thread, event_tx, parsed.raw_args),
         SlashCommandId::Plan => match parsed.raw_args {
@@ -191,19 +193,9 @@ pub(crate) fn execute_slash<T: TerminalOps>(
                 }
             }
         }
-        SlashCommandId::Side | SlashCommandId::Btw => match parsed.raw_args {
-            Some(prompt) => emit_op(
-                thread,
-                event_tx,
-                zhuye_protocol::Op::StartSideChannel {
-                    agent: "default".to_string(),
-                    prompt,
-                },
-            ),
-            None => state.history.push(UiHistoryItem::Notice(
-                "/side: 用法 /side <message> — 在临时 fork 中发起侧边对话。请带上消息内容。".into(),
-            )),
-        },
+        SlashCommandId::Side | SlashCommandId::Btw => {
+            handle_side_slash(state, thread, event_tx, parsed.raw_args);
+        }
         SlashCommandId::Diff => overlay::open_diff_overlay(state),
         SlashCommandId::Status => push_status_notice(state, thread, event_tx),
         SlashCommandId::Usage => {
@@ -530,11 +522,17 @@ pub(crate) fn execute_slash<T: TerminalOps>(
         }
         SlashCommandId::Fork => {
             if let Some(n) = parsed.raw_args {
-                let entries = overlay::load_session_entries(state.session_id);
-                overlay::open_session_overlay(state, entries);
-                state.history.push(UiHistoryItem::Notice(format!(
-                    "/fork: Open session overlay. Fork as '{n}' (apply pending)."
-                )));
+                if !overlay::open_fork_select_with_name(state, Some(n.clone())) {
+                    let entries = overlay::load_session_entries(state.session_id);
+                    overlay::open_session_overlay(state, entries);
+                    state.history.push(UiHistoryItem::Notice(format!(
+                        "/fork: no turns in current session yet — session overlay opened (requested branch '{n}')."
+                    )));
+                } else {
+                    state.history.push(UiHistoryItem::Notice(format!(
+                        "/fork: select turn to fork into branch '{n}' (Enter confirms, Esc cancels)."
+                    )));
+                }
             } else {
                 overlay::open_fork_select(state);
             }
@@ -626,18 +624,27 @@ pub(crate) fn execute_slash<T: TerminalOps>(
             };
             state.history.push(UiHistoryItem::Notice(msg));
         }
-        // 以上列举完所有 CommandStatus != Unimplemented 及待 3b 转正的命令；
+        SlashCommandId::Memories => {
+            state
+                .history
+                .push(UiHistoryItem::Notice(format_memories_slash(
+                    state,
+                    parsed.raw_args.as_deref(),
+                )));
+        }
+        SlashCommandId::Agent => {
+            handle_agent_slash(state, thread, event_tx, parsed.raw_args);
+        }
+        SlashCommandId::DebugConfig => open_debug_config_pager(state),
+        SlashCommandId::Title => handle_title_slash(state, parsed.raw_args),
+        // 以上列举完所有 CommandStatus != Unimplemented 及已转正的命令；
         // 其余未接入变体已由函数顶部的 `CommandStatus::Unimplemented` 守卫处理。
         SlashCommandId::ElevateSandbox
         | SlashCommandId::SandboxReadRoot
         | SlashCommandId::Experimental
         | SlashCommandId::AutoReview
-        | SlashCommandId::Memories
         | SlashCommandId::Import
         | SlashCommandId::App
-        | SlashCommandId::Agent
-        | SlashCommandId::DebugConfig
-        | SlashCommandId::Title
         | SlashCommandId::Pets
         | SlashCommandId::Apps
         | SlashCommandId::Logout
@@ -1337,6 +1344,556 @@ fn spawn_model_catalog_listing(state: &UiState, event_tx: &mpsc::UnboundedSender
     });
 }
 
+/// 触发本地 `SkillsCatalog` 重扫 + 引擎 `Op::RescanExtensions`。
+pub(crate) fn rescan_skills_and_extensions(
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+) {
+    if let Some(catalog) = state.skills_catalog.as_ref() {
+        let dirs = zhuye_config::default_skill_dirs(&state.cwd);
+        let refs: Vec<&std::path::Path> = dirs.iter().map(std::path::PathBuf::as_path).collect();
+        catalog.rescan(&refs);
+        if state
+            .zhuye_config
+            .as_ref()
+            .is_some_and(|c| c.active.bundled_skills)
+        {
+            zhuye_skills::merge_bundled(catalog);
+        }
+    }
+    emit_op(
+        thread,
+        event_tx,
+        zhuye_protocol::Op::RescanExtensions {
+            skills: true,
+            commands: true,
+        },
+    );
+    state.history.push(UiHistoryItem::Notice(
+        "/skills: 已重扫技能与扩展目录（本地 catalog 与引擎扩展同步更新）。".into(),
+    ));
+}
+
+/// `/hooks [ls|enable <name>|disable <name>]` —— 查看与切换生命周期 hook。
+fn handle_hooks_slash(state: &mut UiState, raw_args: Option<&str>) {
+    let trimmed = raw_args.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() || matches!(trimmed, "ls" | "list") {
+        let mut lines = Vec::new();
+        if let Some(engine) = state.hook_engine.as_ref() {
+            let summaries = engine.hook_summaries();
+            lines.push(format!("/hooks: {} hook(s) registered:", summaries.len()));
+            for (name, desc) in summaries {
+                let tag = if engine.is_disabled(&name) {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                if desc.is_empty() {
+                    lines.push(format!("  • [{tag}] {name}"));
+                } else {
+                    lines.push(format!("  • [{tag}] {name} — {desc}"));
+                }
+            }
+        } else {
+            let cfg = state
+                .zhuye_config
+                .clone()
+                .unwrap_or_else(zhuye_config::load_default);
+            let engine =
+                zhuye_hooks::config::HooksConfig::from_zhuye_section(&cfg.hooks).build_engine();
+            let summaries = engine.hook_summaries();
+            lines.push(format!("/hooks: {} configured hook(s):", summaries.len()));
+            for (name, desc) in summaries {
+                let tag = if engine.is_disabled(&name) {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                if desc.is_empty() {
+                    lines.push(format!("  • [{tag}] {name}"));
+                } else {
+                    lines.push(format!("  • [{tag}] {name} — {desc}"));
+                }
+            }
+        }
+        lines.push("用法: /hooks enable <name> | /hooks disable <name>".to_string());
+        state.history.push(UiHistoryItem::Notice(lines.join("\n")));
+        return;
+    }
+
+    let mut parts = trimmed.split_whitespace();
+    let verb = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    let disable = match verb {
+        "disable" | "off" => true,
+        "enable" | "on" => false,
+        _ => {
+            state.history.push(UiHistoryItem::Notice(
+                "/hooks: usage: /hooks [ls | enable <name> | disable <name>]".into(),
+            ));
+            return;
+        }
+    };
+    if target.is_empty() || parts.next().is_some() {
+        state.history.push(UiHistoryItem::Notice(format!(
+            "/hooks: usage: /hooks {verb} <name>"
+        )));
+        return;
+    }
+
+    let live_changed = if let Some(engine) = state.hook_engine.as_ref() {
+        if !engine.hook_names().iter().any(|n| n == target) {
+            state.history.push(UiHistoryItem::Notice(format!(
+                "/hooks: unknown hook '{target}' (run /hooks to list registered names)."
+            )));
+            return;
+        }
+        if disable {
+            engine.disable(target)
+        } else {
+            engine.enable(target)
+        }
+    } else {
+        false
+    };
+
+    match crate::cli::hooks::change_disabled(target, disable) {
+        Ok(persisted) => {
+            let act = if disable { "disabled" } else { "enabled" };
+            let detail = match (live_changed, persisted) {
+                (true, true) => "live + config.toml updated",
+                (true, false) => "live state updated",
+                (false, true) => "config.toml updated",
+                (false, false) => "already in target state",
+            };
+            state.history.push(UiHistoryItem::Notice(format!(
+                "/hooks: {act} `{target}` ({detail})."
+            )));
+        }
+        Err(e) => state.history.push(UiHistoryItem::Notice(format!(
+            "/hooks: `{target}` config update failed: {e}"
+        ))),
+    }
+}
+
+/// `/side [ls | cancel <id> | @<agent> <msg> | <msg>]` —— 侧边代理调度与查询。
+fn handle_side_slash(
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+    raw_args: Option<String>,
+) {
+    let Some(raw) = raw_args
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        state.history.push(UiHistoryItem::Notice(
+            "/side: 用法 /side <message> | /side @<agent> <message> | /side ls | /side cancel <id>"
+                .into(),
+        ));
+        return;
+    };
+
+    if matches!(raw.as_str(), "ls" | "list") {
+        let items = thread
+            .config()
+            .side_channel_driver
+            .as_ref()
+            .map(|d| d.list())
+            .unwrap_or_default();
+        if items.is_empty() {
+            state.history.push(UiHistoryItem::Notice(
+                "/side: 当前会话暂无侧边对话。用法: /side <message>".into(),
+            ));
+            return;
+        }
+        let mut lines = vec![format!("/side: {} side-channel(s):", items.len())];
+        for c in items {
+            let dur = c
+                .duration_ms
+                .map(|ms| format!(" · {ms}ms"))
+                .unwrap_or_default();
+            let preview: String = c.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short: String = preview.chars().take(50).collect();
+            lines.push(format!(
+                "  • [{}] {:?} ({agent}{dur}): {short}",
+                c.id,
+                c.status,
+                agent = c.agent_name,
+            ));
+        }
+        state.history.push(UiHistoryItem::Notice(lines.join("\n")));
+        return;
+    }
+
+    if let Some(rest) = raw.strip_prefix("cancel ") {
+        let id = rest.trim().to_string();
+        if id.is_empty() {
+            state.history.push(UiHistoryItem::Notice(
+                "/side: usage: /side cancel <id>".into(),
+            ));
+            return;
+        }
+        emit_op(
+            thread,
+            event_tx,
+            zhuye_protocol::Op::CancelSideChannel { id: id.clone() },
+        );
+        state.history.push(UiHistoryItem::Notice(format!(
+            "/side: cancel requested for side-channel '{id}'."
+        )));
+        return;
+    }
+
+    if let Some(after_at) = raw.strip_prefix('@') {
+        let mut parts = after_at.splitn(2, char::is_whitespace);
+        let agent = parts.next().unwrap_or("").trim();
+        let prompt = parts.next().unwrap_or("").trim();
+        if !agent.is_empty() && !prompt.is_empty() {
+            emit_op(
+                thread,
+                event_tx,
+                zhuye_protocol::Op::StartSideChannel {
+                    agent: agent.to_string(),
+                    prompt: prompt.to_string(),
+                },
+            );
+            return;
+        }
+    }
+
+    emit_op(
+        thread,
+        event_tx,
+        zhuye_protocol::Op::StartSideChannel {
+            agent: state.agent_name.clone(),
+            prompt: raw,
+        },
+    );
+}
+
+/// `/memories [project|user|session|topics|prefs]` —— 查看三层持久记忆与用户偏好状态。
+fn format_memories_slash(state: &UiState, raw_args: Option<&str>) -> String {
+    use zhuye_memory::MemoryScope;
+
+    let arg = raw_args.map(str::trim).unwrap_or("").to_ascii_lowercase();
+    let agent = state.agent_name.as_str();
+    let fallback_store: Arc<dyn zhuye_memory::MemoryStore>;
+    let store: &dyn zhuye_memory::MemoryStore = match state.memory_store.as_ref() {
+        Some(s) => s.as_ref(),
+        None => {
+            let stack = zhuye_memory::bootstrap_stack(
+                &state.cwd,
+                &zhuye_config::data_path_or_relative(&[]),
+            );
+            fallback_store = stack.store;
+            fallback_store.as_ref()
+        }
+    };
+
+    let render_scope = |scope: MemoryScope, label: &str| -> String {
+        let body = store.load(scope, agent).unwrap_or_default();
+        let topics = store.list_topics(scope, agent).unwrap_or_default();
+        if body.trim().is_empty() && topics.is_empty() {
+            return format!("/memories ({label}, agent={agent}): (empty)");
+        }
+        let truncated = zhuye_memory::truncate_for_injection(&body);
+        let mut out = format!(
+            "/memories ({label}, agent={agent}, {} chars, {} topic(s)):",
+            body.chars().count(),
+            topics.len()
+        );
+        if !topics.is_empty() {
+            out.push_str(&format!("\n  topics: {}", topics.join(", ")));
+        }
+        if !truncated.trim().is_empty() {
+            out.push('\n');
+            out.push_str(&truncated);
+        }
+        out
+    };
+
+    match arg.as_str() {
+        "project" => render_scope(MemoryScope::Project, "project"),
+        "user" => render_scope(MemoryScope::User, "user"),
+        "session" => render_scope(MemoryScope::Session, "session"),
+        "topics" => {
+            let p_topics = store
+                .list_topics(MemoryScope::Project, agent)
+                .unwrap_or_default();
+            let u_topics = store
+                .list_topics(MemoryScope::User, agent)
+                .unwrap_or_default();
+            format!(
+                "/memories topics (agent={agent}):\n  project ({}): {}\n  user ({}): {}",
+                p_topics.len(),
+                if p_topics.is_empty() {
+                    "(none)".into()
+                } else {
+                    p_topics.join(", ")
+                },
+                u_topics.len(),
+                if u_topics.is_empty() {
+                    "(none)".into()
+                } else {
+                    u_topics.join(", ")
+                },
+            )
+        }
+        "prefs" | "preferences" => {
+            let path = zhuye_config::data_path_or_relative(&["preferences.json"]);
+            match zhuye_memory::load_preferences(&path) {
+                Ok(ps) => {
+                    let all = ps.all();
+                    if all.is_empty() {
+                        "/memories preferences: (none recorded)".into()
+                    } else {
+                        let mut lines = vec![format!("/memories preferences ({}):", all.len())];
+                        for p in all.iter().take(20) {
+                            lines.push(format!(
+                                "  • [{}] {} = {} (obs={})",
+                                p.status.as_str(),
+                                p.key,
+                                p.value,
+                                p.observations
+                            ));
+                        }
+                        lines.push(
+                            "  CLI: `zhuye-cli preference accept|reject|forget <key>`".into(),
+                        );
+                        lines.join("\n")
+                    }
+                }
+                Err(e) => format!("/memories preferences: read error: {e}"),
+            }
+        }
+        _ => {
+            let mut lines = vec![format!(
+                "/memories: agent='{agent}' · backend={:?}",
+                zhuye_memory::backend_from_env()
+            )];
+            for (scope, label) in [
+                (MemoryScope::Project, "project"),
+                (MemoryScope::User, "user"),
+                (MemoryScope::Session, "session"),
+            ] {
+                let body = store.load(scope, agent).unwrap_or_default();
+                let topics = store.list_topics(scope, agent).unwrap_or_default();
+                let agents = store.list_agent_types(scope).unwrap_or_default();
+                lines.push(format!(
+                    "  • {label:<7}: {} chars · {} topic(s) · agent_types={}",
+                    body.chars().count(),
+                    topics.len(),
+                    if agents.is_empty() {
+                        "-".into()
+                    } else {
+                        agents.join(",")
+                    }
+                ));
+            }
+            let pref_path = zhuye_config::data_path_or_relative(&["preferences.json"]);
+            if let Ok(ps) = zhuye_memory::load_preferences(&pref_path) {
+                let total = ps.all().len();
+                let active = ps
+                    .all()
+                    .iter()
+                    .filter(|p| matches!(p.status, zhuye_memory::PreferenceStatus::Active))
+                    .count();
+                lines.push(format!("  • prefs  : {total} recorded ({active} active)"));
+            }
+            lines.push("用法: /memories [project|user|session|topics|prefs]".into());
+            lines.join("\n")
+        }
+    }
+}
+
+/// `/agent [<name> [<prompt>]]` —— 浏览 agent 定义或在旁路执行指定 agent。
+fn handle_agent_slash(
+    state: &mut UiState,
+    thread: &Arc<AgentThread>,
+    event_tx: &mpsc::UnboundedSender<UiEvent>,
+    raw_args: Option<String>,
+) {
+    let ws_agents = state.cwd.join(".zhuye").join("agents");
+    let home_agents = zhuye_config::data_path_or_relative(&["agents"]);
+    let mut defs = zhuye_agent_def::load_agents_dir(&ws_agents).unwrap_or_default();
+    if let Ok(home_defs) = zhuye_agent_def::load_agents_dir(&home_agents) {
+        for (k, v) in home_defs {
+            defs.entry(k).or_insert(v);
+        }
+    }
+
+    let trimmed = raw_args.as_deref().map(str::trim).unwrap_or("");
+    if trimmed.is_empty() || matches!(trimmed, "ls" | "list") {
+        let mut names: Vec<String> = defs.keys().cloned().collect();
+        names.sort();
+        let mut lines = vec![format!("/agent: active = '{}'", state.agent_name)];
+        if names.is_empty() {
+            lines.push(
+                "  profiles: (none under .zhuye/agents or ~/.zhuye/agents; using builtin default)"
+                    .into(),
+            );
+        } else {
+            lines.push(format!("  profiles ({}):", names.len()));
+            for name in &names {
+                if let Some(def) = defs.get(name) {
+                    let ro = if def.readonly { " [readonly]" } else { "" };
+                    lines.push(format!("    • {name}{ro} — {}", def.description));
+                }
+            }
+        }
+        let subagents = state
+            .zhuye_config
+            .as_ref()
+            .map(|c| c.subagents.len())
+            .unwrap_or(0);
+        lines.push(format!(
+            "  configured subagents: {subagents} · 启动指定主 agent: `zhuye-cli --agent <name>`"
+        ));
+        lines.push("  用法: /agent <name> <prompt> (在旁路会话运行该 agent)".into());
+        state.history.push(UiHistoryItem::Notice(lines.join("\n")));
+        return;
+    }
+
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let target = parts.next().unwrap_or("").trim();
+    let prompt = parts.next().map(str::trim).unwrap_or("");
+    if !prompt.is_empty() {
+        emit_op(
+            thread,
+            event_tx,
+            zhuye_protocol::Op::StartSideChannel {
+                agent: target.to_string(),
+                prompt: prompt.to_string(),
+            },
+        );
+        return;
+    }
+
+    if let Some(def) = defs.get(target) {
+        let tools_desc = if def.tools.is_empty() {
+            "all builtins".to_string()
+        } else {
+            def.tools.join(", ")
+        };
+        state.history.push(UiHistoryItem::Notice(format!(
+            "/agent '{target}': {}\n  model: {} · readonly: {} · tools: {tools_desc}\n  prompt: {} chars (run `/agent {target} <prompt>` or restart with `zhuye-cli --agent {target}`)",
+            def.description,
+            def.model.as_deref().unwrap_or("inherit"),
+            def.readonly,
+            def.system_prompt.chars().count()
+        )));
+    } else {
+        state.history.push(UiHistoryItem::Notice(format!(
+            "/agent: profile '{target}' not found under .zhuye/agents/ or ~/.zhuye/agents/. Usage: /agent [<name> <prompt>]"
+        )));
+    }
+}
+
+/// `/debug-config` —— 以 `TranscriptPager` 展示脱敏后的生效配置 JSON 与实时运行态。
+fn open_debug_config_pager(state: &mut UiState) {
+    let cfg = state
+        .zhuye_config
+        .clone()
+        .unwrap_or_else(zhuye_config::load_default);
+    let dump = crate::cli::doctor::dump_effective_config(&cfg);
+    let pretty = serde_json::to_string_pretty(&dump).unwrap_or_else(|_| "{}".into());
+
+    let mut lines: Vec<ratatui::text::Line<'static>> = vec![
+        ratatui::text::Line::from("── Live TUI Runtime ──"),
+        ratatui::text::Line::from(format!("  agent: {}", state.agent_name)),
+        ratatui::text::Line::from(format!(
+            "  model: {}",
+            state.status_model.as_deref().unwrap_or("(unset)")
+        )),
+        ratatui::text::Line::from(format!(
+            "  permission_mode: {}",
+            state.permission_mode.as_str()
+        )),
+        ratatui::text::Line::from(format!("  cwd: {}", state.cwd.display())),
+        ratatui::text::Line::from(format!(
+            "  session_id: {}",
+            state
+                .session_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| "(none)".into())
+        )),
+        ratatui::text::Line::from(format!(
+            "  vim: {} · raw_output: {} · show_thinking: {} · custom_title: {}",
+            state.vim_enabled,
+            state.raw_output,
+            state.show_thinking,
+            state.custom_title.as_deref().unwrap_or("(default)")
+        )),
+        ratatui::text::Line::from(""),
+        ratatui::text::Line::from("── Effective Config (redacted) ──"),
+    ];
+    for line in pretty.lines() {
+        lines.push(ratatui::text::Line::from(line.to_string()));
+    }
+    let mut pager = TranscriptPager::new(lines);
+    pager.title = "Debug Config (Esc / Ctrl+T to close)".into();
+    state.overlay = Some(LocalOverlay::Transcript(pager));
+}
+
+/// `/title [title|reset]` —— 查看、重置或设置终端标题（并同步更新会话索引名称）。
+fn handle_title_slash(state: &mut UiState, raw_args: Option<String>) {
+    let model = state.status_model.as_deref().unwrap_or("zhuye");
+    let cwd = state.cwd.to_string_lossy();
+    let branch = history_render::statusline::detect_git_branch();
+
+    let Some(arg) = raw_args
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        let current = super::terminal_title_for(
+            model,
+            &cwd,
+            branch.as_deref(),
+            state.permission_mode,
+            state.custom_title.as_deref(),
+        );
+        state.history.push(UiHistoryItem::Notice(format!(
+            "/title: current terminal title = '{current}'\n  用法: /title <text> | /title reset"
+        )));
+        return;
+    };
+
+    if matches!(
+        arg.to_ascii_lowercase().as_str(),
+        "reset" | "clear" | "default"
+    ) {
+        state.custom_title = None;
+        let restored =
+            super::terminal_title_for(model, &cwd, branch.as_deref(), state.permission_mode, None);
+        crate::term::terminal::set_terminal_title(&restored);
+        state.history.push(UiHistoryItem::Notice(format!(
+            "/title: reset to default ('{restored}')."
+        )));
+        return;
+    }
+
+    state.custom_title = Some(arg.clone());
+    let updated = super::terminal_title_for(
+        model,
+        &cwd,
+        branch.as_deref(),
+        state.permission_mode,
+        Some(&arg),
+    );
+    crate::term::terminal::set_terminal_title(&updated);
+    if let Some(tid) = state.session_id {
+        let base = zhuye_rollout::path::default_base();
+        if base.exists() {
+            let _ = zhuye_rollout::index::rename_session(&base, tid, &arg);
+        }
+    }
+    state.history.push(UiHistoryItem::Notice(format!(
+        "/title: set terminal title to '{arg}'."
+    )));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1416,5 +1973,49 @@ mod tests {
         let text = format_ide_snapshot(&state);
         assert!(text.contains("0 docs, 0 entries cached"), "{text}");
         assert!(text.contains("not supported"), "{text}");
+    }
+
+    #[test]
+    fn hooks_slash_lists_and_rejects_unknown_hook() {
+        let mut state = UiState::default();
+        let engine = Arc::new(zhuye_hooks::HookEngine::new());
+        state.hook_engine = Some(engine);
+        handle_hooks_slash(&mut state, None);
+        assert!(matches!(
+            state.history.last(),
+            Some(UiHistoryItem::Notice(t)) if t.contains("/hooks:")
+        ));
+
+        handle_hooks_slash(&mut state, Some("disable no-such-hook"));
+        assert!(matches!(
+            state.history.last(),
+            Some(UiHistoryItem::Notice(t)) if t.contains("unknown hook 'no-such-hook'")
+        ));
+    }
+
+    #[test]
+    fn memories_debug_config_and_title_handlers_produce_real_output() {
+        let mut state = UiState::default();
+        let mem: Arc<dyn zhuye_memory::MemoryStore> = Arc::new(zhuye_memory::InMemoryStore::new());
+        mem.save(zhuye_memory::MemoryScope::Session, "default", "remember X")
+            .unwrap();
+        state.memory_store = Some(mem);
+        let summary = format_memories_slash(&state, None);
+        assert!(summary.contains("/memories:"), "{summary}");
+        assert!(summary.contains("session"), "{summary}");
+        let session_detail = format_memories_slash(&state, Some("session"));
+        assert!(session_detail.contains("remember X"), "{session_detail}");
+
+        open_debug_config_pager(&mut state);
+        assert!(matches!(
+            &state.overlay,
+            Some(LocalOverlay::Transcript(p)) if p.title.contains("Debug Config")
+        ));
+
+        state.overlay = None;
+        handle_title_slash(&mut state, Some("my-session".into()));
+        assert_eq!(state.custom_title.as_deref(), Some("my-session"));
+        handle_title_slash(&mut state, Some("reset".into()));
+        assert!(state.custom_title.is_none());
     }
 }

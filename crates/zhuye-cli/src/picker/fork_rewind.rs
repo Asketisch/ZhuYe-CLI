@@ -16,6 +16,8 @@ pub struct ForkRewindState {
     pub selected: usize,
     /// 模式:fork 或 rewind。
     pub mode: ForkRewindMode,
+    /// `/fork <name>` 传入的自定义分支名（`None` 时默认 `"tui-fork"`）。
+    pub fork_branch_name: Option<String>,
 }
 
 /// fork/rewind 模式。
@@ -64,6 +66,7 @@ pub fn populate_from_history(
         selected: indices.len() - 1,
         user_prompt_indices: indices,
         mode,
+        fork_branch_name: None,
     })
 }
 
@@ -294,6 +297,7 @@ mod tests {
             user_prompt_indices: vec![0, 2, 4],
             selected: 0,
             mode: ForkRewindMode::Fork,
+            fork_branch_name: None,
         };
         handle_key(
             &mut state,
@@ -308,6 +312,7 @@ mod tests {
             user_prompt_indices: vec![0, 2, 4],
             selected: 2,
             mode: ForkRewindMode::Rewind,
+            fork_branch_name: None,
         };
         handle_key(
             &mut state,

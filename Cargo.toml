@@ -94,9 +94,10 @@ zhuye-pipeline    = { path = "zhuye-agent/crates/orchestration/zhuye-pipeline" }
 
 # runtime 层(核心引擎)
 # 注:develop 起 submodule 移除了 zhuye crate(顶层二进制由 zhuye/zhuye-cli facade 取代)。
-zhuye-core = { path = "zhuye-agent/crates/runtime/zhuye-core" }
-zhuye      = { path = "zhuye-agent/crates/runtime/zhuye" }
-zhuye-exec = { path = "zhuye-agent/crates/runtime/zhuye-exec" }
+zhuye-core    = { path = "zhuye-agent/crates/runtime/zhuye-core" }
+zhuye-session = { path = "zhuye-agent/crates/runtime/zhuye-session" }
+zhuye         = { path = "zhuye-agent/crates/runtime/zhuye" }
+zhuye-exec    = { path = "zhuye-agent/crates/runtime/zhuye-exec" }
 
 # ── 通用外部依赖(与核心 workspace 对齐版本)──
 tokio              = { version = "1", features = ["full"] }

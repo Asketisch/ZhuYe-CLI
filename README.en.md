@@ -64,19 +64,24 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, edition 2024; MSR
 With no subcommand, the binary launches the TUI. Common flags (see `zhuye-cli --help` for the full list):
 
 ```bash
-zhuye-cli [--cwd PATH] [--prompt TEXT] [-c] [-r N] [--resume ID]
+zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
+            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
 # Examples
-zhuye-cli --prompt "refactor this module for me"  # launch with an initial prompt
-zhuye-cli --resume sess_abc123            # resume a specific session
-zhuye-cli -c                              # continue the last session
-zhuye-cli -r 2                            # resume the 2nd most recent session
-zhuye-cli --plan-mode                     # start in Plan mode
-zhuye-cli --full-auto                     # full-auto mode (Bubble, auto-approves non-critical ops; alias --yolo)
-zhuye-cli --fullscreen                    # alternate-screen fullscreen (also ZHUYE_CLI_FULLSCREEN=1)
-zhuye-cli --cwd /path/to/project          # set the working directory
+zhuye-cli --prompt "refactor this module for me"         # launch with an initial prompt
+zhuye-cli --agent reviewer --prompt "review current branch" # select an agent profile + prompt
+zhuye-cli --prompt-profile concise                       # activate a prompt-profile layer
+zhuye-cli -i ./diagram.png --prompt "analyze diagram"    # attach an image at launch (or pre-stage in composer)
+zhuye-cli --plugin ./my-plugin                           # load an extra local plugin directory
+zhuye-cli --resume sess_abc123                           # resume a specific session
+zhuye-cli -c                                             # continue the last session
+zhuye-cli -r 2                                           # resume the 2nd most recent session
+zhuye-cli --plan-mode                                    # start in Plan mode
+zhuye-cli --full-auto                                    # full-auto mode (Bubble, auto-approves non-critical ops; alias --yolo)
+zhuye-cli --fullscreen                                   # alternate-screen fullscreen (also ZHUYE_CLI_FULLSCREEN=1)
+zhuye-cli --cwd /path/to/project                         # set the working directory
 ```
 
 ## In-TUI Slash Commands
@@ -90,18 +95,25 @@ Type `/` to open the command list. Frequently used commands:
 | `/plan` | Enter Plan mode (draft plan first, then approve and execute) |
 | `/goal` | Set / view a long-running task goal |
 | `/loop <secs> <cmd>` | Repeat a command at an interval (`/loop stop` to cancel) |
-| `/fork` | Fork a new sub-session from a historical user prompt |
+| `/fork [name]` | Open the fork/rewind picker or fork immediately with a branch name |
 | `/rename <name>` | Rename the current session |
 | `/resume` / `/archive` / `/delete` | Resume / archive / delete sessions |
 | `/compact [focus]` | Compact the context (optional focus instructions, e.g. `/compact focus on auth`) |
 | `/review` | Review the current diff |
-| `/mcp` / `/skills` / `/plugins` / `/hooks` | Manage extensions |
+| `/mcp` / `/skills [reload]` / `/plugins` / `/hooks` | Manage extensions (`/hooks ls\|enable\|disable <name>`) |
+| `/memories` / `/agent` / `/side` | Inspect memory scopes, agent profiles, and side conversations (`/side ls\|cancel`) |
+| `/title [name\|reset]` / `/debug-config` | Show/set terminal title / inspect redacted runtime config and state |
 | `/theme` / `/keymap` / `/vim` | Appearance and key bindings |
 | `/quit` | Exit |
 
 ## CLI Subcommands
 
-When invoked with a subcommand, the binary runs headlessly and exits without entering the TUI.
+When invoked with a subcommand, the binary runs headlessly and exits without entering the TUI. All 23 engine command groups are wired:
+
+- **Execution & Lifecycle**: `exec` (non-interactive run), `serve` (HTTP API server), `login` (API key / provider setup & check), `init` (scaffold workspace `AGENTS.md`), `update`, `version`
+- **Models, Config & Security**: `models`, `config` (`show`/`get`/`set`/`unset`/`edit`/`doctor`), `secrets` (`set`/`list`/`delete`), `doctor` (incl. `--dump-config`), `security` (`audit`), `preference` (`ls`/`accept`/`reject`/`forget`)
+- **Extensions & Integrations**: `plugin` (incl. `marketplace`), `skill`, `mcp`, `lsp`, `hooks` (`ls`/`disable`/`enable`), `workspace` (`clone`/`ls`)
+- **Orchestration & Telemetry**: `task` (incl. `team`), `pipeline` (`run`/`team`), `discussion` (`run`/`ls`), `session`, `traces`
 
 ### `session` — local session management
 

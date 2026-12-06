@@ -194,6 +194,14 @@ pub enum UiEventKind {
         prompt: String,
         secret: bool,
     },
+    /// v1.x:MCP server 交互请求（form 表单 / url 引导）。TUI 渲染底部提示/表单面板，
+    /// 用户完成/拒绝/取消后回送 `Op::McpElicitationResponse`。
+    McpElicitationRequested {
+        request_id: String,
+        server: String,
+        message: String,
+        kind: zhuye_protocol::McpElicitationKind,
+    },
     /// v1.12:一个挂起交互(审批 / 问答 / 询问 / plan)已按**任意路径**
     /// 了结,与请求事件按 `request_id` 配对(plan 类别的 request_id 即
     /// plan_id)。挂起态的权威事实在引擎侧,本地弹条只是投影 —— TTL 过期 /
@@ -783,6 +791,31 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 request_id,
                 prompt,
                 secret,
+            });
+        }
+        UiEventKind::McpElicitationRequested {
+            request_id,
+            server,
+            message,
+            kind,
+        } => {
+            let notice = match &kind {
+                zhuye_protocol::McpElicitationKind::Form { fields } => format!(
+                    "🔌 MCP「{server}」请求填写表单: {message}（{} 项，按 Esc 取消）",
+                    fields.len()
+                ),
+                zhuye_protocol::McpElicitationKind::Link { url } => format!(
+                    "🔌 MCP「{server}」请求链接授权: {message}（{url}；y/Enter 接受，d 拒绝，Esc 取消）"
+                ),
+            };
+            state.history.push(UiHistoryItem::Notice(notice));
+            state.pending.mcp_elicitation = Some(crate::events::McpElicitationPendingState {
+                request_id,
+                server,
+                message,
+                kind,
+                current_field: 0,
+                answers: serde_json::Map::new(),
             });
         }
         UiEventKind::InteractionResolved {
@@ -2066,5 +2099,58 @@ fn bg_wake_turn_preserves_pending_approval() {
     assert!(
         state.pending.approval.is_some(),
         "bg-wake 回合结束不得清主会话挂起审批"
+    );
+}
+
+#[test]
+fn mcp_elicitation_sets_pending_and_turn_aborted_clears_it() {
+    let mut state = UiState::default();
+    apply_event(
+        &mut state,
+        UiEvent {
+            kind: UiEventKind::McpElicitationRequested {
+                request_id: "el-1".into(),
+                server: "github".into(),
+                message: "authorize".into(),
+                kind: zhuye_protocol::McpElicitationKind::Link {
+                    url: "https://example.com".into(),
+                },
+            },
+        },
+    );
+    let p = state
+        .pending
+        .mcp_elicitation
+        .as_ref()
+        .expect("应设置 mcp_elicitation 挂起态");
+    assert_eq!(p.request_id, "el-1");
+    assert!(state.history.iter().any(|h| matches!(
+        h,
+        UiHistoryItem::Notice(t) if t.contains("https://example.com")
+    )));
+
+    state.pending.resolve_by_id("el-1");
+    assert!(state.pending.mcp_elicitation.is_none());
+
+    apply_event(
+        &mut state,
+        UiEvent {
+            kind: UiEventKind::McpElicitationRequested {
+                request_id: "el-2".into(),
+                server: "db".into(),
+                message: "credentials".into(),
+                kind: zhuye_protocol::McpElicitationKind::Form { fields: vec![] },
+            },
+        },
+    );
+    apply_event(
+        &mut state,
+        UiEvent {
+            kind: UiEventKind::TurnAborted { reason: None },
+        },
+    );
+    assert!(
+        state.pending.mcp_elicitation.is_none(),
+        "TurnAborted 应清空挂起 mcp_elicitation"
     );
 }
