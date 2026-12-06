@@ -43,7 +43,7 @@ pub mod config {
 
     #[derive(Debug, Clone, Default)]
     pub struct Config {
-        pub cwd: crate::utils_absolute_path::AbsolutePathBuf,
+        pub cwd: crate::utils::absolute_path::AbsolutePathBuf,
         pub zhuye_home: PathBuf,
         pub model: Option<String>,
         pub approvals: ApprovalsConfig,
@@ -58,7 +58,7 @@ pub mod config {
         pub tui_pet_anchor: crate::config_compat::types::TuiPetAnchor,
         pub approval_policy: crate::app_server_protocol::AskForApproval,
         pub permission_profile: String,
-        pub workspace_roots: Vec<crate::utils_absolute_path::AbsolutePathBuf>,
+        pub workspace_roots: Vec<crate::utils::absolute_path::AbsolutePathBuf>,
         pub notifications: crate::config_compat::types::Notifications,
         pub sandbox_mode: crate::config_compat::types::SandboxMode,
         pub resumes_cwd_mode: crate::config_compat::types::ResumeCwdMode,
@@ -120,7 +120,7 @@ pub mod config {
         /// 返回生效的工作区根目录，为空时回退到当前工作目录。
         pub fn effective_workspace_roots(
             &self,
-        ) -> Vec<crate::utils_absolute_path::AbsolutePathBuf> {
+        ) -> Vec<crate::utils::absolute_path::AbsolutePathBuf> {
             if self.workspace_roots.is_empty() {
                 vec![self.cwd.clone()]
             } else {
@@ -176,15 +176,15 @@ pub mod config {
         pub web_search: bool,
         pub apply_patch: bool,
         pub view_image: bool,
-        pub enabled_features: std::collections::HashSet<crate::features::Feature>,
+        pub enabled_features: std::collections::HashSet<crate::crate_stubs::features::Feature>,
     }
 
     impl FeaturesConfig {
-        pub fn enabled(&self, feature: crate::features::Feature) -> bool {
+        pub fn enabled(&self, feature: crate::crate_stubs::features::Feature) -> bool {
             self.enabled_features.contains(&feature)
         }
 
-        pub fn is_enabled(&self, feature: crate::features::Feature) -> bool {
+        pub fn is_enabled(&self, feature: crate::crate_stubs::features::Feature) -> bool {
             self.enabled(feature)
         }
 
@@ -194,7 +194,7 @@ pub mod config {
 
         pub fn set_enabled(
             &mut self,
-            feature: crate::features::Feature,
+            feature: crate::crate_stubs::features::Feature,
             enabled: bool,
         ) -> Result<(), crate::config_compat::ConstraintError> {
             if enabled {
@@ -278,7 +278,7 @@ pub mod config {
 
         pub fn set_workspace_roots(
             &mut self,
-            _roots: Vec<crate::utils_absolute_path::AbsolutePathBuf>,
+            _roots: Vec<crate::utils::absolute_path::AbsolutePathBuf>,
         ) {
         }
 

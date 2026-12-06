@@ -1,6 +1,5 @@
 ---
 source: crates/zhuye-cli/src/tui_core/bottom_pane/command_popup.rs
-assertion_line: 496
 expression: commands
 ---
 /model - choose what model and reasoning effort to use
@@ -53,8 +52,17 @@ expression: commands
 /help - show available commands and shortcuts
 /mode - cycle or set permission mode (auto/plan/prompt)
 /cost - show token usage and cost summary
-/rewind - pick a past prompt and rewind the conversation to it
 /tasks - open the task list panel
 /effort - set reasoning effort (low/medium/high)
 /exit-plan - exit plan mode
 /split - snapshot view of the last 2 active subagents, side by side (/split off to close)
+/retry - re-send the last user prompt (after a hard failure)
+/think - toggle thinking blocks display
+/version - show TUI version and git sha
+/doctor - environment self-check
+/history - show last N user messages
+/files - list tracked files (git)
+/branch - list/create git branches
+/image - open image picker overlay
+/checkpoint - open checkpoint overlay
+/traces - open recent trace spans overlay

@@ -3756,7 +3756,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2",
  "sse-stream",
  "thiserror 2.0.21",
  "tokio",
@@ -4183,17 +4183,6 @@ name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
@@ -6692,7 +6681,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-agent-def"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -6707,7 +6696,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-ast"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "ignore",
@@ -6750,14 +6739,14 @@ dependencies = [
 
 [[package]]
 name = "zhuye-bm25"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "rankfns",
 ]
 
 [[package]]
 name = "zhuye-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6792,7 +6781,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "shlex 1.3.0",
  "strum 0.28.0",
  "strum_macros 0.26.4",
@@ -6853,7 +6842,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-compact"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6876,7 +6865,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-config"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dirs 5.0.1",
  "fs2",
@@ -6905,7 +6894,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -6915,7 +6904,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -6946,7 +6935,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-discussion"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6972,7 +6961,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-exec"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7022,7 +7011,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-fs"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dirs 5.0.1",
  "rustix 1.1.6",
@@ -7031,7 +7020,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-git"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libc",
  "pretty_assertions",
@@ -7047,7 +7036,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-goal"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7067,7 +7056,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-hooks"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "filetime",
@@ -7089,7 +7078,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-integration"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
@@ -7101,7 +7090,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-llm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -7128,7 +7117,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-lsp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "globset",
@@ -7149,7 +7138,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-mcp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -7172,7 +7161,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-memory"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "fs2",
@@ -7180,7 +7169,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "toml",
@@ -7193,7 +7182,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-model-routing"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7216,7 +7205,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-notes"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7235,7 +7224,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-permissions"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "fs2",
@@ -7254,7 +7243,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-plugin"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7284,7 +7273,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-prompt"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "minijinja",
  "serde",
@@ -7300,7 +7289,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-protocol"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7315,7 +7304,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-recovery"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "parking_lot",
@@ -7331,7 +7320,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-rollout"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7353,7 +7342,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-sandbox"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "libc",
@@ -7368,18 +7357,18 @@ dependencies = [
 
 [[package]]
 name = "zhuye-sanitize"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "once_cell",
  "regex",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
 ]
 
 [[package]]
 name = "zhuye-skills"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "flate2",
@@ -7401,7 +7390,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-stream"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7422,7 +7411,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-subagent"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7452,7 +7441,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-task"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "fs2",
@@ -7475,7 +7464,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-telemetry"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "fs2",
@@ -7495,7 +7484,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-tools"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7512,7 +7501,7 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "similar",
  "tempfile",
  "thiserror 1.0.69",
@@ -7536,7 +7525,7 @@ dependencies = [
 
 [[package]]
 name = "zhuye-wasm"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "async-trait",
  "serde_json",

@@ -1,5 +1,5 @@
 //! 在 Unix / Windows 上提供终端颜色探测。ZhuYe-CLI 目前
-//! 不会执行启动期探测;此桩仅用于 `crate::terminal_probe::DefaultColors`
+//! 不会执行启动期探测;此桩仅用于 `crate::term::terminal_probe::DefaultColors`
 //! 在 `tui_core::terminal_palette` 的跨 crate 导入中可用。
 
 use std::time::Duration;

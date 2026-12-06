@@ -21,7 +21,7 @@ use crate::tui_core::render::renderable::ColumnRenderable;
 use crate::tui_core::render::renderable::Renderable;
 use crate::tui_core::style::user_message_style;
 
-use crate::features::Feature;
+use crate::crate_stubs::features::Feature;
 
 use super::CancellationEvent;
 use super::bottom_pane_view::BottomPaneView;

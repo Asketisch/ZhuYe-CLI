@@ -13,11 +13,7 @@ categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [features]
-# Gate 上游 vendored 的 TUI 测试 fixtures(debug_config / status/tests /
-# chat_composer 等)—— 它们跑的是 stubbed 子系统,不针对上游 adapter
-# 的简化类型编译。默认关闭以保持 `cargo test` 绿。
 default = []
-tui-upstream-tests = []
 
 [lib]
 name = "zhuye_cli"
@@ -122,7 +118,7 @@ arboard       = { version = "3", default-features = false, features = ["image-da
 lazy_static   = "1"
 libc          = "0.2"
 thiserror     = { workspace = true }
-sha2          = "0.10"
+sha2          = { workspace = true }
 async-trait   = { workspace = true }
 # Slash 命令 v1.x:`/skills` 反射 `SkillsCatalog::names()`,由 zhuye-exec bootstrap
 # 期通过 `App::install_services` 注入(见 `slash.rs` 与 `app.rs`)。

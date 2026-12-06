@@ -3,7 +3,7 @@
 //! 本模块负责会阻塞等待用户决策的审批、权限、征询与用户输入等提示。
 
 use super::*;
-use crate::features::Features;
+use crate::crate_stubs::features::Features;
 
 impl ChatWidget {
     pub(super) fn on_exec_approval_request(&mut self, _id: String, ev: ExecApprovalRequestEvent) {

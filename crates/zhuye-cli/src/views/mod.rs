@@ -5,6 +5,7 @@
 
 pub mod approval_scope;
 pub mod goal_state_view;
+pub mod interaction_widgets;
 pub mod model_list;
 pub mod routing_status;
 pub mod split_view;

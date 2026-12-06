@@ -4,7 +4,10 @@ use strum_macros::EnumIter;
 use strum_macros::EnumString;
 use strum_macros::IntoStaticStr;
 
-/// 通过以斜杠开头来调用的命令。
+use crate::slash::{SlashCommandId, spec_of};
+
+/// 通过以斜杠开头来调用的命令（供 `tui_core/chatwidget` 与弹窗使用；
+/// 元数据单一事实源在 `crate::slash::SLASH_REGISTRY`）。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, EnumIter, AsRefStr, IntoStaticStr,
 )]
@@ -34,10 +37,7 @@ pub enum SlashCommand {
     Archive,
     Delete,
     Resume,
-    /// v1.5 `/rewind` —— 对话回退:向引擎发 `Op::Rewind { to_turn_id: None }`,
-    /// 丢弃最后一个 turn(含)之后的 rollout 记录(先写 `.bak` 备份)。
-    /// 引擎每轮从 rollout 回放重建历史,下一 turn 自然从更短历史回放。
-    /// 文件回滚(git checkpoint)由 agent 的 `rewind` 工具负责。
+    /// v1.5 `/rewind` —— 对话回退。
     Rewind,
     Fork,
     App,
@@ -45,9 +45,7 @@ pub enum SlashCommand {
     Compact,
     Plan,
     Goal,
-    /// v0.4+ `/loop [interval] [command]` —— 按间隔重复执行某个命令。
-    /// 例如 `/loop 30 /status` 表示每 30 秒重新运行 /status；`/loop stop` 取消循环。
-    /// 作为本地 TUI 调度器实现（不需要与代理进行往返通信）。
+    /// `/loop [interval] [command]` —— 按间隔重复执行某个命令。
     Loop,
     Agent,
     Side,
@@ -65,16 +63,14 @@ pub enum SlashCommand {
     #[strum(to_string = "pets", serialize = "pet")]
     Pets,
     Mcp,
-    /// v1.x `/lsp` —— 语言服务诊断状态(文档数 / 诊断条数 / server 名)。
+    /// `/lsp` —— 语言服务诊断状态。
     Lsp,
-    /// v1.x `/todo` —— agent 当前的待办清单(TodoWrite 写、会话级槽持有)。
+    /// `/todo` —— agent 当前的待办清单。
     Todo,
     Apps,
     #[strum(to_string = "plugins", serialize = "plugin")]
     Plugins,
-    /// v1.6 `/prompt [list|reload]` —— 提示词层管理：列出可用层/当前生效层，
-    /// 或改完 `.zhuye/prompts/*.md` 后重扫即时生效（发 `Op::PromptCommand`，
-    /// 不开 turn，应答 `PromptList`/`PromptSwitched` 回流为 Notice）。
+    /// `/prompt [list|reload]` —— 提示词层管理。
     Prompt,
     Logout,
     Quit,
@@ -96,88 +92,171 @@ pub enum SlashCommand {
     MemoryUpdate,
 }
 
-impl SlashCommand {
-    /// 在弹出框中显示的用户可见描述。
-    pub fn description(self) -> &'static str {
-        match self {
-            SlashCommand::Feedback => "send logs to maintainers",
-            SlashCommand::New => "start a new chat during a conversation",
-            SlashCommand::Init => "create an AGENTS.md file with instructions for ZhuYe",
-            SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
-            SlashCommand::Review => "review my current changes and find issues",
-            SlashCommand::Rename => "rename the current thread",
-            SlashCommand::Resume => "resume a saved chat",
-            SlashCommand::Rewind => "drop the last turn from the conversation (.bak backup kept)",
-            SlashCommand::Archive => "archive this session and exit",
-            SlashCommand::Delete => "permanently delete this session and exit",
-            SlashCommand::Clear => "clear the terminal and start a new chat",
-            SlashCommand::Fork => "fork the current chat",
-            SlashCommand::App => "continue this session in the Desktop app",
-            SlashCommand::Quit | SlashCommand::Exit => "exit ZhuYe",
-            SlashCommand::Copy => "copy last response as markdown",
-            SlashCommand::Raw => "toggle raw scrollback mode for copy-friendly terminal selection",
-            SlashCommand::Diff => "show git diff (including untracked files)",
-            SlashCommand::Mention => "mention a file",
-            SlashCommand::Skills => "use skills to improve how ZhuYe performs specific tasks",
-            SlashCommand::Import => {
-                "import setup, this project, and recent chats from external agents"
-            }
-            SlashCommand::Hooks => "view and manage lifecycle hooks",
-            SlashCommand::Status => "show current session configuration and token usage",
-            SlashCommand::Usage => "view account usage or use a usage limit reset",
-            SlashCommand::DebugConfig => "show config layers and requirement sources for debugging",
-            SlashCommand::Title => "configure which items appear in the terminal title",
-            SlashCommand::Statusline => "configure which items appear in the status line",
-            SlashCommand::Theme => "choose a syntax highlighting theme",
-            SlashCommand::Pets => "choose or hide the terminal pet",
-            SlashCommand::Ps => "list background terminals",
-            SlashCommand::Stop => "stop all background terminals",
-            SlashCommand::MemoryDrop => "DO NOT USE",
-            SlashCommand::MemoryUpdate => "DO NOT USE",
-            SlashCommand::Model => "choose what model and reasoning effort to use",
-            SlashCommand::Ide => {
-                "include current selection, open files, and other context from your IDE"
-            }
-            SlashCommand::Personality => "choose a communication style for ZhuYe",
-            SlashCommand::Plan => "switch to Plan mode",
-            SlashCommand::Goal => "set or view the goal for a long-running task",
-            SlashCommand::Loop => {
-                "repeat a command on an interval: /loop <secs> <cmd>  (or /loop stop)"
-            }
-            SlashCommand::Agent | SlashCommand::MultiAgents => "switch the active agent thread",
-            SlashCommand::Side | SlashCommand::Btw => {
-                "start a side conversation in an ephemeral fork"
-            }
-            SlashCommand::Permissions => "choose what ZhuYe is allowed to do",
-            SlashCommand::Keymap => "remap TUI shortcuts",
-            SlashCommand::Vim => "toggle Vim mode for the composer",
-            SlashCommand::ElevateSandbox => "set up elevated agent sandbox",
-            SlashCommand::SandboxReadRoot => {
-                "let sandbox read a directory: /sandbox-add-read-dir <absolute_path>"
-            }
-            SlashCommand::Experimental => "toggle experimental features",
-            SlashCommand::AutoReview => "approve one retry of a recent auto-review denial",
-            SlashCommand::Memories => "configure memory use and generation",
-            SlashCommand::Mcp => "list configured MCP tools; use /mcp verbose for details",
-            SlashCommand::Lsp => "show language-server diagnostics status",
-            SlashCommand::Todo => "show the agent's current todo checklist",
-            SlashCommand::Prompt => {
-                "choose prompts: /prompt · /prompt use <profile> · /prompt reload"
-            }
-            SlashCommand::Apps => "manage apps",
-            SlashCommand::Plugins => "browse plugins",
-            SlashCommand::Logout => "log out of ZhuYe",
-            SlashCommand::Rollout => "print the rollout file path",
-            SlashCommand::TestApproval => "test approval request",
+impl From<SlashCommand> for SlashCommandId {
+    fn from(cmd: SlashCommand) -> Self {
+        match cmd {
+            SlashCommand::Model => Self::Model,
+            SlashCommand::Ide => Self::Ide,
+            SlashCommand::Permissions => Self::Permissions,
+            SlashCommand::Keymap => Self::Keymap,
+            SlashCommand::Vim => Self::Vim,
+            SlashCommand::ElevateSandbox => Self::ElevateSandbox,
+            SlashCommand::SandboxReadRoot => Self::SandboxReadRoot,
+            SlashCommand::Experimental => Self::Experimental,
+            SlashCommand::AutoReview => Self::AutoReview,
+            SlashCommand::Memories => Self::Memories,
+            SlashCommand::Skills => Self::Skills,
+            SlashCommand::Import => Self::Import,
+            SlashCommand::Hooks => Self::Hooks,
+            SlashCommand::Review => Self::Review,
+            SlashCommand::Rename => Self::Rename,
+            SlashCommand::New => Self::New,
+            SlashCommand::Archive => Self::Archive,
+            SlashCommand::Delete => Self::Delete,
+            SlashCommand::Resume => Self::Resume,
+            SlashCommand::Rewind => Self::Rewind,
+            SlashCommand::Fork => Self::Fork,
+            SlashCommand::App => Self::App,
+            SlashCommand::Init => Self::Init,
+            SlashCommand::Compact => Self::Compact,
+            SlashCommand::Plan => Self::Plan,
+            SlashCommand::Goal => Self::Goal,
+            SlashCommand::Loop => Self::Loop,
+            SlashCommand::Agent => Self::Agent,
+            SlashCommand::Side => Self::Side,
+            SlashCommand::Btw => Self::Btw,
+            SlashCommand::Copy => Self::Copy,
+            SlashCommand::Raw => Self::Raw,
+            SlashCommand::Diff => Self::Diff,
+            SlashCommand::Mention => Self::Mention,
+            SlashCommand::Status => Self::Status,
+            SlashCommand::Usage => Self::Usage,
+            SlashCommand::DebugConfig => Self::DebugConfig,
+            SlashCommand::Title => Self::Title,
+            SlashCommand::Statusline => Self::Statusline,
+            SlashCommand::Theme => Self::Theme,
+            SlashCommand::Pets => Self::Pets,
+            SlashCommand::Mcp => Self::Mcp,
+            SlashCommand::Lsp => Self::Lsp,
+            SlashCommand::Todo => Self::Todo,
+            SlashCommand::Apps => Self::Apps,
+            SlashCommand::Plugins => Self::Plugins,
+            SlashCommand::Prompt => Self::Prompt,
+            SlashCommand::Logout => Self::Logout,
+            SlashCommand::Quit => Self::Quit,
+            SlashCommand::Exit => Self::Exit,
+            SlashCommand::Feedback => Self::Feedback,
+            SlashCommand::Rollout => Self::Rollout,
+            SlashCommand::Ps => Self::Ps,
+            SlashCommand::Stop => Self::Stop,
+            SlashCommand::Clear => Self::Clear,
+            SlashCommand::Personality => Self::Personality,
+            SlashCommand::TestApproval => Self::TestApproval,
+            SlashCommand::MultiAgents => Self::MultiAgents,
+            SlashCommand::MemoryDrop => Self::MemoryDrop,
+            SlashCommand::MemoryUpdate => Self::MemoryUpdate,
         }
     }
+}
 
-    /// 不带前导斜杠的命令字符串。提供此方法是为了兼容那些期望使用名为 `command()` 的方法的现有代码。
+impl TryFrom<SlashCommandId> for SlashCommand {
+    type Error = ();
+
+    fn try_from(id: SlashCommandId) -> Result<Self, Self::Error> {
+        match id {
+            SlashCommandId::Model => Ok(Self::Model),
+            SlashCommandId::Ide => Ok(Self::Ide),
+            SlashCommandId::Permissions => Ok(Self::Permissions),
+            SlashCommandId::Keymap => Ok(Self::Keymap),
+            SlashCommandId::Vim => Ok(Self::Vim),
+            SlashCommandId::ElevateSandbox => Ok(Self::ElevateSandbox),
+            SlashCommandId::SandboxReadRoot => Ok(Self::SandboxReadRoot),
+            SlashCommandId::Experimental => Ok(Self::Experimental),
+            SlashCommandId::AutoReview => Ok(Self::AutoReview),
+            SlashCommandId::Memories => Ok(Self::Memories),
+            SlashCommandId::Skills => Ok(Self::Skills),
+            SlashCommandId::Import => Ok(Self::Import),
+            SlashCommandId::Hooks => Ok(Self::Hooks),
+            SlashCommandId::Review => Ok(Self::Review),
+            SlashCommandId::Rename => Ok(Self::Rename),
+            SlashCommandId::New => Ok(Self::New),
+            SlashCommandId::Archive => Ok(Self::Archive),
+            SlashCommandId::Delete => Ok(Self::Delete),
+            SlashCommandId::Resume => Ok(Self::Resume),
+            SlashCommandId::Rewind => Ok(Self::Rewind),
+            SlashCommandId::Fork => Ok(Self::Fork),
+            SlashCommandId::App => Ok(Self::App),
+            SlashCommandId::Init => Ok(Self::Init),
+            SlashCommandId::Compact => Ok(Self::Compact),
+            SlashCommandId::Plan => Ok(Self::Plan),
+            SlashCommandId::Goal => Ok(Self::Goal),
+            SlashCommandId::Loop => Ok(Self::Loop),
+            SlashCommandId::Agent => Ok(Self::Agent),
+            SlashCommandId::Side => Ok(Self::Side),
+            SlashCommandId::Btw => Ok(Self::Btw),
+            SlashCommandId::Copy => Ok(Self::Copy),
+            SlashCommandId::Raw => Ok(Self::Raw),
+            SlashCommandId::Diff => Ok(Self::Diff),
+            SlashCommandId::Mention => Ok(Self::Mention),
+            SlashCommandId::Status => Ok(Self::Status),
+            SlashCommandId::Usage => Ok(Self::Usage),
+            SlashCommandId::DebugConfig => Ok(Self::DebugConfig),
+            SlashCommandId::Title => Ok(Self::Title),
+            SlashCommandId::Statusline => Ok(Self::Statusline),
+            SlashCommandId::Theme => Ok(Self::Theme),
+            SlashCommandId::Pets => Ok(Self::Pets),
+            SlashCommandId::Mcp => Ok(Self::Mcp),
+            SlashCommandId::Lsp => Ok(Self::Lsp),
+            SlashCommandId::Todo => Ok(Self::Todo),
+            SlashCommandId::Apps => Ok(Self::Apps),
+            SlashCommandId::Plugins => Ok(Self::Plugins),
+            SlashCommandId::Prompt => Ok(Self::Prompt),
+            SlashCommandId::Logout => Ok(Self::Logout),
+            SlashCommandId::Quit => Ok(Self::Quit),
+            SlashCommandId::Exit => Ok(Self::Exit),
+            SlashCommandId::Feedback => Ok(Self::Feedback),
+            SlashCommandId::Rollout => Ok(Self::Rollout),
+            SlashCommandId::Ps => Ok(Self::Ps),
+            SlashCommandId::Stop => Ok(Self::Stop),
+            SlashCommandId::Clear => Ok(Self::Clear),
+            SlashCommandId::Personality => Ok(Self::Personality),
+            SlashCommandId::TestApproval => Ok(Self::TestApproval),
+            SlashCommandId::MultiAgents => Ok(Self::MultiAgents),
+            SlashCommandId::MemoryDrop => Ok(Self::MemoryDrop),
+            SlashCommandId::MemoryUpdate => Ok(Self::MemoryUpdate),
+            SlashCommandId::Help
+            | SlashCommandId::Mode
+            | SlashCommandId::Cost
+            | SlashCommandId::Tasks
+            | SlashCommandId::Effort
+            | SlashCommandId::ExitPlan
+            | SlashCommandId::Split
+            | SlashCommandId::Retry
+            | SlashCommandId::Think
+            | SlashCommandId::Version
+            | SlashCommandId::Doctor
+            | SlashCommandId::History
+            | SlashCommandId::Files
+            | SlashCommandId::Branch
+            | SlashCommandId::Image
+            | SlashCommandId::Checkpoint
+            | SlashCommandId::Traces => Err(()),
+        }
+    }
+}
+
+impl SlashCommand {
+    /// 在弹出框中显示的用户可见描述（读取单一注册表）。
+    pub fn description(self) -> &'static str {
+        spec_of(self.into()).description
+    }
+
+    /// 不带前导斜杠的命令字符串。
     pub fn command(self) -> &'static str {
         self.into()
     }
 
-    /// 此命令是否支持内联参数（例如 `/review ...`）。
+    /// 此命令在 Tab 补全/内联参数时是否保留已有草稿尾随内容。
     pub fn supports_inline_args(self) -> bool {
         matches!(
             self,
@@ -198,96 +277,21 @@ impl SlashCommand {
                 | SlashCommand::Btw
                 | SlashCommand::Resume
                 | SlashCommand::Stop
-                | SlashCommand::SandboxReadRoot
         )
     }
 
-    /// 此命令在活动的侧边对话中是否仍然可用。
+    /// 此命令在活动的侧边对话中是否仍然可用（读取单一注册表）。
     pub fn available_in_side_conversation(self) -> bool {
-        matches!(
-            self,
-            SlashCommand::Copy
-                | SlashCommand::Raw
-                | SlashCommand::Diff
-                | SlashCommand::Mention
-                | SlashCommand::Status
-                | SlashCommand::Usage
-                | SlashCommand::Ide
-        )
+        spec_of(self.into()).available_in_side
     }
 
-    /// 此命令是否可以在任务进行中运行。
+    /// 此命令是否可以在任务进行中运行（读取单一注册表）。
     pub fn available_during_task(self) -> bool {
-        match self {
-            SlashCommand::New
-            | SlashCommand::Archive
-            | SlashCommand::Delete
-            | SlashCommand::Fork
-            | SlashCommand::Rewind
-            | SlashCommand::Init
-            | SlashCommand::Compact
-            | SlashCommand::Keymap
-            | SlashCommand::Vim
-            | SlashCommand::ElevateSandbox
-            | SlashCommand::SandboxReadRoot
-            | SlashCommand::Experimental
-            | SlashCommand::Memories
-            | SlashCommand::Import
-            | SlashCommand::Review
-            | SlashCommand::Plan
-            | SlashCommand::Clear
-            | SlashCommand::Logout
-            | SlashCommand::MemoryDrop
-            | SlashCommand::MemoryUpdate => false,
-            SlashCommand::Diff
-            | SlashCommand::Resume
-            | SlashCommand::Model
-            | SlashCommand::Personality
-            | SlashCommand::Permissions
-            | SlashCommand::Copy
-            | SlashCommand::Raw
-            | SlashCommand::Rename
-            | SlashCommand::Mention
-            | SlashCommand::Skills
-            | SlashCommand::Hooks
-            | SlashCommand::Status
-            | SlashCommand::Usage
-            | SlashCommand::DebugConfig
-            | SlashCommand::Ps
-            | SlashCommand::Stop
-            | SlashCommand::App
-            | SlashCommand::Goal
-            | SlashCommand::Loop
-            | SlashCommand::Mcp
-            | SlashCommand::Lsp
-            | SlashCommand::Todo
-            | SlashCommand::Prompt
-            | SlashCommand::Apps
-            | SlashCommand::Plugins
-            | SlashCommand::Title
-            | SlashCommand::Statusline
-            | SlashCommand::AutoReview
-            | SlashCommand::Feedback
-            | SlashCommand::Ide
-            | SlashCommand::Quit
-            | SlashCommand::Exit
-            | SlashCommand::Side
-            | SlashCommand::Btw => true,
-            SlashCommand::Rollout => true,
-            SlashCommand::TestApproval => true,
-            SlashCommand::Agent | SlashCommand::MultiAgents => true,
-            SlashCommand::Theme | SlashCommand::Pets => false,
-        }
+        spec_of(self.into()).available_during_task
     }
 
     fn is_visible(self) -> bool {
-        match self {
-            SlashCommand::SandboxReadRoot => cfg!(target_os = "windows"),
-            SlashCommand::Copy => !cfg!(target_os = "android"),
-            SlashCommand::App => cfg!(any(target_os = "macos", target_os = "windows")),
-            SlashCommand::Rollout | SlashCommand::TestApproval => cfg!(debug_assertions),
-            _ => true,
-        }
+        spec_of(self.into()).visibility.is_platform_enabled()
     }
 }
 

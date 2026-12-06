@@ -38,7 +38,7 @@
 //! .build();
 //! ```
 
-use crate::utils_fuzzy_match::fuzzy_match;
+use crate::utils::fuzzy_match::fuzzy_match;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;

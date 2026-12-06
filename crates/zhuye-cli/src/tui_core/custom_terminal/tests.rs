@@ -202,8 +202,8 @@ fn reset_cursor_style_emits_default_user_shape() {
 /// 的输出在缩放后是否干净。
 #[test]
 fn resize_width_then_redraw_no_corruption() {
+    use crate::term::viewport::prepare_bottom_viewport;
     use crate::tui_core::test_backend::VT100Backend;
-    use crate::viewport::prepare_bottom_viewport;
     use ratatui::prelude::Widget;
     use ratatui::widgets::{Block, Paragraph};
     // 用一个足够宽的网格,viewport 在其中缩放。

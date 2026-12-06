@@ -44,7 +44,7 @@ pub fn tool_call_cell(
         error,
         elapsed_ms,
         args,
-        crate::terminal::screen_reader_enabled(),
+        crate::term::terminal::screen_reader_enabled(),
     )
 }
 

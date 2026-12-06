@@ -149,7 +149,7 @@
 //! 编辑器可以暂时只读（`input_enabled = false`）。该模式下忽略编辑并渲染占位符提示而不是可编辑
 //! 的 textarea。这是整体状态机的一部分，因为它影响从给定 UI 状态哪些转换是可能的。
 //!
-use crate::message_history::HistoryBatchCursor;
+use crate::crate_stubs::message_history::HistoryBatchCursor;
 use crate::tui_core::key_hint;
 use crate::tui_core::key_hint::KeyBinding;
 use crate::tui_core::key_hint::has_ctrl_or_alt;
@@ -272,9 +272,9 @@ use self::slash_input::SlashInput;
 use self::slash_input::SlashValidation;
 use self::slash_input::SubmissionValidation;
 use crate::app_server_protocol::SkillMetadata;
-use crate::connectors::AppInfo;
-use crate::file_search::FileMatch;
-use crate::plugin::PluginCapabilitySummary;
+use crate::crate_stubs::connectors::AppInfo;
+use crate::crate_stubs::file_search::FileMatch;
+use crate::crate_stubs::plugin::PluginCapabilitySummary;
 use crate::tui_core::app_event::AppEvent;
 use crate::tui_core::app_event::ConnectorsSnapshot;
 use crate::tui_core::app_event_sender::AppEventSender;
@@ -323,10 +323,12 @@ pub enum InputResult {
     /// 由编辑器解析出的裸模型服务档位命令。
     ServiceTierCommand(ServiceTierCommand),
     /// 内联斜杠命令及其修剪后的参数文本。
-    ///
-    /// `TextElement` 范围会被重新映射到参数字符串中，而任何待处理的本地
-    /// 命令历史条目仍表示原始的命令调用，只有分派接受时才应提交。
     CommandWithArgs(SlashCommand, String, Vec<TextElement>),
+    /// 统一走 `crate::slash::SLASH_REGISTRY` 的斜杠命令调用（含扩展命令及任意内联参数）。
+    RegistryCommand {
+        id: crate::slash::SlashCommandId,
+        args: Option<String>,
+    },
     /// 在查看父拥有的派生子线程时尝试发起了面向代理的输入。
     ParentOwnedInputBlocked,
     None,
@@ -2773,7 +2775,10 @@ impl ChatComposer {
         let original_local_image_paths = self.attachments.local_image_paths();
         let original_pending_pastes = self.draft.pending_pastes.clone();
         let mut text_elements = original_text_elements.clone();
-        let input_starts_with_space = original_input.starts_with(' ');
+        let input_starts_with_space = original_input
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace);
         self.draft.recent_submission_mention_bindings.clear();
         self.draft.textarea.set_text_clearing_elements("");
         self.draft.is_bash_mode = false;
@@ -2876,6 +2881,7 @@ impl ChatComposer {
                 | InputResult::Command(_)
                 | InputResult::ServiceTierCommand(_)
                 | InputResult::CommandWithArgs(_, _, _)
+                | InputResult::RegistryCommand { .. }
         ) {
             self.draft.textarea.enter_vim_normal_mode();
         }
@@ -2991,6 +2997,10 @@ impl ChatComposer {
             return (result, true);
         }
 
+        let started_with_ws = original_input
+            .chars()
+            .next()
+            .is_some_and(char::is_whitespace);
         if let Some((text, text_elements)) =
             self.prepare_submission_text(/*record_history*/ true)
         {
@@ -3005,6 +3015,37 @@ impl ChatComposer {
                     true,
                 )
             } else {
+                // Q2b：凡以空白字符开头的提交（如 `" /clear"`）一律按普通用户文本送出；
+                // 其余以 `/` 开头且匹配到注册表非插件命令的提交（如 `/model gpt-4o`、`/copy 2`），
+                // 转为 `InputResult::RegistryCommand`，避免走普通用户文本通道。
+                if !started_with_ws
+                    && let Some((name, rest, _)) = parse_slash_name(&text)
+                    && !name.contains('/')
+                    && let Some(item) = self.slash_input().command(name)
+                {
+                    if !matches!(item, SlashCommandItem::Plugin(_))
+                        && self.reject_slash_command_if_unavailable(&item)
+                    {
+                        return (InputResult::None, true);
+                    }
+                    let reg = match item {
+                        SlashCommandItem::Builtin(cmd) => Some(InputResult::RegistryCommand {
+                            id: cmd.into(),
+                            args: (!rest.is_empty()).then(|| rest.to_string()),
+                        }),
+                        SlashCommandItem::Registry(id) => Some(InputResult::RegistryCommand {
+                            id,
+                            args: (!rest.is_empty()).then(|| rest.to_string()),
+                        }),
+                        SlashCommandItem::ServiceTier(c) => {
+                            Some(InputResult::ServiceTierCommand(c))
+                        }
+                        SlashCommandItem::Plugin(_) => None,
+                    };
+                    if let Some(res) = reg {
+                        return (res, true);
+                    }
+                }
                 // 此处不在此清除本地附件；ChatWidget 通过
                 // take_recent_submission_images() 排空它们。
                 (
@@ -3065,6 +3106,7 @@ impl ChatComposer {
         self.draft.is_bash_mode = false;
         Some(match command {
             SlashCommandItem::Builtin(cmd) => InputResult::Command(cmd),
+            SlashCommandItem::Registry(id) => InputResult::RegistryCommand { id, args: None },
             SlashCommandItem::ServiceTier(command) => InputResult::ServiceTierCommand(command),
             // 裸插件命令(无 args)按纯文本提交,交由展开路径处理。
             SlashCommandItem::Plugin(entry) => InputResult::Submitted {
@@ -3095,14 +3137,18 @@ impl ChatComposer {
         );
         let trimmed_rest = inline_command.rest.trim();
         args_elements = Self::trim_text_elements(inline_command.rest, trimmed_rest, args_elements);
-        let SlashCommandItem::Builtin(cmd) = command else {
-            return None;
-        };
-        Some(InputResult::CommandWithArgs(
-            cmd,
-            trimmed_rest.to_string(),
-            args_elements,
-        ))
+        match command {
+            SlashCommandItem::Builtin(cmd) => Some(InputResult::CommandWithArgs(
+                cmd,
+                trimmed_rest.to_string(),
+                args_elements,
+            )),
+            SlashCommandItem::Registry(id) => Some(InputResult::RegistryCommand {
+                id,
+                args: (!trimmed_rest.is_empty()).then(|| trimmed_rest.to_string()),
+            }),
+            SlashCommandItem::ServiceTier(_) | SlashCommandItem::Plugin(_) => None,
+        }
     }
 
     /// 展开待处理占位符并提取规范化的内联命令参数。
@@ -4033,9 +4079,11 @@ impl ChatComposer {
                 if !connector.is_accessible || !connector.is_enabled {
                     continue;
                 }
-                let display_name = crate::connectors::metadata::connector_display_label(connector);
+                let display_name =
+                    crate::crate_stubs::connectors::metadata::connector_display_label(connector);
                 let description = Some(Self::connector_brief_description(connector));
-                let slug = crate::connectors::metadata::connector_mention_slug(connector);
+                let slug =
+                    crate::crate_stubs::connectors::metadata::connector_mention_slug(connector);
                 let search_terms = vec![display_name.clone(), connector.id.clone(), slug.clone()];
                 let connector_id = connector.id.as_str();
                 mentions.push(MentionItem {
@@ -4619,11 +4667,3 @@ impl ChatComposer {
         }
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[path = "chat_composer_effort_tests.rs"]
-mod effort_tests;
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

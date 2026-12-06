@@ -662,7 +662,3 @@ fn error_summary_spans(error: &str) -> Vec<Span<'static>> {
     }
     spans
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

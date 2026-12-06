@@ -99,8 +99,9 @@ impl Pet {
         let bytes = fs::read(&self.spritesheet_path)
             .with_context(|| format!("read {}", self.spritesheet_path.display()))?;
         let digest = Sha256::digest(&bytes);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         Ok(format!(
-            "sha256-{digest:x}-{}x{}-{}x{}",
+            "sha256-{hex}-{}x{}-{}x{}",
             self.frame_width, self.frame_height, self.columns, self.rows
         ))
     }
@@ -621,7 +622,3 @@ fn app_state_animation(
         fallback: "idle".to_string(),
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

@@ -14,7 +14,7 @@
 //! 终端直接滚动其原生 scrollback ——这正是我们
 //! 审查已提交历史时想要的行为。
 
-use crate::terminal_probe::{self, DefaultColors};
+use crate::term::terminal_probe::{self, DefaultColors};
 use crate::tui_core::custom_terminal::Terminal as ZhuyeTerminal;
 use crate::tui_core::terminal_palette;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
@@ -138,6 +138,15 @@ impl TerminalGuard {
 
     pub fn is_alt_screen(&self) -> bool {
         self.alt_screen
+    }
+
+    pub fn viewport_area(&self) -> ratatui::layout::Rect {
+        self.terminal.viewport_area
+    }
+
+    pub fn last_screen_size(&self) -> (u16, u16) {
+        let s = self.terminal.last_known_screen_size;
+        (s.width, s.height)
     }
 }
 

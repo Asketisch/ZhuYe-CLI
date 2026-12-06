@@ -85,8 +85,7 @@ impl<'a> SlashInput<'a> {
         if input_starts_with_space || name.contains('/') {
             return SubmissionValidation::Valid;
         }
-        if self.command(name).is_some() || crate::history_render::is_legacy_passthrough_slash(name)
-        {
+        if self.command(name).is_some() {
             SubmissionValidation::Valid
         } else {
             SubmissionValidation::UnknownCommand(name.to_string())
@@ -241,14 +240,9 @@ impl ChatComposer {
             return (InputResult::None, true);
         }
         self.footer.mode = reset_mode_after_activity(self.footer.mode);
-        let ActivePopup::Command(popup) = &mut self.popups.active else {
-            unreachable!();
-        };
-        // 若用户已键入的命令名恰好是一个「旧 passthrough 命令」(如 `/mode`),
-        // 不要让弹窗把模糊命中的枚举命令(如 `/model`)顶替掉 —— 这些命令应
-        // 原样提交,交由 `dispatch_slash` 处理。详见 `is_legacy_passthrough_slash`。
-        // 插件命令同理:全名精确命中时按原样提交(保留 args,走展开路径),
-        // 不让弹窗的模糊补全把已敲好的命令顶替掉。
+        // 若用户精确敲入了某个插件命令或仅别名命中的注册表命令（且与弹窗当前高亮的
+        // 主命令不同，例如 `/clean` 相对于 `/stop`、`/?` 相对于 `/help`），不要让弹窗
+        // 自动补全把用户输入覆盖掉 —— 保持原名按无弹窗提交解析。
         let typed_slash_name = self
             .draft
             .textarea
@@ -256,10 +250,16 @@ impl ChatComposer {
             .lines()
             .next()
             .and_then(|line| parse_slash_name(line).map(|(name, _, _)| name));
-        let typed_is_legacy = typed_slash_name
-            .is_some_and(crate::history_render::is_legacy_passthrough_slash)
-            || typed_slash_name
-                .is_some_and(|name| self.plugin_commands.iter().any(|entry| entry.name == name));
+        let slash_input = self.slash_input();
+        let typed_preserves_exact = typed_slash_name.is_some_and(|name| {
+            self.plugin_commands.iter().any(|entry| entry.name == name)
+                || slash_input
+                    .command(name)
+                    .is_some_and(|item| item.command() != name)
+        });
+        let ActivePopup::Command(popup) = &mut self.popups.active else {
+            unreachable!();
+        };
 
         match key_event {
             KeyEvent {
@@ -296,7 +296,7 @@ impl ChatComposer {
                 let filter_text = command_popup_filter_text(&first_line, cursor)
                     .unwrap_or_else(|| first_line.clone());
                 popup.on_composer_text_change(filter_text);
-                if !typed_is_legacy && let Some(selected_cmd) = popup.selected_item() {
+                if !typed_preserves_exact && let Some(selected_cmd) = popup.selected_item() {
                     if selected_command_dispatches_immediately_on_tab(&selected_cmd)
                         && let CommandItem::Builtin(cmd) = &selected_cmd
                     {
@@ -376,7 +376,7 @@ impl ChatComposer {
                 modifiers: KeyModifiers::NONE,
                 ..
             } => {
-                if !typed_is_legacy && let Some(sel) = popup.selected_item() {
+                if !typed_preserves_exact && let Some(sel) = popup.selected_item() {
                     if self.blocks_direct_input {
                         let command_is_allowed = match &sel {
                             CommandItem::Builtin(cmd) => {
@@ -384,11 +384,9 @@ impl ChatComposer {
                                     |(_, args, _)| parent_owned_command_is_allowed(*cmd, args),
                                 )
                             }
+                            CommandItem::Registry(_) => true,
                             CommandItem::ServiceTier(_) => false,
-                            // 旧命令 (help/mode/cost/tasks/effort/exit-plan)
-                            // 与插件命令属于信息/透传类 —— 允许纯文本提交。
                             CommandItem::Plugin(_) => true,
-                            CommandItem::Legacy { .. } => true,
                         };
                         if !command_is_allowed {
                             return (InputResult::ParentOwnedInputBlocked, true);
@@ -401,9 +399,7 @@ impl ChatComposer {
                         && let Some(result) = self.try_dispatch_slash_command_with_args()
                     {
                         // 命令(带 inline args)已分发 —— args 已 captured 进
-                        // `CommandWithArgs`,清空 textarea,与 bare 命令 / 提交路径
-                        // 对齐。否则 `/plan <task>` `/review <args>` 在弹窗打开时提交
-                        // 会让原文本残留在输入框,看起来「没反应」。
+                        // 返回动作，清空 textarea,与 bare 命令 / 提交路径对齐。
                         self.draft.textarea.set_text_clearing_elements("");
                         self.draft.is_bash_mode = false;
                         return (result, true);
@@ -418,20 +414,15 @@ impl ChatComposer {
                     return (
                         match sel {
                             CommandItem::Builtin(cmd) => InputResult::Command(cmd),
+                            CommandItem::Registry(id) => {
+                                InputResult::RegistryCommand { id, args: None }
+                            }
                             CommandItem::ServiceTier(command) => {
                                 InputResult::ServiceTierCommand(command)
                             }
-                            // 插件命令不是 SlashCommand 枚举的变体:
-                            // 以当前输入全文(如 `/demo:hello world`)纯文本提交,
-                            // 交由 dispatch_slash → SubmitAsUser → 展开路径处理。
+                            // 插件命令以当前输入全文纯文本提交，由展开路径接管。
                             CommandItem::Plugin(_) => InputResult::Submitted {
                                 text: typed_text,
-                                text_elements: Vec::new(),
-                            },
-                            // 旧命令不是 SlashCommand 枚举的变体。
-                            // 以纯文本形式提交，交由 dispatch_slash 处理。
-                            CommandItem::Legacy { name, .. } => InputResult::Submitted {
-                                text: format!("/{}", name),
                                 text_elements: Vec::new(),
                             },
                         },
@@ -449,10 +440,14 @@ impl ChatComposer {
         &mut self,
         selected_cmd: &CommandItem,
     ) -> bool {
-        let CommandItem::Builtin(cmd) = selected_cmd else {
-            return false;
+        let supports_inline = match selected_cmd {
+            CommandItem::Builtin(cmd) => cmd.supports_inline_args(),
+            CommandItem::Registry(id) => {
+                crate::slash::spec_of(*id).arg_mode != crate::slash::ArgMode::NoArgs
+            }
+            CommandItem::ServiceTier(_) | CommandItem::Plugin(_) => false,
         };
-        if !cmd.supports_inline_args() {
+        if !supports_inline {
             return false;
         }
 
@@ -472,16 +467,11 @@ impl ChatComposer {
             return false;
         }
         // 始终只替换「已输入的命令 token」(text[0..command_token_end])，保留其
-        // 后的全部文本作为 inline args。此前用 `cursor` 作 replace_end 是 bug：
-        // 当光标不在命令 token 内部（典型场景：已输入完整命令 + 参数、光标停在
-        // 末尾或参数区）时，会把命令名尾部（如 "/loop" 的 "oop"）误当 tail 保留，
-        // 前面再补 "/loop "，拼成 "/loop oop 3 /status"，参数首段被解析成非法
-        // interval 'oop'。args 的语义是「命令 token 之后的全部文本」，与光标
-        // 位置无关 —— 故 replace_end 固定为 command_token_end。
+        // 后的全部文本作为 inline args。
         let replace_end = command_token_end;
         let tail = &text[replace_end..];
         let tail_starts_with_whitespace = tail.chars().next().is_some_and(char::is_whitespace);
-        let selected_command_text = format!("/{}", cmd.command());
+        let selected_command_text = format!("/{}", selected_cmd.command());
         let replacement = if tail_starts_with_whitespace {
             selected_command_text
         } else {

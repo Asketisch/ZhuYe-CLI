@@ -72,7 +72,6 @@ pub mod table_detect;
 pub mod terminal_detection;
 pub mod terminal_hyperlinks;
 pub mod terminal_palette;
-pub mod terminal_probe;
 pub mod terminal_title;
 #[cfg(test)]
 pub mod test_backend;

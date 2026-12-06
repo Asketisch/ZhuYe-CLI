@@ -4,7 +4,7 @@
 //! 三个主题,选中后回写到 `state.permission_mode`(只用于 picker 自身;真正的
 //! 主题应用留待后续把 `palette` 接到 `tui_core::style`)。
 
-use crate::events::{ThemePickerState, UiState};
+use crate::events::ThemePickerState;
 use crate::tui_core::custom_terminal::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -12,19 +12,18 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 /// 渲染 theme picker(居中覆盖层)。
-pub fn draw(frame: &mut Frame<'_>, state: &UiState, area: Rect) {
-    let picker = match &state.theme_picker {
-        Some(p) => p,
-        None => return,
-    };
+pub fn draw(picker: &ThemePickerState, frame: &mut Frame<'_>, area: Rect) {
     let modal_area = centered_rect(50, 40, area);
     frame.render_widget_ref(Clear, modal_area);
     frame.render_widget_ref(build_paragraph(picker), modal_area);
 }
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = " 🎨  Theme ";
+
 fn build_paragraph(picker: &ThemePickerState) -> Paragraph<'static> {
     let title = Line::from(Span::styled(
-        " 🎨  Theme ",
+        OVERLAY_TITLE,
         Style::default()
             .fg(Color::Magenta)
             .bg(Color::Black)
@@ -125,25 +124,6 @@ pub fn handle_key(
     }
 }
 
-/// 应用 picker 的选择（仅回写 `state.theme_picker.current`，不重启 TUI 调色板——
-///// 真正的 theme 切换留待后续把 `palette` 接到 `tui_core::style`）。
-pub fn apply(state: &mut UiState) {
-    // 取出选中的 id 后再 mut borrow state。
-    let selected_id = state
-        .theme_picker
-        .as_ref()
-        .and_then(|p| p.themes.get(p.selected))
-        .map(|t| t.id.clone());
-    if let (Some(id), Some(p)) = (selected_id, state.theme_picker.as_mut()) {
-        p.current = id.clone();
-        state
-            .history
-            .push(crate::adapter::UiHistoryItem::Notice(format!(
-                "/theme: switched to '{id}' (display only — palette apply not yet wired)."
-            )));
-    }
-}
-
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
     let pop_w = area.width.saturating_mul(percent_x) / 100;
     let pop_h = area.height.saturating_mul(percent_y) / 100;
@@ -165,23 +145,6 @@ mod tests {
         assert_eq!(p.themes[0].id, "dark");
         assert_eq!(p.themes[1].id, "light");
         assert_eq!(p.themes[2].id, "no-color");
-    }
-
-    #[test]
-    fn apply_sets_current_to_selected() {
-        let mut s = UiState::default();
-        let mut p = ThemePickerState::default();
-        p.selected = 1; // light
-        s.theme_picker = Some(p);
-        apply(&mut s);
-        let p = s.theme_picker.as_ref().unwrap();
-        assert_eq!(p.current, "light");
-        // 推了一条 Notice
-        assert!(
-            s.history.iter().any(
-                |h| matches!(h, crate::adapter::UiHistoryItem::Notice(n) if n.contains("light"))
-            )
-        );
     }
 
     fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {

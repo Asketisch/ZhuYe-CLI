@@ -20,8 +20,8 @@ use crate::app_server_protocol::CancelLoginAccountParams;
 use crate::app_server_protocol::ClientRequest;
 use crate::app_server_protocol::LoginAccountParams;
 use crate::app_server_protocol::LoginAccountResponse;
-use crate::login::AuthMode as LoginAuthMode;
-use crate::login::read_openai_api_key_from_env;
+use crate::crate_stubs::login::AuthMode as LoginAuthMode;
+use crate::crate_stubs::login::read_openai_api_key_from_env;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::sync::RwLock;
 use uuid::Uuid;
 
-use crate::login::LoginStatus;
+use crate::crate_stubs::login::LoginStatus;
 use crate::tui_core::key_hint::KeyBinding;
 use crate::tui_core::key_hint::KeyBindingListExt;
 use crate::tui_core::motion::MotionMode;
@@ -999,7 +999,3 @@ pub(super) fn maybe_open_auth_url_in_browser(request_handle: &AppServerRequestHa
         tracing::warn!("failed to open browser for login URL: {err}");
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

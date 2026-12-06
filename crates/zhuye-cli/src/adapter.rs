@@ -4,9 +4,8 @@ use crate::tui_core::custom_terminal::Terminal as ZhuyeTerminal;
 use crate::tui_core::history_cell::HistoryCell;
 use crate::tui_core::insert_history::insert_history_lines;
 use ratatui::backend::Backend;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use std::io::Write;
 
 /// v1.4 子代理状态快照的 TUI 本地投影(UiEventKind 要求 PartialEq,
@@ -62,6 +61,10 @@ pub enum UiEventKind {
         is_background_wake: bool,
     },
     TurnCompleted,
+    /// 回合被中止（`EventMsg::TurnAborted`）：携带中止原因，清理包含 plan 在内的全部挂起交互并写可见提示。
+    TurnAborted {
+        reason: Option<String>,
+    },
     AgentDelta(String),
     AgentMessage(String),
     Thinking(String),
@@ -278,6 +281,9 @@ pub struct UiEvent {
 #[derive(Debug, Clone)]
 pub enum UiHistoryItem {
     User(String),
+    /// `ask_user` 工具的自由文本回答：渲染外观与 `User` 一致（`▶ (回答) ...`），
+    /// 但不触发 `TurnStarted`，因此单独区分以免破坏 `User` ↔ `user_prompt_turns` 计数对齐。
+    UserAnswer(String),
     Agent(String),
     /// 已**逐行流式进 scrollback** 的 agent 文本片段。
     ///
@@ -400,6 +406,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             is_background_wake,
         } => {
             state.busy = true;
+            state.current_turn_is_bg_wake = is_background_wake;
             state.clear_stream();
             state.turn_started_at = Some(std::time::Instant::now());
             // 回合成本基线:回合结束时取总成本差值,写入分隔符小结。
@@ -413,12 +420,11 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             state.tool_live = None;
             // v1.5:同理清掉残留的工具参数流(跨回合不该有未完成的参数预览)。
             state.tool_args.clear();
-            // 新回合开始，清除上回合残留的审批 banner，避免跨回合 stale state。
-            state.pending_approval = None;
-            // 同理清理过期的问答状态(正常情况下 gate 阻塞期间回合不会结束,
-            // 这里兜底 abort/超时路径,避免残留面板卡住键盘)。
-            state.pending_question = None;
-            state.pending_ask_user = None;
+            // 正常回合清上回合残留的回合内挂起交互（approval / question / ask_user）；
+            // 后台自动唤醒回合不得误杀主会话正在等待用户确认的交互条。
+            if !is_background_wake {
+                state.pending.clear_turn_scoped();
+            }
             // v1.x fork 接线:记录本回合 turn_id。user prompt 在 emit_op 前
             // 已 push 进 history,TurnStarted 回流时二者配对,追加进
             // user_prompt_turns(与 fork_rewind overlay 的 user_prompt_indices
@@ -431,53 +437,23 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             }
         }
         UiEventKind::TurnCompleted => {
-            state.busy = false;
-            // ── reasoning flush：回合结束时若仍有累积的思考，整段落进 scrollback。
-            // 通常 reasoning 在 AgentDelta/ToolStarted 边界已 flush，此处仅兜底。
-            extra.extend(flush_thinking(state));
-            // ── 流式引擎终结：把整段未落 scrollback 的文字（稳定行 + 可变 tail）
-            // 全部渲染成行返回。不再把整段塞回 history 作为一条 Agent，避免
-            // 「所有文字排在所有 tool 之后」的非顺序结果 + 与流式行双份。
-            if let Some(stream) = state.stream.as_mut() {
-                let (lines, _source) = stream.finalize_to_lines(state.last_stream_width);
-                extra.extend(lines);
-                // finalize 已把剩余行交付滚屏；记录最后一段原文（自上个边界起）为
-                // StreamedAgent，供 overlay。finalize 后整段 source 即 state.live。
-                push_segment(state, state.segment_start, state.live.len());
-            } else if !state.live.is_empty() {
-                // 无 stream（罕见，如旧路径）：整段 live 作为最后一段 StreamedAgent。
-                push_segment(state, state.segment_start, state.live.len());
+            finalize_turn(state, &mut extra);
+            if !state.current_turn_is_bg_wake {
+                state.pending.clear_turn_scoped();
             }
-            state.clear_stream();
-            // 回合分隔符：仅在本回合做过实际工具调用时画，避免纯对话回合空分隔。
-            if state.had_tool_this_turn {
-                let elapsed_secs = state
-                    .turn_started_at
-                    .map(|t| t.elapsed().as_secs())
-                    .filter(|s| *s > 0);
-                // 回合小结成本 = 回合结束总成本 - 回合开始基线;无基线时退化为总成本。
-                let turn_cost = match (state.context_usage.total_cost_usd, state.turn_cost_baseline)
-                {
-                    (Some(total), Some(base)) if total >= base => Some(total - base),
-                    (Some(total), None) => Some(total),
-                    _ => None,
-                };
-                state.history.push(UiHistoryItem::Separator {
-                    elapsed_secs,
-                    had_work: true,
-                    turn_cost,
-                });
-            }
-            state.turn_started_at = None;
-            state.turn_cost_baseline = None;
-            state.had_tool_this_turn = false;
-            // 回合收尾(TurnCompleted 兼收 TurnAborted):中断请求已落地,复位标记。
-            state.interrupt_requested = false;
-            state.seen_tool_calls.clear();
-            // 回合结束，清除残留的审批 banner，避免显示已过时的审批提示。
-            state.pending_approval = None;
-            state.pending_question = None;
-            state.pending_ask_user = None;
+            state.current_turn_is_bg_wake = false;
+        }
+        UiEventKind::TurnAborted { reason } => {
+            finalize_turn(state, &mut extra);
+            // 中止回合无条件清全部五类挂起态（包含 plan_approval / plan_enter_request），
+            // 因上游 PlanApprovalGate::cancel 不发 InteractionResolved。
+            state.pending.clear_on_turn_aborted();
+            state.current_turn_is_bg_wake = false;
+            let notice = match reason {
+                Some(r) if !r.trim().is_empty() => format!("⏹ 回合已中止: {r}"),
+                _ => "⏹ 回合已中止".to_string(),
+            };
+            state.history.push(UiHistoryItem::Notice(notice));
         }
         UiEventKind::AgentReset {
             reason_code,
@@ -535,7 +511,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             // 后续若收到分片增量则以增量累积为准(分片形态的 begin 是 null)。
             if let Some(preview) = args
                 .as_ref()
-                .and_then(crate::tool_args::preview_from_complete_args)
+                .and_then(crate::views::tool_args::preview_from_complete_args)
                 && !state.tool_args.iter().any(|s| s.call_id == call_id)
             {
                 state.tool_args.push(crate::events::ToolArgsStream {
@@ -568,7 +544,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 .tool_args
                 .iter()
                 .find(|s| s.call_id == call_id)
-                .and_then(|s| crate::tool_args::format_args_summary(&s.preview));
+                .and_then(|s| crate::views::tool_args::format_args_summary(&s.preview));
             state.tool_args.retain(|s| s.call_id != call_id);
             // 优先用 begin 记下的 tool_name；取不到就退化为 call_id。
             let name = state
@@ -637,7 +613,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                             call_id: call_id.clone(),
                             tool,
                             raw: String::new(),
-                            preview: crate::tool_args::ToolArgsPreview::default(),
+                            preview: crate::views::tool_args::ToolArgsPreview::default(),
                         });
                         state.tool_args.len() - 1
                     });
@@ -654,7 +630,8 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                     entry.raw.replace_range(..boundary, "");
                 }
                 let tool_name = entry.tool.clone();
-                entry.preview = crate::tool_args::preview_from_partial_json(&entry.raw, &tool_name);
+                entry.preview =
+                    crate::views::tool_args::preview_from_partial_json(&entry.raw, &tool_name);
             }
         }
         UiEventKind::ConfigReloaded {
@@ -702,7 +679,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 .unwrap_or("(plan)")
                 .trim()
                 .to_string();
-            state.plan_approval = Some(crate::events::PlanApprovalState::new(
+            state.pending.plan_approval = Some(crate::events::PlanApprovalState::new(
                 plan_id, task, markdown, path,
             ));
         }
@@ -713,18 +690,19 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             state
                 .history
                 .push(UiHistoryItem::Notice(format!("Plan request: {task}")));
-            state.plan_enter_request = Some(crate::events::PlanEnterRequestState { plan_id, task });
+            state.pending.plan_enter_request =
+                Some(crate::events::PlanEnterRequestState { plan_id, task });
         }
         UiEventKind::PlanApproved { plan_id: _ } => {
-            state.plan_approval = None;
+            state.pending.plan_approval = None;
             state.history.push(UiHistoryItem::Notice(
                 "✓ Plan approved — switching to execution mode.".into(),
             ));
         }
         UiEventKind::PlanRejected { plan_id: _, reason } => {
-            state.plan_approval = None;
+            state.pending.plan_approval = None;
             // 进入确认条也可能因 Revise 被回退 —— 同步清掉,避免残留。
-            state.plan_enter_request = None;
+            state.pending.plan_enter_request = None;
             let msg = match reason {
                 Some(r) if !r.trim().is_empty() => {
                     format!("↻ Plan needs revision: {r}")
@@ -747,8 +725,8 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
         }
         UiEventKind::PermissionModeChanged { from: _, to } => {
             state.permission_mode = to;
-            // 进入 plan 模式后,plan_enter_request 的使命已完成,清掉确认条。
-            state.plan_enter_request = None;
+            // 模式切换后清理进/出 plan 的待决确认条与审批条，避免残留。
+            state.pending.clear_on_mode_change();
             // 模式变化已由 statusline 的 render_identity_line 实时显示，
             // 不再向聊天记录推送 "Mode: X → Y" 通知，避免消息堆积。
         }
@@ -767,7 +745,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 .push(UiHistoryItem::Notice(format!("[子代理 {role}] {text}")));
         }
         UiEventKind::ApprovalNeeded { id, summary, kind } => {
-            state.pending_approval = Some(PendingApproval { id, summary, kind });
+            state.pending.approval = Some(PendingApproval { id, summary, kind });
         }
         UiEventKind::QuestionAsked {
             request_id,
@@ -784,7 +762,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             } else {
                 format!("❓ agent 提了 {n} 个问题: {preview}")
             }));
-            state.pending_question = Some(crate::events::QuestionPromptState::new(
+            state.pending.question = Some(crate::events::QuestionPromptState::new(
                 request_id, questions,
             ));
         }
@@ -801,7 +779,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                     &prompt
                 }
             )));
-            state.pending_ask_user = Some(crate::events::AskUserPendingState {
+            state.pending.ask_user = Some(crate::events::AskUserPendingState {
                 request_id,
                 prompt,
                 secret,
@@ -812,46 +790,8 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             kind,
             outcome,
         } => {
-            // v1.12:挂起交互已了结 —— 无条件清理本地挂起投影(引擎是权威
-            // 事实)。五类挂起态全部按 id 配对:plan 类别的 request_id 即
-            // plan_id(plan 审批条与进入确认条共用),其余用各自 request_id。
-            // 用户自己应答(Answered)的路径弹条已由 handle_key 清理,这里
-            // 再清一次是幂等兜底,不会误伤别的待办交互(按 id 精确匹配)。
-            if state
-                .pending_approval
-                .as_ref()
-                .is_some_and(|p| p.id == request_id)
-            {
-                state.pending_approval = None;
-            }
-            if state
-                .plan_approval
-                .as_ref()
-                .is_some_and(|p| p.plan_id == request_id)
-            {
-                state.plan_approval = None;
-            }
-            if state
-                .plan_enter_request
-                .as_ref()
-                .is_some_and(|p| p.plan_id == request_id)
-            {
-                state.plan_enter_request = None;
-            }
-            if state
-                .pending_question
-                .as_ref()
-                .is_some_and(|p| p.request_id == request_id)
-            {
-                state.pending_question = None;
-            }
-            if state
-                .pending_ask_user
-                .as_ref()
-                .is_some_and(|p| p.request_id == request_id)
-            {
-                state.pending_ask_user = None;
-            }
+            // v1.12:挂起交互已了结 —— 无条件清理本地挂起投影(引擎是权威事实)。
+            state.pending.resolve_by_id(&request_id);
             // 非应答结局:引擎 fail-closed 或通道级了结,用户需要知道弹条
             // 为何消失(否则「没批准怎么继续跑了」无从解释)。Answered 是
             // 用户显式决策,对话流里已有结果,静默即可。
@@ -1075,6 +1015,41 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
     extra
 }
 
+/// 回合收尾共用归约：flush 未落滚屏的流式思考/正文、记入分隔符并重置回合内字段。
+fn finalize_turn(state: &mut UiState, extra: &mut Vec<Line<'static>>) {
+    state.busy = false;
+    extra.extend(flush_thinking(state));
+    if let Some(stream) = state.stream.as_mut() {
+        let (lines, _source) = stream.finalize_to_lines(state.last_stream_width);
+        extra.extend(lines);
+        push_segment(state, state.segment_start, state.live.len());
+    } else if !state.live.is_empty() {
+        push_segment(state, state.segment_start, state.live.len());
+    }
+    state.clear_stream();
+    if state.had_tool_this_turn {
+        let elapsed_secs = state
+            .turn_started_at
+            .map(|t| t.elapsed().as_secs())
+            .filter(|s| *s > 0);
+        let turn_cost = match (state.context_usage.total_cost_usd, state.turn_cost_baseline) {
+            (Some(total), Some(base)) if total >= base => Some(total - base),
+            (Some(total), None) => Some(total),
+            _ => None,
+        };
+        state.history.push(UiHistoryItem::Separator {
+            elapsed_secs,
+            had_work: true,
+            turn_cost,
+        });
+    }
+    state.turn_started_at = None;
+    state.turn_cost_baseline = None;
+    state.had_tool_this_turn = false;
+    state.interrupt_requested = false;
+    state.seen_tool_calls.clear();
+}
+
 /// 将后台任务状态更新格式化为人读 Notice（`Pending` 瞬态静默，避免与紧随的 `Running` 重复）。
 #[allow(clippy::too_many_arguments)]
 fn format_background_task_notice(
@@ -1088,13 +1063,19 @@ fn format_background_task_notice(
     auto_wake: bool,
 ) -> Option<String> {
     use crate::events::BgTaskStatus;
-    let cmd_short = truncate_line(&command.replace('\n', " "), 80);
+    let cmd_short =
+        crate::views::interaction_widgets::truncate_line(&command.replace('\n', " "), 80);
     let exit_str = exit_code.map(|c| format!("exit={c}, ")).unwrap_or_default();
     let wake_note = if auto_wake { " · 将自动唤醒" } else { "" };
     let preview_note = output_preview
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|s| !s.is_empty())
-        .map(|s| format!(" | {}", truncate_line(&s, 100)))
+        .map(|s| {
+            format!(
+                " | {}",
+                crate::views::interaction_widgets::truncate_line(&s, 100)
+            )
+        })
         .unwrap_or_default();
     match status {
         BgTaskStatus::Pending => None,
@@ -1217,344 +1198,6 @@ pub fn flush_stream_lines<B: Backend + Write>(
     insert_history_lines(terminal, lines)
 }
 
-/// 据审批 `kind` 生成内容行预览文本（用于 `approval_block` 的第二行）。
-///
-/// - 工具 → `Tool: {name}({args 简写})`
-/// - 钩子 → `Hook: {name}: {decision_preview}`
-/// - 计划 → `Plan: {summary}`
-/// `args` 可能是任意 JSON,这里用 `truncate` 截断到 80 字符避免撑爆边框。
-fn approval_content_preview(pending: &PendingApproval) -> String {
-    match &pending.kind {
-        zhuye_protocol::ApprovalKind::Tool { tool_name, args } => {
-            let args_preview = truncate_json_preview(args, 80);
-            if args_preview.is_empty() {
-                format!("Tool: {tool_name}")
-            } else {
-                format!("Tool: {tool_name}({args_preview})")
-            }
-        }
-        zhuye_protocol::ApprovalKind::Hook {
-            hook_name,
-            decision_preview,
-        } => format!("Hook: {hook_name}: {decision_preview}"),
-        zhuye_protocol::ApprovalKind::Plan { summary, .. } => {
-            format!("Plan: {summary}")
-        }
-    }
-}
-
-/// 把任意 JSON 值压成一行短预览:对象/数组取紧凑序列化,标量取 to_string,
-/// 超过 `max` 个**字符**则截断加 `…`。按字符(非字节)切,避免在 UTF-8
-/// 边界 panic(对齐本分支 UTF-8 安全主题)。
-fn truncate_json_preview(v: &serde_json::Value, max: usize) -> String {
-    let s = match v {
-        serde_json::Value::String(s) => s.clone(),
-        _ => serde_json::to_string(v).unwrap_or_default(),
-    };
-    if s.chars().count() <= max {
-        s
-    } else {
-        let head: String = s.chars().take(max).collect();
-        format!("{head}…")
-    }
-}
-
-/// 审批模态块（带边框,3 行:标题行 + 内容行 + 按键提示）。
-///
-/// 对齐老 TUI `widgets/approval_modal.rs` 的视觉风格:`⚠ APPROVAL NEEDED`
-/// 黄底粗体标题,白字内容,灰字按键提示(`[Y]es/[N]o/[A]lways`)。
-/// 用 `Block` 包裹,与周围内容区明显分离。
-pub fn approval_block(pending: &PendingApproval) -> ratatui::widgets::Paragraph<'static> {
-    use ratatui::widgets::{Block, Borders};
-
-    let title = Line::from(Span::styled(
-        " ⚠ APPROVAL NEEDED ",
-        Style::default()
-            .fg(Color::Yellow)
-            .bg(Color::Black)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    let content = Line::from(Span::styled(
-        format!("  {}", approval_content_preview(pending)),
-        Style::default().fg(Color::White),
-    ));
-
-    // bash 审批额外给出 `[S]cope`(只放行本次这类命令),避免用户按 `a`
-    // 时在不知情的情况下放行所有 shell 命令。
-    let hint =
-        crate::approval_scope::approval_hint(crate::approval_scope::is_bash_approval(pending));
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Yellow));
-
-    let mut lines = vec![title, content];
-    // Edit / Write 审批补 diff 预览:原实现只有一行 80 字符 JSON 摘要,
-    // 用户看不到自己即将批准什么改动。
-    lines.extend(approval_diff_preview(pending));
-    lines.push(hint);
-    Paragraph::new(lines).block(block)
-}
-
-/// Edit / Write 审批的 diff 预览行(最多 6 行 +/- 摘要)。
-///
-/// 从工具参数里取 `old_string` / `new_string`(edit)或 `content`(write),
-/// 渲染成紧凑的 `+/-` 预览。取不到就返回空 —— 不编造内容。
-fn approval_diff_preview(pending: &PendingApproval) -> Vec<Line<'static>> {
-    let zhuye_protocol::ApprovalKind::Tool { tool_name, args } = &pending.kind else {
-        return Vec::new();
-    };
-    let name = tool_name.to_ascii_lowercase();
-    if name != "edit" && name != "write" && name != "multiedit" {
-        return Vec::new();
-    }
-    let path = args
-        .get("path")
-        .or_else(|| args.get("file_path"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("(unknown path)");
-
-    let mut lines = vec![Line::from(Span::styled(
-        format!("  {}", path),
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ))];
-
-    // edit: old_string → new_string;write: 整份 content。
-    let (old, new): (&str, &str) = if name == "write" {
-        (
-            "",
-            args.get("content").and_then(|v| v.as_str()).unwrap_or(""),
-        )
-    } else {
-        (
-            args.get("old_string")
-                .and_then(|v| v.as_str())
-                .unwrap_or(""),
-            args.get("new_string")
-                .and_then(|v| v.as_str())
-                .unwrap_or(""),
-        )
-    };
-
-    let mut shown = 0usize;
-    for l in old.lines().take(3) {
-        lines.push(Line::from(Span::styled(
-            format!("  - {}", truncate_line(l, 60)),
-            Style::default().fg(Color::Red),
-        )));
-        shown += 1;
-    }
-    for l in new.lines().take(3) {
-        lines.push(Line::from(Span::styled(
-            format!("  + {}", truncate_line(l, 60)),
-            Style::default().fg(Color::Green),
-        )));
-        shown += 1;
-    }
-    if shown == 0 {
-        // 参数里没有可取的内容(例如 edit 只给了行号范围)。
-        lines.push(Line::from(Span::styled(
-            "  (no inline preview available)",
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    lines
-}
-
-/// 按字符截断到 `max`(非字节),避免 CJK 内容在字节边界 panic。
-fn truncate_line(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let head: String = s.chars().take(max).collect();
-        format!("{head}…")
-    }
-}
-
-/// 审批弹窗高度(带边框)。
-///
-/// 不能再硬编码 5:Edit / Write 审批带 diff 预览,行数随参数内容变化
-/// (路径行 + 最多 3 行 `-` + 最多 3 行 `+`)。高度算少了 ratatui 会把
-/// 预览行裁掉,用户还是看不到自己批准什么。
-pub fn approval_block_height(pending: &PendingApproval) -> u16 {
-    // 标题 + 内容 + 按键提示 = 3 行,加边框 2 行。
-    let mut rows = 3u16 + 2;
-    rows += approval_diff_preview(pending).len() as u16;
-    rows
-}
-
-/// v1.x:问题面板高度(带边框) = 标题 + 题干 + 选项数 + 按键提示 + 边框 2。
-pub fn question_panel_height(q: &crate::events::QuestionPromptState) -> u16 {
-    let Some(cur) = q.questions.get(q.current) else {
-        return 4; // 不应发生(协议保证 ≥1 题);防御式给最小高度
-    };
-    cur.options.len() as u16 + 5
-}
-
-/// v1.x:结构化问题面板(带边框,渲染在 composer 上方)。
-///
-/// 标题 `❓ QUESTION n/m` 青色;题干白字;选项列表逐行渲染
-/// `[ ]/[x] label — description`(高亮行反白标记 `>`);底部按键提示。
-pub fn question_block(q: &crate::events::QuestionPromptState) -> Paragraph<'static> {
-    use ratatui::widgets::{Block, Borders};
-
-    let Some(cur) = q.questions.get(q.current) else {
-        return Paragraph::new("");
-    };
-    let multi_tag = if cur.multi_select { "多选" } else { "单选" };
-    let title = Line::from(Span::styled(
-        format!(
-            " ❓ QUESTION {}/{} · {} · {} ",
-            q.current + 1,
-            q.questions.len(),
-            cur.header,
-            multi_tag
-        ),
-        Style::default()
-            .fg(Color::Cyan)
-            .bg(Color::Black)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    let mut lines = vec![
-        title,
-        Line::from(Span::styled(
-            format!("  {}", cur.question),
-            Style::default().fg(Color::White),
-        )),
-    ];
-    for (i, opt) in cur.options.iter().enumerate() {
-        let checked = q.selections[q.current].contains(&i);
-        let marker = if checked { "[x]" } else { "[ ]" };
-        let style = if i == q.highlight {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else if checked {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default().fg(Color::White)
-        };
-        let desc = if opt.description.is_empty() {
-            String::new()
-        } else {
-            format!(" — {}", opt.description)
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {marker} {label}", label = opt.label), style),
-            Span::styled(desc, Style::default().fg(Color::DarkGray)),
-        ]));
-    }
-    lines.push(Line::from(Span::styled(
-        " ↑/↓ 移动 · 空格/数字勾选 · Enter 确认 · Esc 取消 ",
-        Style::default().fg(Color::DarkGray),
-    )));
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
-    Paragraph::new(lines).block(block)
-}
-
-/// v1.x:自由文本询问提示条高度(无边框 2 行)。
-pub fn ask_user_bar_height() -> u16 {
-    2
-}
-
-/// v1.x:自由文本询问提示条(无边框 2 行,渲染在 composer 上方)。
-/// composer 的下一条提交即回答;Esc 取消。
-pub fn ask_user_block(a: &crate::events::AskUserPendingState) -> Paragraph<'static> {
-    let title = Line::from(Span::styled(
-        " ❓ AGENT 等待你的回答 ",
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    ));
-    let shown = if a.secret {
-        "<敏感信息,输入将以普通回显提交>".to_string()
-    } else {
-        a.prompt.clone()
-    };
-    let hint = Line::from(vec![
-        Span::styled(format!(" {shown} "), Style::default().fg(Color::White)),
-        Span::styled(
-            "(回车=回答 · Esc=取消)",
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]);
-    Paragraph::new(vec![title, hint])
-}
-
-/// Plan 审批提示条块（3 行,无边框,渲染在 composer 正上方）。
-///
-/// plan 展示后,在底部内联提示用户确认:plan 正文已在 scrollback 里完整
-/// 展示(`ProposedPlanCell`),这里只用一行标题 + 一行按键说明,不占用
-/// 屏宽,避免模态弹窗遮挡正文。
-///
-/// 行结构:
-/// - 行1(黄底粗体):` ⚠ PLAN APPROVAL: <task> `
-/// - 行2(灰):` Plan written to <path> `(path 为 None 时退化为“in memory”)
-/// - 行3(彩色按键):`[1] Auto  [2] Manual  [3]/[Esc] Revise`
-pub fn plan_approval_prompt(
-    plan: &crate::events::PlanApprovalState,
-) -> ratatui::widgets::Paragraph<'static> {
-    let title = Line::from(Span::styled(
-        format!(" ⚠ PLAN APPROVAL: {} ", plan.task),
-        Style::default()
-            .fg(Color::Yellow)
-            .bg(Color::Black)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    let source = match plan.path.as_ref() {
-        Some(p) => format!(" Plan written to {}", p.display()),
-        None => " Plan stored in memory".to_string(),
-    };
-    let source_line = Line::from(Span::styled(source, Style::default().fg(Color::DarkGray)));
-
-    let hint = Line::from(vec![
-        Span::styled(
-            " [1] Auto ",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("/ ", Style::default().fg(Color::DarkGray)),
-        Span::styled(
-            " [2] Manual ",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("/ ", Style::default().fg(Color::DarkGray)),
-        Span::styled(" [3]/[Esc] Revise ", Style::default().fg(Color::DarkGray)),
-    ]);
-
-    Paragraph::new(vec![title, source_line, hint])
-}
-
-/// 审批提示行（向后兼容:旧调用点可能还在用,保留单行版）。
-#[allow(dead_code)]
-pub fn approval_banner(pending: &PendingApproval) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            "⚠ Approval: ",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(pending.summary.clone(), Style::default().fg(Color::White)),
-        Span::styled(
-            "  [y/Y]  [n/N]  [a/A]",
-            Style::default().fg(Color::DarkGray),
-        ),
-    ])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1664,120 +1307,6 @@ mod tests {
         assert_eq!(
             state.mcp_servers[0].error.as_deref(),
             Some("connection refused")
-        );
-    }
-
-    /// 把审批弹窗渲染成纯文本(Paragraph 不暴露内部行,只能经 buffer 渲染)。
-    fn approval_block_text(pending: &PendingApproval) -> String {
-        use ratatui::widgets::Widget;
-        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
-        let mut buf = ratatui::buffer::Buffer::empty(area);
-        approval_block(pending).render(area, &mut buf);
-        (0..area.height)
-            .flat_map(|y| (0..area.width).map(move |x| (x, y)))
-            .map(|(x, y)| buf[(x, y)].symbol().to_string())
-            .collect::<Vec<_>>()
-            .join("")
-    }
-
-    #[test]
-    fn approval_block_shows_diff_preview_for_edit() {
-        // 回归:Edit / Write 审批此前只有一行 80 字符 JSON 摘要,用户看不到
-        // 自己即将批准什么改动。
-        let pending = PendingApproval {
-            id: "e1".into(),
-            summary: "Edit: src/main.rs".into(),
-            kind: zhuye_protocol::ApprovalKind::Tool {
-                tool_name: "edit".into(),
-                args: serde_json::json!({
-                    "path": "src/main.rs",
-                    "old_string": "let x = 1;",
-                    "new_string": "let x = compute();",
-                }),
-            },
-        };
-        let text = approval_block_text(&pending);
-        assert!(text.contains("src/main.rs"), "应显示目标路径: {text}");
-        assert!(text.contains("- let x = 1;"), "应显示删除行: {text}");
-        assert!(
-            text.contains("+ let x = compute();"),
-            "应显示新增行: {text}"
-        );
-        // 高度必须覆盖预览行,否则 ratatui 会把它们裁掉。
-        assert!(
-            approval_block_height(&pending) >= 3 + 2 + 3,
-            "高度应含 路径 + 1 删 + 1 增: {}",
-            approval_block_height(&pending)
-        );
-    }
-
-    #[test]
-    fn approval_block_diff_preview_handles_cjk_without_panic() {
-        // 预览按字符截断(非字节),CJK 内容不得在字节边界 panic。
-        let long_cjk = "中文".repeat(100);
-        let pending = PendingApproval {
-            id: "e2".into(),
-            summary: "Write: 说明.md".into(),
-            kind: zhuye_protocol::ApprovalKind::Tool {
-                tool_name: "write".into(),
-                args: serde_json::json!({
-                    "path": "说明.md",
-                    "content": long_cjk,
-                }),
-            },
-        };
-        // 渲染本身不得 panic,且路径与 +/- 标记都在。
-        let text = approval_block_text(&pending);
-        assert!(text.contains("说"), "路径应渲染: {text}");
-        assert!(text.contains('+'), "应有新增行标记: {text}");
-        // 截断按字符而非字节:CJK 内容不得 panic,且必须真的截断。
-        let long = "中文".repeat(100);
-        let out = truncate_line(&long, 10);
-        assert!(
-            out.chars().count() <= 11,
-            "应按字符截断: {}",
-            out.chars().count()
-        );
-        assert!(out.ends_with('…'), "{out}");
-    }
-
-    #[test]
-    fn approval_block_non_edit_tool_has_no_diff_preview() {
-        let pending = PendingApproval {
-            id: "r1".into(),
-            summary: "Read: foo.txt".into(),
-            kind: zhuye_protocol::ApprovalKind::Tool {
-                tool_name: "read".into(),
-                args: serde_json::json!({ "path": "foo.txt" }),
-            },
-        };
-        assert!(approval_diff_preview(&pending).is_empty());
-        assert_eq!(approval_block_height(&pending), 5, "无预览时保持原 5 行");
-    }
-
-    #[test]
-    fn approval_banner_contains_summary_and_hints() {
-        let pending = PendingApproval {
-            id: "test-456".to_string(),
-            summary: "Read: file.txt".to_string(),
-            kind: zhuye_protocol::ApprovalKind::Tool {
-                tool_name: "read".to_string(),
-                args: serde_json::json!({ "path": "file.txt" }),
-            },
-        };
-        let line = approval_banner(&pending);
-        let text: String = line.spans.iter().map(|s| s.content.clone()).collect();
-        assert!(
-            text.contains("Read: file.txt"),
-            "banner should contain summary: {text}"
-        );
-        assert!(
-            text.contains("[Y]es") || text.contains("[y/Y]"),
-            "banner should contain yes hint: {text}"
-        );
-        assert!(
-            text.contains("[N]o") || text.contains("[n/N]"),
-            "banner should contain no hint: {text}"
         );
     }
 
@@ -1940,7 +1469,7 @@ mod tests {
 
         // PlanDraftUpdated **不**应打开 approval modal —— 与 PlanReady 区分。
         assert!(
-            state.plan_approval.is_none(),
+            state.pending.plan_approval.is_none(),
             "PlanDraftUpdated 不应打开 approval modal"
         );
     }
@@ -2054,7 +1583,7 @@ mod tests {
     #[test]
     fn interaction_resolved_clears_only_matching_pending_states() {
         let mut state = UiState::default();
-        state.pending_approval = Some(PendingApproval {
+        state.pending.approval = Some(PendingApproval {
             id: "req-a".into(),
             summary: "bash".into(),
             kind: zhuye_protocol::ApprovalKind::Tool {
@@ -2062,7 +1591,7 @@ mod tests {
                 args: serde_json::json!({"cmd": "ls"}),
             },
         });
-        state.pending_question = Some(crate::events::QuestionPromptState::new(
+        state.pending.question = Some(crate::events::QuestionPromptState::new(
             "req-b".into(),
             vec![zhuye_protocol::Question {
                 header: "Q".into(),
@@ -2083,23 +1612,23 @@ mod tests {
             }),
         );
         assert!(
-            state.pending_approval.is_none(),
+            state.pending.approval.is_none(),
             "配对 id 的审批弹条必须清理"
         );
-        assert!(state.pending_question.is_some(), "不配对的问答面板不得误伤");
+        assert!(state.pending.question.is_some(), "不配对的问答面板不得误伤");
     }
 
     /// plan 类别的 request_id 即 plan_id:plan 审批条与进入确认条同清。
     #[test]
     fn interaction_resolved_plan_clears_both_plan_states() {
         let mut state = UiState::default();
-        state.plan_approval = Some(crate::events::PlanApprovalState::new(
+        state.pending.plan_approval = Some(crate::events::PlanApprovalState::new(
             "plan-1".into(),
             "task".into(),
             "# plan".into(),
             None,
         ));
-        state.plan_enter_request = Some(crate::events::PlanEnterRequestState {
+        state.pending.plan_enter_request = Some(crate::events::PlanEnterRequestState {
             plan_id: "plan-1".into(),
             task: "task".into(),
         });
@@ -2114,15 +1643,18 @@ mod tests {
                 outcome: InteractionOutcome::Cancelled,
             }),
         );
-        assert!(state.plan_approval.is_none(), "plan 审批条应清理");
-        assert!(state.plan_enter_request.is_none(), "plan 进入确认条应清理");
+        assert!(state.pending.plan_approval.is_none(), "plan 审批条应清理");
+        assert!(
+            state.pending.plan_enter_request.is_none(),
+            "plan 进入确认条应清理"
+        );
     }
 
     /// 非应答结局补 Notice 解释弹条去向;Answered(用户显式决策)静默。
     #[test]
     fn interaction_resolved_expired_emits_notice_answered_stays_silent() {
         let mut state = UiState::default();
-        state.pending_ask_user = Some(crate::events::AskUserPendingState {
+        state.pending.ask_user = Some(crate::events::AskUserPendingState {
             request_id: "req-9".into(),
             prompt: "输入路径".into(),
             secret: false,
@@ -2137,7 +1669,7 @@ mod tests {
                 outcome: InteractionOutcome::Expired,
             }),
         );
-        assert!(state.pending_ask_user.is_none(), "过期的询问态应清理");
+        assert!(state.pending.ask_user.is_none(), "过期的询问态应清理");
         let last = state.history.last().expect("应有 Notice");
         let text = match last {
             UiHistoryItem::Notice(t) => t.clone(),
@@ -2147,7 +1679,7 @@ mod tests {
         assert!(text.contains("已过期"), "{text}");
 
         // Answered:用户刚显式作答,清理幂等兜底但不发新 Notice。
-        state.pending_ask_user = Some(crate::events::AskUserPendingState {
+        state.pending.ask_user = Some(crate::events::AskUserPendingState {
             request_id: "req-10".into(),
             prompt: "再来".into(),
             secret: false,
@@ -2161,7 +1693,7 @@ mod tests {
                 outcome: InteractionOutcome::Answered,
             }),
         );
-        assert!(state.pending_ask_user.is_none());
+        assert!(state.pending.ask_user.is_none());
         assert_eq!(
             state.history.len(),
             notices_mid,
@@ -2432,4 +1964,107 @@ fn background_wake_turn_started_does_not_pollute_user_prompt_turns() {
     assert!(state.busy);
     assert_eq!(state.current_turn_id, Some(wake_tid));
     assert_eq!(state.user_prompt_turns, vec![user_tid]);
+}
+
+#[test]
+fn turn_aborted_clears_all_pending_including_plan_and_emits_notice() {
+    // 回归 T2/D3：TurnAborted 必须清空全部五类挂起态（包含 plan_approval / plan_enter_request）
+    // 且产出与 TurnCompleted 区分的可见 Notice。
+    let ev = |kind: UiEventKind| UiEvent { kind };
+    let mut state = UiState::default();
+    state.busy = true;
+    state.interrupt_requested = true;
+    state.pending.approval = Some(PendingApproval {
+        id: "ap".into(),
+        summary: "bash".into(),
+        kind: zhuye_protocol::ApprovalKind::Tool {
+            tool_name: "bash".into(),
+            args: serde_json::json!({}),
+        },
+    });
+    state.pending.plan_approval = Some(crate::events::PlanApprovalState::new(
+        "plan-1".into(),
+        "t".into(),
+        "m".into(),
+        None,
+    ));
+    state.pending.plan_enter_request = Some(crate::events::PlanEnterRequestState {
+        plan_id: "plan-2".into(),
+        task: "t2".into(),
+    });
+
+    apply_event(
+        &mut state,
+        ev(UiEventKind::TurnAborted {
+            reason: Some("policy_denied: blocked".into()),
+        }),
+    );
+    assert!(!state.busy);
+    assert!(!state.interrupt_requested);
+    assert!(state.pending.approval.is_none());
+    assert!(state.pending.plan_approval.is_none());
+    assert!(state.pending.plan_enter_request.is_none());
+    assert!(
+        state.history.iter().any(|h| matches!(
+            h,
+            UiHistoryItem::Notice(n) if n.contains("回合已中止") && n.contains("policy_denied: blocked")
+        )),
+        "TurnAborted 必须写入明显不同于正常结束的中止 Notice"
+    );
+}
+
+#[test]
+fn permission_mode_changed_clears_both_plan_enter_and_plan_approval() {
+    // 回归 T2：权限模式变更时除 plan_enter_request 外也必须同步清掉残留 plan_approval。
+    let mut state = UiState::default();
+    state.pending.plan_enter_request = Some(crate::events::PlanEnterRequestState {
+        plan_id: "p1".into(),
+        task: "t".into(),
+    });
+    state.pending.plan_approval = Some(crate::events::PlanApprovalState::new(
+        "p2".into(),
+        "t2".into(),
+        "# plan".into(),
+        None,
+    ));
+
+    apply_event(
+        &mut state,
+        UiEvent {
+            kind: UiEventKind::PermissionModeChanged {
+                from: zhuye_protocol::PermissionMode::Plan,
+                to: zhuye_protocol::PermissionMode::Auto,
+            },
+        },
+    );
+    assert!(state.pending.plan_enter_request.is_none());
+    assert!(state.pending.plan_approval.is_none());
+}
+
+#[test]
+fn bg_wake_turn_preserves_pending_approval() {
+    // 回归 T2：后台唤醒回合开始/结束不得误清主会话正在等待确认的审批弹窗。
+    let ev = |kind: UiEventKind| UiEvent { kind };
+    let mut state = UiState::default();
+    state.pending.approval = Some(PendingApproval {
+        id: "ap-main".into(),
+        summary: "edit".into(),
+        kind: zhuye_protocol::ApprovalKind::Tool {
+            tool_name: "edit".into(),
+            args: serde_json::json!({}),
+        },
+    });
+    apply_event(
+        &mut state,
+        ev(UiEventKind::TurnStarted {
+            turn_id: zhuye_protocol::TurnId::new(),
+            is_background_wake: true,
+        }),
+    );
+    assert!(state.pending.approval.is_some());
+    apply_event(&mut state, ev(UiEventKind::TurnCompleted));
+    assert!(
+        state.pending.approval.is_some(),
+        "bg-wake 回合结束不得清主会话挂起审批"
+    );
 }

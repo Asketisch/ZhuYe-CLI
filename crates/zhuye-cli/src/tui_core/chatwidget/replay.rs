@@ -3,7 +3,7 @@
 //! 本模块将 turn 和 item 重新填充到会话记录状态，同时避免触发仅限实时的副作用。
 
 use super::*;
-use crate::utils_path_uri::LegacyAppPathString;
+use crate::utils::path_uri::LegacyAppPathString;
 
 impl ChatWidget {
     /// 在恢复已有会话时，将一部分初始事件回放到 UI 中以填充会话记录。这是对实时事件流的近似模拟，
@@ -172,7 +172,7 @@ impl ChatWidget {
                     item.id,
                     item.status,
                     Some(item.revised_prompt),
-                    Some(crate::utils_absolute_path::AbsolutePathBuf::from(
+                    Some(crate::utils::absolute_path::AbsolutePathBuf::from(
                         item.saved_path,
                     )),
                 );

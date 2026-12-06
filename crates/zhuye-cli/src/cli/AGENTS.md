@@ -29,14 +29,14 @@ headless 无关)。`src/bin/main.rs` 是 thin binary:clap 路由,无子命令 �
 1. **聚合逻辑复用引擎侧,不在本仓库复刻**:会话统计走 `zhuye_rollout` 的共享
    API(session_stats 等),traces 走 `zhuye_telemetry` 读取口 —— 两边各持一份
    聚合会漂移。
-2. **落盘统一 `zhuye_fs::write_atomic`**(如 export 导出,`cli/session.rs:426`),
+2. **落盘统一 `zhuye_fs::write_atomic`**(如 export 导出,`cli/session.rs`),
    不手写 temp+rename。
 3. **输出契约被双层断言**:语义断言在 `tests/functional/test_cli.py`(C 组,
    subprocess + json 解析),参数面在 `tests/rust/cli_modules.sh` /
    `cli_core.sh` —— 新增 / 改子命令的参数与输出,两处都要同步。
 4. **runtime 选择**(细节单点见 [crate 篇](../../AGENTS.md) 契约 5):TUI 路径
    `current_thread`;`discussion` 例外必须多线程 `Runtime::new()`
-   (`src/bin/main.rs:249-257`,跨 task 等待,current_thread 死锁)。新增 headless
+   (`src/bin/main.rs` 入口路由,跨 task 等待,current_thread 死锁)。新增 headless
    入口按是否跨 task 等待对号入座。
 5. 新增子命令同步面:README 的 CLI 子命令章节 + C 组用例 + 参数面脚本 +
    `tests/COVERAGE.md` §3(CLI 子命令清单)。

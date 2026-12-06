@@ -6,7 +6,7 @@ pub struct ConfigUpdate;
 /// write_trusted_project 的桩。
 pub async fn write_trusted_project(
     _handle: crate::app_server_client::AppServerRequestHandle,
-    _path: &crate::utils_absolute_path::AbsolutePathBuf,
+    _path: &crate::utils::absolute_path::AbsolutePathBuf,
 ) -> color_eyre::eyre::Result<()> {
     Ok(())
 }

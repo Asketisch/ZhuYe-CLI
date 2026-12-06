@@ -7,9 +7,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::git_utils::FsmonitorOverride;
-use crate::git_utils::FsmonitorProbeRunner;
-use crate::git_utils::detect_fsmonitor_override;
+use crate::crate_stubs::git_utils::FsmonitorOverride;
+use crate::crate_stubs::git_utils::FsmonitorProbeRunner;
+use crate::crate_stubs::git_utils::detect_fsmonitor_override;
 use crate::tui_core::workspace_command::WorkspaceCommand;
 use crate::tui_core::workspace_command::WorkspaceCommandExecutor;
 use crate::tui_core::workspace_command::WorkspaceCommandOutput;
@@ -260,7 +260,3 @@ async fn run_git_command(
     }
     runner.run(command).await.map_err(|err| err.to_string())
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

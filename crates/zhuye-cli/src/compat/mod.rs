@@ -4,4 +4,3 @@
 //! 兼容,新代码请写 `crate::compat::<name>`。
 
 pub mod random_range_compat;
-pub mod tui_compat;

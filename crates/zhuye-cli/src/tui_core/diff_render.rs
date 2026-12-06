@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 use unicode_width::UnicodeWidthChar;
 
 /// 渲染 diff 内容中制表符的替换字符串。
@@ -55,7 +55,7 @@ mod theme;
 use styles::*;
 pub(crate) use theme::*;
 
-use crate::git_utils::get_git_repo_root;
+use crate::crate_stubs::git_utils::get_git_repo_root;
 use crate::terminal_detection::TerminalName;
 use crate::terminal_detection::terminal_info;
 use crate::tui_core::color::is_light;

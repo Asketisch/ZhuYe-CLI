@@ -8,12 +8,27 @@
 //! overlay 模式下 ratatui 拿到全屏 buffer,可自由 `Layout::Horizontal` 分栏,
 //! 零渲染障碍、不触碰 viewport/scrollback 核心管道。
 
-use crate::events::{AgentEntry, BackgroundTaskView, BgTaskStatus, PlanStep, UiState};
+use std::path::Path;
+
+use crate::adapter::UiHistoryItem;
+use crate::events::{AgentEntry, BackgroundTaskView, BgTaskStatus, PlanStep, SessionEntry};
 use crate::tui_core::custom_terminal::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+
+/// `TasksPager` 右栏的显式展示模式与窄只读切片（解耦对整个 `UiState` 的依赖）。
+pub enum TasksPaneData<'a> {
+    Tasks {
+        plan_steps: &'a [PlanStep],
+        agents: &'a [AgentEntry],
+        bg_tasks: &'a [BackgroundTaskView],
+    },
+    Sessions {
+        entries: &'a [SessionEntry],
+    },
+}
 
 #[derive(Debug, Default)]
 pub struct TasksPager {
@@ -34,17 +49,24 @@ impl TasksPager {
         self.scroll_offset = max;
     }
 
-    /// 渲染双栏:左 message_list,右 task/agent 面板。
-    pub fn draw(&self, frame: &mut Frame<'_>, state: &UiState, width: u16) {
+    /// 渲染双栏:左 message_list,右 task/agent 或 session 面板。
+    pub fn draw(
+        &self,
+        frame: &mut Frame<'_>,
+        history: &[UiHistoryItem],
+        cwd: &Path,
+        pane: TasksPaneData<'_>,
+        width: u16,
+    ) {
         let area = frame.area();
         if area.height < 3 {
             return;
         }
-        // 标题行。session_overlay 模式显示 session 标题,否则显示 task/agent 标题。
-        let title = if state.session_overlay.is_some() {
-            "Sessions (Esc / Ctrl+T to close · /resume /fork /rename)"
-        } else {
-            "Tasks & Agents (Esc / Ctrl+T to close · /tasks)"
+        let title = match pane {
+            TasksPaneData::Sessions { .. } => {
+                "Sessions (Esc / Ctrl+T to close · /resume /fork /rename)"
+            }
+            TasksPaneData::Tasks { .. } => "Tasks & Agents (Esc / Ctrl+T to close · /tasks)",
         };
         let title_area = Rect::new(area.x, area.y, area.width, 1);
         frame.render_widget_ref(
@@ -77,18 +99,25 @@ impl TasksPager {
         };
 
         if show_left {
-            self.draw_message_list(frame, split[0], state, width);
-            self.draw_side_panel(frame, split[1], state);
+            self.draw_message_list(frame, split[0], history, cwd, width);
+            self.draw_side_panel(frame, split[1], pane);
         } else {
-            self.draw_side_panel(frame, split[0], state);
+            self.draw_side_panel(frame, split[0], pane);
         }
     }
 
-    fn draw_message_list(&self, frame: &mut Frame<'_>, area: Rect, state: &UiState, width: u16) {
+    fn draw_message_list(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        history: &[UiHistoryItem],
+        cwd: &Path,
+        width: u16,
+    ) {
         let mut lines: Vec<Line<'static>> = Vec::new();
-        for item in &state.history {
+        for item in history {
             lines.extend(crate::history_render::history_item_to_lines(
-                item, width, &state.cwd,
+                item, width, cwd,
             ));
         }
         if lines.is_empty() {
@@ -113,12 +142,18 @@ impl TasksPager {
         );
     }
 
-    fn draw_side_panel(&self, frame: &mut Frame<'_>, area: Rect, state: &UiState) {
-        // v1.x Tier 4.5:session_overlay 模式 → 渲染 session list(优先于 plan/agent)。
-        if state.session_overlay.is_some() {
-            self.draw_session_panel(frame, area, state);
-            return;
-        }
+    fn draw_side_panel(&self, frame: &mut Frame<'_>, area: Rect, pane: TasksPaneData<'_>) {
+        let (plan_steps, agents, bg_tasks) = match pane {
+            TasksPaneData::Sessions { entries } => {
+                self.draw_session_panel(frame, area, entries);
+                return;
+            }
+            TasksPaneData::Tasks {
+                plan_steps,
+                agents,
+                bg_tasks,
+            } => (plan_steps, agents, bg_tasks),
+        };
         let mut lines: Vec<Line<'static>> = Vec::new();
 
         // 计划步骤。
@@ -128,13 +163,13 @@ impl TasksPager {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )));
-        if state.plan_steps.is_empty() {
+        if plan_steps.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  (no plan steps)",
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
-            for s in &state.plan_steps {
+            for s in plan_steps {
                 lines.push(plan_step_line(s));
             }
         }
@@ -147,13 +182,13 @@ impl TasksPager {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )));
-        if state.agents.is_empty() {
+        if agents.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  (no agents)",
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
-            for a in &state.agents {
+            for a in agents {
                 lines.push(agent_line(a));
             }
         }
@@ -166,13 +201,13 @@ impl TasksPager {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )));
-        if state.bg_tasks.is_empty() {
+        if bg_tasks.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  (no background tasks)",
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
-            for t in &state.bg_tasks {
+            for t in bg_tasks {
                 lines.push(bg_task_line(t));
             }
         }
@@ -187,8 +222,8 @@ impl TasksPager {
         );
     }
 
-    /// v1.x Tier 4.5:session_overlay 模式的右栏:列出 session + 操作 hint。
-    fn draw_session_panel(&self, frame: &mut Frame<'_>, area: Rect, state: &UiState) {
+    /// v1.x Tier 4.5:Sessions 模式右栏:列出 session + 操作 hint。
+    fn draw_session_panel(&self, frame: &mut Frame<'_>, area: Rect, entries: &[SessionEntry]) {
         let mut lines: Vec<Line<'static>> = Vec::new();
         lines.push(Line::from(Span::styled(
             "Sessions",
@@ -196,7 +231,7 @@ impl TasksPager {
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )));
-        if state.session_entries.is_empty() {
+        if entries.is_empty() {
             lines.push(Line::from(Span::styled(
                 "  (no saved sessions)",
                 Style::default().fg(Color::DarkGray),
@@ -223,7 +258,7 @@ impl TasksPager {
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
-            for s in &state.session_entries {
+            for s in entries {
                 let mark = s.checkbox();
                 let color = if s.is_current {
                     Color::Yellow

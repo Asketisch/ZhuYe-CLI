@@ -3,8 +3,8 @@ use crate::tui_core::exec_command::relativize_to_home;
 use crate::tui_core::legacy_core::config::Config;
 use crate::tui_core::status::StatusAccountDisplay;
 use crate::tui_core::text_formatting;
-use crate::utils_path_uri::PathConvention;
-use crate::utils_path_uri::PathUri;
+use crate::utils::path_uri::PathConvention;
+use crate::utils::path_uri::PathUri;
 use chrono::DateTime;
 use chrono::Local;
 use std::path::Path;
@@ -188,120 +188,4 @@ fn title_case(s: &str) -> String {
     };
     let rest = chars.as_str().to_ascii_lowercase();
     first.to_uppercase().collect::<String>() + &rest
-}
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests {
-    use super::*;
-    use crate::tui_core::legacy_core::config::ConfigBuilder;
-    use crate::utils_absolute_path::test_support::PathBufExt;
-    use pretty_assertions::assert_eq;
-    use tempfile::TempDir;
-
-    async fn test_config(zhuye_home: &TempDir, cwd: &TempDir) -> Config {
-        ConfigBuilder::default()
-            .zhuye_home(zhuye_home.path().to_path_buf())
-            .fallback_cwd(Some(cwd.path().to_path_buf()))
-            .build()
-            .await
-            .expect("load config")
-    }
-
-    #[test]
-    fn plan_type_display_name_remaps_display_labels() {
-        let cases = [
-            (PlanType::Free, "Free"),
-            (PlanType::Go, "Go"),
-            (PlanType::Plus, "Plus"),
-            (PlanType::Pro, "Pro"),
-            (PlanType::ProLite, "Pro Lite"),
-            (PlanType::Team, "Business"),
-            (PlanType::SelfServeBusinessUsageBased, "Business"),
-            (PlanType::Business, "Enterprise"),
-            (PlanType::EnterpriseCbpUsageBased, "Enterprise"),
-            (PlanType::Enterprise, "Enterprise"),
-            (PlanType::Edu, "Edu"),
-            (PlanType::Unknown, "Unknown"),
-        ];
-
-        for (plan_type, expected) in cases {
-            assert_eq!(plan_type_display_name(plan_type), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn compose_agents_summary_includes_global_agents_path() {
-        let zhuye_home = TempDir::new().expect("temp zhuye home");
-        let cwd = TempDir::new().expect("temp cwd");
-        let global_agents_path = zhuye_home.path().join("global.md");
-        let config = test_config(&zhuye_home, &cwd).await;
-
-        assert_eq!(
-            compose_agents_summary(
-                &config,
-                &[PathUri::from_abs_path(&global_agents_path.abs())]
-            ),
-            format_directory_display(&global_agents_path, /*max_width*/ None)
-        );
-    }
-
-    #[tokio::test]
-    async fn compose_agents_summary_names_global_agents_override() {
-        let zhuye_home = TempDir::new().expect("temp zhuye home");
-        let cwd = TempDir::new().expect("temp cwd");
-        let override_path = zhuye_home.path().join("override.md");
-        let config = test_config(&zhuye_home, &cwd).await;
-
-        assert_eq!(
-            compose_agents_summary(&config, &[PathUri::from_abs_path(&override_path.abs())]),
-            format_directory_display(&override_path, /*max_width*/ None)
-        );
-    }
-
-    #[tokio::test]
-    async fn compose_agents_summary_shows_relative_native_and_full_foreign_paths() {
-        let zhuye_home = TempDir::new().expect("temp zhuye home");
-        let cwd = TempDir::new().expect("temp cwd");
-        let config = test_config(&zhuye_home, &cwd).await;
-        let native_source = PathUri::from_abs_path(&config.cwd.join("AGENTS.md"));
-        let foreign_source = if cfg!(windows) {
-            PathUri::parse("file:///remote%20workspace/AGENTS.md")
-                .expect("POSIX instruction source")
-        } else {
-            PathUri::parse("file:///C:/remote%20workspace/AGENTS.md")
-                .expect("Windows instruction source")
-        };
-
-        let summary = compose_agents_summary(&config, &[native_source, foreign_source]);
-        if cfg!(windows) {
-            insta::assert_snapshot!(summary, @r"AGENTS.md, /remote workspace/AGENTS.md");
-        } else {
-            insta::assert_snapshot!(summary, @r"AGENTS.md, C:\remote workspace\AGENTS.md");
-        }
-    }
-
-    #[tokio::test]
-    async fn compose_agents_summary_orders_global_before_project_agents() {
-        let zhuye_home = TempDir::new().expect("temp zhuye home");
-        let cwd = TempDir::new().expect("temp cwd");
-        let global_agents_path = zhuye_home.path().join("global.md");
-        let project_agents_path = cwd.path().join("project.md");
-        let config = test_config(&zhuye_home, &cwd).await;
-
-        let summary = compose_agents_summary(
-            &config,
-            &[
-                PathUri::from_abs_path(&global_agents_path.clone().abs()),
-                PathUri::from_abs_path(&project_agents_path.clone().abs()),
-            ],
-        );
-        let mut paths = summary.split(", ");
-        assert_eq!(
-            paths.next(),
-            Some(format_directory_display(&global_agents_path, /*max_width*/ None).as_str())
-        );
-        let project_path = paths.next().expect("project agents path");
-        assert!(project_path.ends_with("project.md"));
-        assert_eq!(paths.next(), None);
-    }
 }

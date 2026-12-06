@@ -7,7 +7,7 @@
 //! 时钟从首个渲染帧开始计时。浏览器后端以及不支持可靠 ANSI-256/truecolor
 //! 的原生终端、以及关闭了动画的会话，都会保持静态。
 
-use crate::random_range_compat::*;
+use crate::compat::random_range_compat::*;
 use std::cell::Cell;
 use std::time::Duration;
 use std::time::Instant;

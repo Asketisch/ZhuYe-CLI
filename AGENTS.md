@@ -21,8 +21,9 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 
 | 想了解什么 | 读哪个 AGENTS.md |
 |---|---|
-| slash 命令双通道(legacy 白名单与结局;枚举面在 tui_core、分发在 tui、门禁在 tests,见下方各行) | [src/history_render/](crates/zhuye-cli/src/history_render/AGENTS.md) |
-| 事件循环 / 按键路由 / UiState / 协议投影 | [src/tui/](crates/zhuye-cli/src/tui/AGENTS.md) |
+| slash 命令注册表与唯一解析边界(`SlashCommandId` / `parse_slash` / 权威 JSON 导出;渲染看 `history_render`、执行看 `tui`、门禁看 `tests`) | [src/slash/](crates/zhuye-cli/src/slash/AGENTS.md) |
+| 历史行渲染 / statusline / cells / marker / notify | [src/history_render/](crates/zhuye-cli/src/history_render/AGENTS.md) |
+| 事件循环 / 按键路由 / UiState / 协议投影 / slash 执行分发 | [src/tui/](crates/zhuye-cli/src/tui/AGENTS.md) |
 | 呈现原语(vendored 上游 / 换行 / composer / 快照) | [src/tui_core/](crates/zhuye-cli/src/tui_core/AGENTS.md) |
 | headless 子命令(session / traces / discussion / security / workspace / preference / clap 路由) | [src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
 | 构建面 / 依赖 / feature / bootstrap / 桩层 / picker | [crates/zhuye-cli/](crates/zhuye-cli/AGENTS.md) |
@@ -53,6 +54,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 make build                      # cargo build --release -p zhuye-cli
 make run                        # 构建并启动 TUI
 make check / make check-fast C=zhuye-cli   # 类型检查(全 workspace / 单 crate)
+make check-mirror               # 校验根 Cargo.toml 与 submodule 依赖/lints 镜像一致性
 make test                       # cargo test --workspace
 make test-fast                  # cargo nextest(需已安装 cargo-nextest)
 make test-suite                 # ./tests/run_all.sh:全功能套件(能力覆盖层+编译面+覆盖自审)
@@ -82,7 +84,8 @@ make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(�
 | `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread,进入 TUI |
 | `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界 |
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
-| `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、slash legacy 通道 |
+| `slash/` | Slash 命令单一事实源(`SLASH_REGISTRY` / `parse_slash` / 动态 `/help` / `--dump-slash-registry`) |
+| `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、文本安全清理 |
 | `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根平铺按功能归组:人读渲染/overlay 视图、终端基础设施、辅助函数、引擎桩、兼容垫片(旧路径经 lib.rs 垫片兼容;归组细节见 crate 篇) |
 | `cli/`(session / traces / discussion / security / workspace / preference) | headless 子命令实现(调 zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
 
@@ -108,21 +111,19 @@ zhuye-task/subagent、zhuye-protocol。
 4. `.cargo/config.toml` 设 `INSTA_WORKSPACE_ROOT=""` 是 insta 在嵌套 workspace 下的路径修复,勿删。
 5. `tui_core/` 为本仓库自包含的呈现原语,行为以本仓库代码为准;第三方来源与
    许可证见 [NOTICE](NOTICE)。
-6. vendored 上游测试 fixtures 由 feature `tui-upstream-tests` gate,默认关闭
-   (`cargo test -p zhuye-cli --features tui-upstream-tests` 才跑)。
+6. 历史 vendored 不可达测试门控(`tui-upstream-tests`)已在 Phase 0 清理:`textarea` / `notifications` / `markdown` / `motion` 等活跃原语纯单测已并入默认 `cargo test`,其余不可达上游测试面已移除(不再保留长期坏掉的隐藏编译面)。
 7. Plan mode 写盘:PlanWrite 工具把 plan markdown 写到 `<workspace>/.zhuye/plan/<name>.md`,
    ExitPlanMode 读取;`PlanWriteTool` 必须与 Enter/ExitPlanMode 一起注册 —— 上游 8da90e5 起
    由单一事实源 `zhuye_tools::register_builtin_tools_with_gates` 保证,本仓 `bootstrap.rs`
    勿手工内联追加工具注册(见 `crates/zhuye-cli/AGENTS.md` 约束 7/8)。
-8. **slash 命令有两条分发通道**,行为不一致,改命令时两条都要看:
-   - `history_render::dispatch_slash`(legacy 通道)—— 命令名命中
-     `is_legacy_passthrough_slash` 白名单时走这条;
-   - `tui/mod.rs::dispatch_slash_command`(枚举通道)—— 其余可见的
-     `SlashCommand` 走这条,**只实现了部分命令**,其余落到
-     「此命令在当前构建中尚未接入分发」兜底。
-   全量矩阵见 [tests/COVERAGE.md](tests/COVERAGE.md) §S 组;
-   **新增 slash 命令必须同时补 `tests/functional/test_slash.py` 的 MATRIX**,
-   否则 `make coverage-audit` 会失败。
+8. **slash 命令单一事实源架构**:所有 slash 命令声明、别名、可见性与状态统一定义在
+   `crates/zhuye-cli/src/slash/registry.rs` 的 `SLASH_REGISTRY`,由
+   `crate::slash::parse_slash` 唯一解析,并经 `tui/slash_exec.rs::execute_slash`
+   单一穷举匹配分发(`history_render::dispatch_slash` legacy 通道与双轨行为漂移已清除)。
+   **新增或修改 slash 命令必须同步 `tests/functional/test_slash.py::MATRIX`**,
+   `make coverage-audit` 会构建 release 二进制执行 `--dump-slash-registry` 并与
+   `MATRIX` AST 做双向差集与语义一致性校验,存在缺口即失败(全量矩阵见
+   [tests/COVERAGE.md](tests/COVERAGE.md) §S 组)。
 9. **对话轮次落盘的 assistant 消息是最后一轮的回复**:引擎一次用户提交会
    多次调用模型(mock provider 每次调用消费脚本一行),流式中间态不入盘。
 
@@ -144,10 +145,11 @@ zhuye-task/subagent、zhuye-protocol。
    [tests/AGENTS.md](tests/AGENTS.md)「组字母全表」;分层判据见
    [tests/README.md](tests/README.md),「能力 × 覆盖层」映射见
    [tests/COVERAGE.md](tests/COVERAGE.md)。
-3. **slash 命令双通道 + 覆盖门禁** —— 新增 / 改名 / 改结局的 slash 命令
-   (两条通道见上方约束 8):`tests/functional/test_slash.py` 的 `MATRIX`
-   必须补一行,写明结局类别(`wired` / `placeholder` / `unrecognized` / `exit`)
-   与期望屏幕文本;`make coverage-audit` 做声明 × 矩阵的机械差集,漏补直接失败。
+3. **slash 命令单一事实源 + 覆盖门禁** —— 新增 / 改名 / 改结局的 slash 命令
+   (见上方约束 8):在 `src/slash/` 注册后,`tests/functional/test_slash.py` 的 `MATRIX`
+   必须同步行,写明结局类别(`wired` / `panel` / `placeholder` / `unrecognized` / `exit`)
+   与期望屏幕文本;`make coverage-audit` 通过 `--dump-slash-registry` JSON ×
+   `MATRIX` AST 做双向差集与类别一致性校验,漏补或错类直接失败。
 4. **覆盖矩阵同步** —— `tests/COVERAGE.md` 随改动更新:新增能力补
    「能力 × 覆盖层」行,移除能力入「未覆盖项」并写明原因,缺陷记「已知缺陷」。
 5. **AGENTS.md 分层索引同步** —— 修改或新增代码时,对应目录的 AGENTS.md
@@ -157,7 +159,7 @@ zhuye-task/subagent、zhuye-protocol。
    | 代码改动 | 同步更新 |
    |---|---|
    | 新增 / 移除 src 模块目录 | crate 篇速览表 + 根导航表(有独立漂移契约的目录才建篇) |
-   | slash 命令(枚举 / 白名单 / 分发结局) | `src/tui_core/` + `src/tui/` + `src/history_render/` + `tests/`(S 组) |
+   | slash 命令(注册 / 解析 / 分发结局) | `src/slash/` + `src/tui_core/` + `src/tui/` + `tests/`(S 组) |
    | 事件循环 / 按键 / UiState / 协议投影 | `src/tui/` |
    | 呈现原语 / 换行 / 快照 / vendored 边界 | `src/tui_core/` |
    | headless 子命令 / 参数面 | `src/cli/` |

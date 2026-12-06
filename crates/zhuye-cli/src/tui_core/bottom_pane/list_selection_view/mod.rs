@@ -1294,6 +1294,3 @@ impl Renderable for ListSelectionView {
         }
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

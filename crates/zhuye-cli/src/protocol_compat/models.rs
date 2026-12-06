@@ -111,7 +111,7 @@ impl PermissionProfile {
     }
 
     pub fn workspace_write_with(
-        _entries: &[crate::utils_absolute_path::AbsolutePathBuf],
+        _entries: &[crate::utils::absolute_path::AbsolutePathBuf],
         _network: crate::protocol_compat::permissions::NetworkSandboxPolicy,
         _exclude_tmpdir_env_var: bool,
         _exclude_slash_tmp: bool,

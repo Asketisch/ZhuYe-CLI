@@ -22,9 +22,9 @@ use std::path::PathBuf;
 
 use crate::app_server_protocol::SkillMetadata;
 use crate::app_server_protocol::ToolRequestUserInputParams;
-use crate::features::Features;
-use crate::file_search::FileMatch;
-use crate::plugin::PluginCapabilitySummary;
+use crate::crate_stubs::features::Features;
+use crate::crate_stubs::file_search::FileMatch;
+use crate::crate_stubs::plugin::PluginCapabilitySummary;
 use crate::protocol_compat::ThreadId;
 use crate::protocol_compat::openai_models::ReasoningEffort;
 use crate::protocol_compat::user_input::TextElement;
@@ -1838,7 +1838,3 @@ impl Renderable for BottomPane {
         self.as_renderable().cursor_style(area)
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

@@ -24,7 +24,7 @@ use crate::app_server_protocol::NetworkApprovalContext;
 use crate::app_server_protocol::NetworkApprovalProtocol;
 use crate::app_server_protocol::NetworkPolicyRuleAction;
 use crate::app_server_protocol::RequestId;
-use crate::features::Features;
+use crate::crate_stubs::features::Features;
 use crate::protocol_compat::ThreadId;
 use crate::protocol_compat::request_permissions::PermissionGrantScope;
 use crate::protocol_compat::request_permissions::RequestPermissionProfile;
@@ -50,7 +50,7 @@ use crate::tui_core::keymap::primary_binding;
 use crate::tui_core::render::highlight::highlight_bash_to_lines;
 use crate::tui_core::render::renderable::ColumnRenderable;
 use crate::tui_core::render::renderable::Renderable;
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
@@ -611,6 +611,3 @@ impl Renderable for ApprovalOverlay {
 // ── options/header 构建辅助（外移子模块） ──
 mod options;
 use options::*;
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

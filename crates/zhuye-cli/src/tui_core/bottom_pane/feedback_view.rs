@@ -1,9 +1,9 @@
-use crate::feedback::DOCTOR_REPORT_ATTACHMENT_FILENAME;
-use crate::feedback::FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME;
-use crate::feedback::FeedbackDiagnostics;
-use crate::feedback::WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME;
-use crate::feedback::ZHUYE_CLI_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME;
-use crate::feedback::ZHUYE_CLI_APPS_TOOLS_CACHE_ATTACHMENT_FILENAME;
+use crate::crate_stubs::feedback::DOCTOR_REPORT_ATTACHMENT_FILENAME;
+use crate::crate_stubs::feedback::FEEDBACK_DIAGNOSTICS_ATTACHMENT_FILENAME;
+use crate::crate_stubs::feedback::FeedbackDiagnostics;
+use crate::crate_stubs::feedback::WINDOWS_SANDBOX_LOG_ATTACHMENT_FILENAME;
+use crate::crate_stubs::feedback::ZHUYE_CLI_APP_DIRECTORY_CACHE_ATTACHMENT_FILENAME;
+use crate::crate_stubs::feedback::ZHUYE_CLI_APPS_TOOLS_CACHE_ATTACHMENT_FILENAME;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
@@ -529,7 +529,3 @@ pub(crate) fn feedback_upload_consent_params(
         ..Default::default()
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

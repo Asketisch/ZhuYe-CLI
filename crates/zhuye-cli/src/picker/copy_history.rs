@@ -77,6 +77,9 @@ pub fn populate_from_history(history: &[UiHistoryItem]) -> Option<CopyHistorySta
 }
 
 /// 渲染 copy history overlay(居中覆盖层)。
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = " Copy agent reply — select and Enter to copy ";
+
 pub fn draw(
     state: &CopyHistoryState,
     frame: &mut crate::tui_core::custom_terminal::Frame,
@@ -87,7 +90,7 @@ pub fn draw(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            " Copy agent reply — select and Enter to copy ",
+            OVERLAY_TITLE,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),

@@ -1,4 +1,4 @@
-use crate::features::Feature;
+use crate::crate_stubs::features::Feature;
 use crate::protocol_compat::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use crate::protocol_compat::openai_models::ModelPreset;
 use crate::tui_core::legacy_core::config::Config;

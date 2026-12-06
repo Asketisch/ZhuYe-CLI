@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 
 const STANDALONE_PACKAGES_DIRNAME: &str = "standalone";
 const RELEASES_DIRNAME: &str = "releases";

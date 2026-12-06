@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use crate::message_history::HistoryBatchCursor;
+use crate::crate_stubs::message_history::HistoryBatchCursor;
 use crate::protocol_compat::ThreadId;
 use crate::tui_core::app_event::AppEvent;
 use crate::tui_core::app_event_sender::AppEventSender;

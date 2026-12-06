@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/zhuye-cli"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -142,7 +142,9 @@ minijinja = "2"
 chrono = { version = "0.4", features = ["serde"] }
 parking_lot = "0.12"
 filetime    = "0.2"
-sha2     = "0.10"
+sha2     = "0.11"
+aes-gcm  = "0.11"
+hkdf     = "0.13"
 # 36.0.22:RUSTSEC-2026-0569/0566/0571/0587(wasmtime Caller panic /
 # wasi 内存增长 / http h2 堆用量 / Windows 沙箱逃逸)的修复版本。
 wasmtime     = { version = "=36.0.22", default-features = false, features = [

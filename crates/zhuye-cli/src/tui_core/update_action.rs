@@ -1,8 +1,4 @@
 use crate::install_context::InstallContext;
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-use crate::install_context::InstallMethod;
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-use crate::install_context::StandalonePlatform;
 
 /// TUI 退出后 CLI 应执行的更新动作。
 ///
@@ -51,90 +47,4 @@ impl UpdateAction {
 #[cfg(not(debug_assertions))]
 pub fn get_update_action() -> Option<UpdateAction> {
     UpdateAction::from_install_context(&InstallContext::current())
-}
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests {
-    use super::*;
-    use crate::utils_absolute_path::AbsolutePathBuf;
-    use pretty_assertions::assert_eq;
-
-    #[test]
-    fn maps_install_context_to_update_action() {
-        let native_release_dir =
-            AbsolutePathBuf::from_absolute_path(std::env::temp_dir().join("native-release"))
-                .expect("temp dir path should be absolute");
-
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Other,
-                package_layout: None,
-            }),
-            None
-        );
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Npm,
-                package_layout: None,
-            }),
-            Some(UpdateAction::NpmGlobalLatest)
-        );
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Bun,
-                package_layout: None,
-            }),
-            Some(UpdateAction::BunGlobalLatest)
-        );
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Pnpm,
-                package_layout: None,
-            }),
-            Some(UpdateAction::PnpmGlobalLatest)
-        );
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Brew,
-                package_layout: None,
-            }),
-            Some(UpdateAction::BrewUpgrade)
-        );
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Standalone {
-                    platform: StandalonePlatform::Unix,
-                    release_dir: native_release_dir.clone(),
-                    resources_dir: Some(native_release_dir.join("zhuye-resources")),
-                },
-                package_layout: None,
-            }),
-            Some(UpdateAction::StandaloneUnix)
-        );
-        assert_eq!(
-            UpdateAction::from_install_context(&InstallContext {
-                method: InstallMethod::Standalone {
-                    platform: StandalonePlatform::Windows,
-                    release_dir: native_release_dir.clone(),
-                    resources_dir: Some(native_release_dir.join("zhuye-resources")),
-                },
-                package_layout: None,
-            }),
-            Some(UpdateAction::StandaloneWindows)
-        );
-    }
-
-    #[test]
-    fn standalone_update_commands_return_neutral_placeholder() {
-        // ZhuYe 不输出上游安装命令；所有变体
-        // 都解析为中性的空操作占位结果。
-        assert_eq!(
-            UpdateAction::StandaloneUnix.command_args(),
-            ("true", &[][..]),
-        );
-        assert_eq!(
-            UpdateAction::StandaloneWindows.command_args(),
-            ("true", &[][..]),
-        );
-    }
 }

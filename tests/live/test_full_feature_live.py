@@ -127,6 +127,9 @@ def test_live_slash_command_outcome(
     if command == "model" and args.startswith("mock/"):
         args = live_spec
         expect = f"switched to '{live_spec}'"
+    elif command == "model" and not args:
+        # 真实 provider 可能成功返回模型列表(/model: ...),放宽前缀即可。
+        expect = "/model:"
 
     with live_tui() as s:
         s.wait_boot(timeout=30)
@@ -145,10 +148,8 @@ def test_live_slash_command_outcome(
             return
 
         if kind == "unrecognized":
-            # 未识别的命令:输入保留在 composer,且没有任何 notice。
-            time.sleep(2.0)
-            txt = safe_text(s)
-            assert "⚠" not in txt, f"/{command} 未被识别时不应出现 notice:\n{txt[-400:]}"
+            # 未识别的命令(D2 已修):给出 Unrecognized 提示且原文留在 composer。
+            txt = s.wait_text(f"Unrecognized command '/{command}'", timeout=10)
             assert f"/{command}" in txt, f"/{command} 未被识别时应留在输入框:\n{txt[-400:]}"
             assert not s.has_panic(), f"/{command} 不应 panic"
             return
@@ -182,18 +183,23 @@ def test_live_overlays_reachable(live_tui) -> None:
             assert not s.has_panic(), f"{trigger} 不应 panic"
 
 
-def test_live_overlays_unreachable_stay_unreachable(live_tui) -> None:
-    """F3 反向门禁:未接线的弹层在真实会话里**仍然**不可达。"""
-    for command in ("keymap", "statusline", "theme", "skills", "mcp"):
-        with live_tui() as s:
-            s.wait_boot(timeout=30)
+def test_live_newly_wired_overlays_reachable(live_tui) -> None:
+    """F3 Phase 3b 转正弹层在真实会话里能打开且 Esc 干净关闭。"""
+    cases = [
+        ("keymap", "Keymap"),
+        ("statusline", "Statusline"),
+        ("theme", "Theme"),
+        ("skills", "Skills Hub"),
+        ("mcp", "MCP Server Status"),
+    ]
+    with live_tui(cols=130, rows=44) as s:
+        s.wait_boot(timeout=30)
+        for command, title in cases:
             _submit(s, command)
-            time.sleep(1.5)
-            txt = safe_text(s)
-            assert "尚未接入分发" in txt or f"/{command}" in txt, (
-                f"/{command} 应是未接线占位或未识别:\n{txt[-400:]}"
-            )
-            assert not s.has_panic()
+            s.wait_text(title, timeout=15)
+            s.key("esc")
+            s.wait_absent(title, timeout=10)
+            assert not s.has_panic(), f"/{command} 不应 panic"
 
 
 # ── F3:真实轮次(流式 / 工具 / 审批 / 统计 / AskUser)────────────────────────
@@ -981,15 +987,13 @@ def test_live_plugin_overlay(live_tui, plugin_home: str, live_model) -> None:
 
 
 def test_live_unknown_command_stays_in_composer(live_tui) -> None:
-    """F31 完全不存在的命令:不提交、输入留在框里、无 Unrecognized 提示。"""
+    """F31 完全不存在的命令:输出 Unrecognized command 提示、不提交、输入留在框里。"""
     with live_tui() as s:
         s.wait_boot(timeout=30)
         s.type_text("/definitely-not-a-command")
         s.key("enter")
-        time.sleep(2.0)
-        txt = safe_text(s)
+        txt = s.wait_text("Unrecognized command '/definitely-not-a-command'", timeout=10)
         assert "/definitely-not-a-command" in txt, "未知命令应留在输入框"
-        assert "Unrecognized" not in txt, f"当前实现丢弃 Unrecognized 提示:\n{txt[-400:]}"
 
 
 def test_live_command_popup_lists_commands(live_tui) -> None:
@@ -1046,15 +1050,17 @@ def test_live_leading_space_allows_unknown_command(live_tui, live_sandbox: Sandb
     )
 
 
-def test_live_leading_space_still_parses_known_command(live_tui) -> None:
-    """F36 行首空格**不**阻止已知命令被解析(` /clear` 仍弹二次确认)。"""
+def test_live_leading_space_disables_known_command_parsing(live_tui, live_sandbox: Sandbox) -> None:
+    """F36 Q2b 收严:行首空格（`" /clear"`）一律按普通文本发送给模型，不解析为 `/clear`。"""
     with live_tui() as s:
         s.wait_boot(timeout=30)
         s.type_text(" /clear")
         s.key("enter")
-        s.wait_text("Clear scrollback", timeout=15)
-        s.type_text("n")
-        s.key("enter")
+        _wait_turn_end(s, live_sandbox)
+    txt = safe_text(s)
+    assert "Clear scrollback" not in txt, f"行首空格不应触发 /clear:\n{txt[-400:]}"
+    body = _first_user_text(live_sandbox.home, "/clear")
+    assert body is not None and "/clear" in body, f"应作为普通消息提交:{body!r}"
 
 
 # ── F12:K 组剩余(大文本 / 分段粘贴 / Ctrl+A 行首编辑)───────────────────────

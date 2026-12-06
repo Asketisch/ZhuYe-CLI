@@ -1,11 +1,13 @@
 //! 用于过滤和匹配内置及模型服务层级 slash 命令的共享辅助函数。
 //!
-//! composer 和命令弹窗使用相同的沙箱及功能门控规则。
-//! 将它们集中于此可使这些调用点保持精简，
-//! 并确保它们保持同步。
-use std::str::FromStr;
+//! composer 和命令弹窗统一由 `crate::slash::SLASH_REGISTRY` 获取命令元数据，
+//! 确保弹窗、校验、前缀提示与实际分发保持单一事实源同步。
 
-use crate::utils_fuzzy_match::fuzzy_match;
+use crate::slash::{
+    ArgMode, RegistryFilterFlags, SLASH_REGISTRY, SlashCommandId, find_resolvable_spec, find_spec,
+    spec_of,
+};
+use crate::utils::fuzzy_match::fuzzy_match;
 
 use crate::tui_core::slash_command::SlashCommand;
 use crate::tui_core::slash_command::built_in_slash_commands;
@@ -18,10 +20,6 @@ pub(crate) struct ServiceTierCommand {
 }
 
 /// 插件 slash 命令弹窗条目(bootstrap 期从插件命令注册表快照)。
-///
-/// `name` 是命令全名(如 `demo:hello`,不带前导 `/`),与
-/// `zhuye_plugin::expand_user_input` 的查找键一致;`description`
-/// 来自命令 md frontmatter,可为空。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PluginCommandEntry {
     pub(crate) name: String,
@@ -31,10 +29,11 @@ pub(crate) struct PluginCommandEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SlashCommandItem {
     Builtin(SlashCommand),
+    /// 不在 `SlashCommand` 枚举里、但登记在 `SLASH_REGISTRY` 的内置命令（原 legacy 扩展命令）。
+    Registry(SlashCommandId),
     ServiceTier(ServiceTierCommand),
-    /// 插件命令(bootstrap 期快照)。派发走纯文本提交 →
-    /// `dispatch_slash` 未命中 → `SubmitAsUser` → 提交前由
-    /// `expand_plugin_submission` 展开为命令 md 正文。
+    /// 插件命令(bootstrap 期快照)。派发走纯文本提交，
+    /// 提交前由 `expand_plugin_submission` 展开为命令 md 正文。
     Plugin(PluginCommandEntry),
 }
 
@@ -42,6 +41,7 @@ impl SlashCommandItem {
     pub(crate) fn command(&self) -> &str {
         match self {
             Self::Builtin(cmd) => cmd.command(),
+            Self::Registry(id) => spec_of(*id).name,
             Self::ServiceTier(command) => &command.name,
             Self::Plugin(entry) => &entry.name,
         }
@@ -50,9 +50,8 @@ impl SlashCommandItem {
     pub(crate) fn supports_inline_args(&self) -> bool {
         match self {
             Self::Builtin(cmd) => cmd.supports_inline_args(),
+            Self::Registry(id) => spec_of(*id).arg_mode != ArgMode::NoArgs,
             Self::ServiceTier(_) => false,
-            // 插件命令的参数语义是「名字后的全文当 $ARGUMENTS」,
-            // 由文本提交路径自然携带,不走 builtin inline-args 补全。
             Self::Plugin(_) => false,
         }
     }
@@ -60,6 +59,7 @@ impl SlashCommandItem {
     pub(crate) fn available_in_side_conversation(&self) -> bool {
         match self {
             Self::Builtin(cmd) => cmd.available_in_side_conversation(),
+            Self::Registry(id) => spec_of(*id).available_in_side,
             Self::ServiceTier(_) => false,
             Self::Plugin(_) => true,
         }
@@ -68,6 +68,7 @@ impl SlashCommandItem {
     pub(crate) fn available_during_task(&self) -> bool {
         match self {
             Self::Builtin(cmd) => cmd.available_during_task(),
+            Self::Registry(id) => spec_of(*id).available_during_task,
             Self::ServiceTier(_) => true,
             Self::Plugin(_) => true,
         }
@@ -87,18 +88,39 @@ pub(crate) struct BuiltinCommandFlags {
     pub(crate) side_conversation_active: bool,
 }
 
-/// 返回当前输入下应可见/可用的内置命令。
+impl From<BuiltinCommandFlags> for RegistryFilterFlags {
+    fn from(f: BuiltinCommandFlags) -> Self {
+        Self {
+            collaboration_modes_enabled: f.collaboration_modes_enabled,
+            connectors_enabled: f.connectors_enabled,
+            plugins_command_enabled: f.plugins_command_enabled,
+            token_activity_command_enabled: f.token_activity_command_enabled,
+            goal_command_enabled: f.goal_command_enabled,
+            personality_command_enabled: f.personality_command_enabled,
+            allow_elevate_sandbox: f.allow_elevate_sandbox,
+            side_conversation_active: f.side_conversation_active,
+        }
+    }
+}
+
+/// 返回当前输入下应可见/可用的内置枚举命令。
 pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static str, SlashCommand)> {
+    let reg_flags: RegistryFilterFlags = flags.into();
     built_in_slash_commands()
         .into_iter()
-        .filter(|(_, cmd)| flags.allow_elevate_sandbox || *cmd != SlashCommand::ElevateSandbox)
-        .filter(|(_, cmd)| flags.collaboration_modes_enabled || *cmd != SlashCommand::Plan)
-        .filter(|(_, cmd)| flags.connectors_enabled || *cmd != SlashCommand::Apps)
-        .filter(|(_, cmd)| flags.plugins_command_enabled || *cmd != SlashCommand::Plugins)
-        .filter(|(_, cmd)| flags.token_activity_command_enabled || *cmd != SlashCommand::Usage)
-        .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
-        .filter(|(_, cmd)| flags.personality_command_enabled || *cmd != SlashCommand::Personality)
-        .filter(|(_, cmd)| !flags.side_conversation_active || cmd.available_in_side_conversation())
+        .filter(|(_, cmd)| spec_of(SlashCommandId::from(*cmd)).is_visible_for_input(reg_flags))
+        .collect()
+}
+
+/// 返回仅在 `SLASH_REGISTRY` 中、不在 `SlashCommand` 枚举里且需要在弹窗展示的命令项。
+pub(crate) fn registry_popup_extras(flags: BuiltinCommandFlags) -> Vec<SlashCommandId> {
+    let reg_flags: RegistryFilterFlags = flags.into();
+    SLASH_REGISTRY
+        .iter()
+        .filter(|spec| {
+            !spec.in_tui_core_enum && spec.popup_visible && spec.is_visible_for_input(reg_flags)
+        })
+        .map(|spec| spec.id)
         .collect()
 }
 
@@ -120,7 +142,7 @@ pub(crate) fn commands_for_input(
             );
         }
     }
-    // 插件命令追加在内置命令之后(与 legacy 命令在弹窗中的次序一致)。
+    // 插件命令追加在内置命令之后。
     commands.extend(
         plugin_commands
             .iter()
@@ -133,25 +155,15 @@ pub(crate) fn commands_for_input(
         .collect()
 }
 
-/// 应用功能门控后，按可识别的名称或别名查找单个内置命令。
-///
-/// 中文说明：Side-conversation and token-activity gating are intentionally enforced by dispatch rather than
-/// 中文说明：command lookup so a typed command can produce a specific unavailable message while the popup
-/// 中文说明：still hides it.
+/// 应用功能门控后，按可识别的名称或别名查找单个内置枚举命令。
 pub(crate) fn find_builtin_command(name: &str, flags: BuiltinCommandFlags) -> Option<SlashCommand> {
-    let cmd = SlashCommand::from_str(name).ok().or_else(|| {
-        let repeated_os = name.strip_prefix('g')?.strip_suffix("al")?;
-        (!repeated_os.is_empty() && repeated_os.bytes().all(|byte| byte == b'o'))
-            .then_some(SlashCommand::Goal)
-    })?;
-    builtins_for_input(BuiltinCommandFlags {
+    let reg_flags = RegistryFilterFlags {
         token_activity_command_enabled: true,
         side_conversation_active: false,
-        ..flags
-    })
-    .into_iter()
-    .any(|(_, visible_cmd)| visible_cmd == cmd)
-    .then_some(cmd)
+        ..flags.into()
+    };
+    let spec = find_resolvable_spec(name, reg_flags)?;
+    SlashCommand::try_from(spec.id).ok()
 }
 
 pub(crate) fn find_slash_command(
@@ -160,8 +172,16 @@ pub(crate) fn find_slash_command(
     service_tier_commands: &[ServiceTierCommand],
     plugin_commands: &[PluginCommandEntry],
 ) -> Option<SlashCommandItem> {
-    if let Some(cmd) = find_builtin_command(name, flags) {
-        return Some(SlashCommandItem::Builtin(cmd));
+    let reg_flags = RegistryFilterFlags {
+        token_activity_command_enabled: true,
+        side_conversation_active: false,
+        ..flags.into()
+    };
+    if let Some(spec) = find_resolvable_spec(name, reg_flags) {
+        return match SlashCommand::try_from(spec.id) {
+            Ok(cmd) => Some(SlashCommandItem::Builtin(cmd)),
+            Err(()) => Some(SlashCommandItem::Registry(spec.id)),
+        };
     }
 
     let tiers_enabled = flags.service_tier_commands_enabled;
@@ -188,9 +208,37 @@ pub(crate) fn has_slash_command_prefix(
     service_tier_commands: &[ServiceTierCommand],
     plugin_commands: &[PluginCommandEntry],
 ) -> bool {
+    let reg_flags: RegistryFilterFlags = flags.into();
+    // 输入精确匹配到「已注册但当前平台/配置不可用」的命令（如 Linux 下 `/app` 或 `/apps`）时，
+    // 立即返回 false 关闭弹窗，防止被其他前缀命令（如 `/approve`）劫持。
+    if let Some(spec) = find_spec(name)
+        && !spec.is_resolvable_for_dispatch(RegistryFilterFlags {
+            token_activity_command_enabled: true,
+            side_conversation_active: false,
+            ..reg_flags
+        })
+    {
+        return false;
+    }
+
+    let lower = name.to_ascii_lowercase();
+    if registry_popup_extras(flags)
+        .into_iter()
+        .any(|id| fuzzy_match(spec_of(id).name, &lower).is_some())
+    {
+        return true;
+    }
+
     commands_for_input(flags, service_tier_commands, plugin_commands)
         .into_iter()
-        .any(|command| fuzzy_match(command.command(), name).is_some())
+        .filter(|item| match item {
+            SlashCommandItem::Builtin(cmd) => spec_of(SlashCommandId::from(*cmd)).popup_visible,
+            _ => true,
+        })
+        .any(|command| {
+            fuzzy_match(&command.command().to_ascii_lowercase(), &lower).is_some()
+                || fuzzy_match(command.command(), name).is_some()
+        })
 }
 
 #[cfg(test)]

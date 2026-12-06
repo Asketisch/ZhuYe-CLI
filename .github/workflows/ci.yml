@@ -80,6 +80,9 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
+      - name: check workspace Cargo.toml mirror
+        run: python3 scripts/check_workspace_mirror.py
+
   clippy:
     name: clippy (${{ matrix.os }})
     needs: fmt

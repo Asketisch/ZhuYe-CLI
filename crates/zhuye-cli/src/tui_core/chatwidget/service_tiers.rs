@@ -1,7 +1,7 @@
 //! `ChatWidget` 的服务档位选择与模型目录辅助函数。
 
 use super::ChatWidget;
-use crate::features::Feature;
+use crate::crate_stubs::features::Feature;
 use crate::protocol_compat::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use crate::protocol_compat::config_types::ServiceTier;
 use crate::protocol_compat::openai_models::SPEED_TIER_FAST;

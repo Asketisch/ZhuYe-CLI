@@ -108,12 +108,15 @@ pub fn handle_key(state: &mut SkillsHubState, k: crossterm::event::KeyEvent) -> 
     }
 }
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = " Skills Hub — installed skills ";
+
 /// 渲染 Skills Hub overlay（居中覆盖层）。
 pub fn draw(state: &SkillsHubState, frame: &mut Frame, area: Rect) {
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Span::styled(
-            " Skills Hub — installed skills ",
+            OVERLAY_TITLE,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),

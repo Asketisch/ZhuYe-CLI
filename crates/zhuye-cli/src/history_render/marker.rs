@@ -25,7 +25,9 @@ const BRAND: Color = Color::Cyan;
 /// 前缀在 [`crate::history_render::cells`] 里已直接用老字形,无需再改。
 pub fn apply_legacy_markers(item: &UiHistoryItem, lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
     match item {
-        UiHistoryItem::User(_) => rewrite_prefix(lines, "› ", "▶ ", BRAND, true),
+        UiHistoryItem::User(_) | UiHistoryItem::UserAnswer(_) => {
+            rewrite_prefix(lines, "› ", "▶ ", BRAND, true)
+        }
         UiHistoryItem::Agent(_) => rewrite_prefix(lines, "• ", "● ", BRAND, true),
         _ => lines,
     }

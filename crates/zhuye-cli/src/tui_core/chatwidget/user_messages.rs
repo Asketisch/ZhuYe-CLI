@@ -20,8 +20,8 @@ use crate::protocol_compat::user_input::TextElement;
 use crate::tui_core::bottom_pane::LocalImageAttachment;
 use crate::tui_core::bottom_pane::MentionBinding;
 use crate::tui_core::bottom_pane::QueuedInputAction;
-use crate::utils_plugins::mention_syntax::PLUGIN_TEXT_MENTION_SIGIL;
-use crate::utils_plugins::mention_syntax::TOOL_MENTION_SIGIL;
+use crate::utils::plugins::mention_syntax::PLUGIN_TEXT_MENTION_SIGIL;
+use crate::utils::plugins::mention_syntax::TOOL_MENTION_SIGIL;
 
 use super::ChatWidget;
 
@@ -574,7 +574,7 @@ pub(crate) fn mention_bindings_from_user_inputs(
                         .unwrap_or(plugin_id)
                         .to_string()
                 } else if path.starts_with("app://") {
-                    crate::connectors::metadata::connector_mention_slug_from_name(name)
+                    crate::crate_stubs::connectors::metadata::connector_mention_slug_from_name(name)
                 } else {
                     name.clone()
                 };

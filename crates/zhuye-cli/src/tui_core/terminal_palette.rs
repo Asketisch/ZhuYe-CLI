@@ -107,7 +107,7 @@ pub fn default_bg() -> Option<(u8, u8, u8)> {
 
 #[cfg(any(unix, windows))]
 pub(crate) fn set_default_colors_from_startup_probe(
-    colors: Option<crate::tui_core::terminal_probe::DefaultColors>,
+    colors: Option<crate::term::terminal_probe::DefaultColors>,
 ) {
     imp::set_default_colors_from_startup_probe(colors);
 }
@@ -157,7 +157,7 @@ mod imp {
     }
 
     pub(super) fn set_default_colors_from_startup_probe(
-        colors: Option<crate::tui_core::terminal_probe::DefaultColors>,
+        colors: Option<crate::term::terminal_probe::DefaultColors>,
     ) {
         if let Ok(mut cache) = default_colors_cache().lock() {
             cache.value = colors.map(|colors| DefaultColors {
@@ -197,15 +197,13 @@ mod imp {
     /// 将 I/O 错误与缺失响应统一归入同一条回退路径，即那些根本
     /// 不支持 OSC 10/11 查询的终端所使用的回退路径。
     fn query_default_colors() -> Option<DefaultColors> {
-        crate::tui_core::terminal_probe::default_colors(
-            crate::tui_core::terminal_probe::DEFAULT_TIMEOUT,
-        )
-        .ok()
-        .flatten()
-        .map(|colors| DefaultColors {
-            fg: colors.fg,
-            bg: colors.bg,
-        })
+        crate::term::terminal_probe::default_colors(crate::term::terminal_probe::DEFAULT_TIMEOUT)
+            .ok()
+            .flatten()
+            .map(|colors| DefaultColors {
+                fg: colors.fg,
+                bg: colors.bg,
+            })
     }
 
     fn color_to_tuple(color: CrosstermColor) -> Option<(u8, u8, u8)> {
@@ -258,7 +256,7 @@ mod imp {
     }
 
     pub(super) fn set_default_colors_from_startup_probe(
-        colors: Option<crate::tui_core::terminal_probe::DefaultColors>,
+        colors: Option<crate::term::terminal_probe::DefaultColors>,
     ) {
         if let Ok(mut cache) = default_colors_cache().lock() {
             cache.value = colors.map(|colors| DefaultColors {
@@ -272,15 +270,13 @@ mod imp {
     pub(super) fn requery_default_colors() {}
 
     fn query_default_colors() -> Option<DefaultColors> {
-        crate::tui_core::terminal_probe::default_colors(
-            crate::tui_core::terminal_probe::DEFAULT_TIMEOUT,
-        )
-        .ok()
-        .flatten()
-        .map(|colors| DefaultColors {
-            fg: colors.fg,
-            bg: colors.bg,
-        })
+        crate::term::terminal_probe::default_colors(crate::term::terminal_probe::DEFAULT_TIMEOUT)
+            .ok()
+            .flatten()
+            .map(|colors| DefaultColors {
+                fg: colors.fg,
+                bg: colors.bg,
+            })
     }
 }
 
@@ -294,7 +290,7 @@ mod imp {
 
     #[cfg(any(unix, windows))]
     pub(super) fn set_default_colors_from_startup_probe(
-        _colors: Option<crate::tui_core::terminal_probe::DefaultColors>,
+        _colors: Option<crate::term::terminal_probe::DefaultColors>,
     ) {
     }
 

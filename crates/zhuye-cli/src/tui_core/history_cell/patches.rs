@@ -1,7 +1,7 @@
 //! 补丁摘要与图片工具 transcript 辅助函数。
 
 use super::*;
-use crate::utils_path_uri::LegacyAppPathString;
+use crate::utils::path_uri::LegacyAppPathString;
 
 #[derive(Debug)]
 pub(crate) struct PatchHistoryCell {
@@ -62,7 +62,7 @@ pub(crate) fn new_view_image_tool_call(path: LegacyAppPathString, cwd: &Path) ->
 
 /// F49:image_view 单元格(可选携带图形通道说明行)。
 ///
-/// `note` 来自 [`crate::terminal::image_view_output`]:仅当终端被检测为
+/// `note` 来自 [`crate::term::terminal::image_view_output`]:仅当终端被检测为
 /// kitty graphics 协议且文件是 PNG 时才有值(如
 /// `"kitty graphics: displayed inline (WxH px, N KB)"`)。其余协议
 /// (Sixel 编解码 TODO / None / screen-reader 会话)诚实降级为 None,

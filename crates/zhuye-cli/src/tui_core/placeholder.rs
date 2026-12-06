@@ -1,4 +1,4 @@
-//! `crate::utils_string::normalize_markdown_hash_location_suffix` 的内置替代实现。
+//! `crate::utils::string::normalize_markdown_hash_location_suffix` 的内置替代实现。
 //!
 //! ZhuYe 用可链接的 `#fragment` 后缀渲染 markdown 标题。上游
 //! `zhuye_utils_string` crate 会把原始标题标签归一化为稳定的

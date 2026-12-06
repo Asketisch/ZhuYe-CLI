@@ -2,7 +2,7 @@
 
 pub const DEFAULT_IN_PROCESS_CHANNEL_CAPACITY: usize = 64;
 
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 
 #[derive(Debug, Clone, Default)]
 pub struct InProcessRequestHandle;

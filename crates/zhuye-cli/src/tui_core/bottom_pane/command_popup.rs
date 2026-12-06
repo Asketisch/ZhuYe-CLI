@@ -14,6 +14,8 @@ use super::slash_commands::PluginCommandEntry;
 use super::slash_commands::ServiceTierCommand;
 use super::slash_commands::SlashCommandItem;
 use super::slash_commands::commands_for_input;
+use super::slash_commands::registry_popup_extras;
+use crate::slash::{SlashCommandId, spec_of};
 use crate::tui_core::render::Insets;
 use crate::tui_core::render::RectExt;
 use crate::tui_core::slash_command::SlashCommand;
@@ -30,18 +32,11 @@ const COMMAND_COLUMN_WIDTH: ColumnWidthConfig = ColumnWidthConfig::new(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommandItem {
     Builtin(SlashCommand),
+    /// 单一注册表中的扩展内置命令（原 legacy 通道，无独立 `SlashCommand` 变体）。
+    Registry(SlashCommandId),
     ServiceTier(ServiceTierCommand),
-    /// 插件命令(bootstrap 期从插件命令注册表快照)。为可发现性和
-    /// 自动补全面列出;Enter 以当前输入全文纯文本派发(保留 args),
-    /// 由 `dispatch_slash` → `SubmitAsUser` → 展开路径接管。
+    /// 插件命令(bootstrap 期从插件命令注册表快照)。
     Plugin(PluginCommandEntry),
-    /// 由旧版 `dispatch_slash` 字符串匹配器处理的斜杠命令
-    /// （不在 `SlashCommand` 枚举中）。为可发现性和自动补全面列出；
-    /// 通过 `ComposerAction::Submitted` 以纯文本形式派发。
-    Legacy {
-        name: &'static str,
-        description: &'static str,
-    },
 }
 
 pub(crate) struct CommandPopup {
@@ -85,29 +80,35 @@ impl CommandPopup {
         service_tier_commands: Vec<ServiceTierCommand>,
         plugin_commands: Vec<PluginCommandEntry>,
     ) -> Self {
-        // 保持内置命令的可用性与编写器一致。
-        let mut commands =
-            commands_for_input(flags.into(), &service_tier_commands, &plugin_commands)
-                .into_iter()
-                .filter_map(|command| match command {
-                    SlashCommandItem::Builtin(cmd) => (!cmd.command().starts_with("debug")
-                        && cmd != SlashCommand::Apps)
-                        .then_some(CommandItem::Builtin(cmd)),
-                    SlashCommandItem::ServiceTier(command) => {
-                        Some(CommandItem::ServiceTier(command))
+        let builtin_flags: BuiltinCommandFlags = flags.into();
+        let mut commands = Vec::new();
+        let mut plugin_items = Vec::new();
+        for item in commands_for_input(builtin_flags, &service_tier_commands, &plugin_commands) {
+            match item {
+                SlashCommandItem::Builtin(cmd) => {
+                    if spec_of(SlashCommandId::from(cmd)).popup_visible {
+                        commands.push(CommandItem::Builtin(cmd));
                     }
-                    SlashCommandItem::Plugin(entry) => Some(CommandItem::Plugin(entry)),
-                })
-                .collect::<Vec<_>>();
-        // 追加由 `dispatch_slash` 处理的旧版命令（不在
-        // SlashCommand 枚举中）。这些命令可从弹出列表中发现并自动补全，
-        // 但以纯文本形式派发。
-        for &(name, desc) in crate::history_render::legacy_popup_commands() {
-            commands.push(CommandItem::Legacy {
-                name,
-                description: desc,
-            });
+                }
+                SlashCommandItem::Registry(id) => {
+                    if spec_of(id).popup_visible {
+                        commands.push(CommandItem::Registry(id));
+                    }
+                }
+                SlashCommandItem::ServiceTier(command) => {
+                    commands.push(CommandItem::ServiceTier(command));
+                }
+                SlashCommandItem::Plugin(entry) => {
+                    plugin_items.push(CommandItem::Plugin(entry));
+                }
+            }
         }
+        // 追加由单一注册表托管的扩展内置命令（如 help/mode/cost/tasks/effort/exit-plan/split）。
+        // `/rewind` 已存在于枚举条目中，不再重复插入。
+        for id in registry_popup_extras(builtin_flags) {
+            commands.push(CommandItem::Registry(id));
+        }
+        commands.extend(plugin_items);
         Self {
             command_filter: String::new(),
             commands,
@@ -270,18 +271,18 @@ impl CommandItem {
     pub(crate) fn command(&self) -> &str {
         match self {
             Self::Builtin(cmd) => cmd.command(),
+            Self::Registry(id) => spec_of(*id).name,
             Self::ServiceTier(command) => &command.name,
             Self::Plugin(entry) => &entry.name,
-            Self::Legacy { name, .. } => name,
         }
     }
 
     fn description(&self) -> &str {
         match self {
             Self::Builtin(cmd) => cmd.description(),
+            Self::Registry(id) => spec_of(*id).description,
             Self::ServiceTier(command) => &command.description,
             Self::Plugin(entry) => &entry.description,
-            Self::Legacy { description, .. } => description,
         }
     }
 }
@@ -320,9 +321,9 @@ mod tests {
         let matches = popup.filtered_items();
         let has_init = matches.iter().any(|item| match item {
             CommandItem::Builtin(cmd) => cmd.command() == "init",
+            CommandItem::Registry(_) => false,
             CommandItem::ServiceTier(_) => false,
             CommandItem::Plugin(_) => false,
-            CommandItem::Legacy { .. } => false,
         });
         assert!(
             has_init,
@@ -340,11 +341,13 @@ mod tests {
         let selected = popup.selected_item();
         match selected {
             Some(CommandItem::Builtin(cmd)) => assert_eq!(cmd.command(), "init"),
+            Some(CommandItem::Registry(id)) => {
+                panic!("expected init command, got registry {id:?}")
+            }
             Some(CommandItem::ServiceTier(command)) => {
                 panic!("expected init command, got service tier {command:?}")
             }
             Some(CommandItem::Plugin(_)) => panic!("expected init command, got plugin"),
-            Some(CommandItem::Legacy { .. }) => panic!("expected init command, got legacy"),
             None => panic!("expected a selected command for exact match"),
         }
     }
@@ -356,11 +359,13 @@ mod tests {
         let matches = popup.filtered_items();
         match matches.first() {
             Some(CommandItem::Builtin(cmd)) => assert_eq!(cmd.command(), "model"),
+            Some(CommandItem::Registry(id)) => {
+                panic!("expected model command, got registry {id:?}")
+            }
             Some(CommandItem::ServiceTier(command)) => {
                 panic!("expected model command, got service tier {command:?}")
             }
             Some(CommandItem::Plugin(_)) => panic!("expected model command, got plugin"),
-            Some(CommandItem::Legacy { .. }) => panic!("expected model command, got legacy"),
             None => panic!("expected at least one match for '/mo'"),
         }
     }
@@ -440,9 +445,9 @@ mod tests {
             .into_iter()
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
+                CommandItem::Registry(id) => spec_of(id).name.to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Plugin(entry) => entry.name,
-                CommandItem::Legacy { name, .. } => name.to_string(),
             })
             .collect();
         assert_eq!(
@@ -452,7 +457,7 @@ mod tests {
                 "memories".to_string(),
                 "mention".to_string(),
                 "mcp".to_string(),
-                "mode".to_string(), // 旧版命令附加在内置命令之后
+                "mode".to_string(), // 扩展注册表命令附加在枚举命令之后
             ]
         );
     }
@@ -506,9 +511,9 @@ mod tests {
             .into_iter()
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
+                CommandItem::Registry(id) => spec_of(id).name.to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Plugin(entry) => entry.name,
-                CommandItem::Legacy { name, .. } => name.to_string(),
             })
             .collect();
         assert!(
@@ -583,9 +588,9 @@ mod tests {
             .into_iter()
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
+                CommandItem::Registry(id) => spec_of(id).name.to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Plugin(entry) => entry.name,
-                CommandItem::Legacy { name, .. } => name.to_string(),
             })
             .collect();
         assert!(
@@ -646,9 +651,9 @@ mod tests {
             .into_iter()
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
+                CommandItem::Registry(id) => spec_of(id).name.to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Plugin(entry) => entry.name,
-                CommandItem::Legacy { name, .. } => name.to_string(),
             })
             .collect();
         assert!(
@@ -693,9 +698,9 @@ mod tests {
             .into_iter()
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
+                CommandItem::Registry(id) => spec_of(id).name.to_string(),
                 CommandItem::ServiceTier(command) => command.name,
                 CommandItem::Plugin(entry) => entry.name,
-                CommandItem::Legacy { name, .. } => name.to_string(),
             })
             .collect();
 

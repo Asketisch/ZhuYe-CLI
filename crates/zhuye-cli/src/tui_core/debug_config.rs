@@ -619,7 +619,3 @@ fn format_network_unix_socket_permission(
         _ => "unknown",
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

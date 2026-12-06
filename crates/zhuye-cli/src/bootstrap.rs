@@ -61,11 +61,20 @@ pub struct TuiRuntimeHandles {
 
 /// 加载 config + 构建 ZhuYe runtime,然后进入 TUI 主循环。
 pub fn run(args: TuiArgs) -> Result<()> {
+    // 0. config.toml 语法体检:`load_default` 对解析失败静默回退默认值
+    // (内部只记 tracing::debug,被 warn 级过滤器吞掉),用户的 providers /
+    // 权限规则 / hooks 会**无声失效**。这里显式探测一次,解析失败立即在
+    // 终端上给出可见告警。
+    warn_if_config_malformed();
+
     // v1.3 接线:`[analytics]` 段此前是死配置 —— TUI 从不启动 OTLP exporter
-    // (headless `zhuye-exec` 有)。这里先读一次配置拿到该段,交给
-    // logging::init 决定是否挂 OpenTelemetryLayer。
-    let initial_cfg = zhuye_config::load_default();
-    crate::logging::init(initial_cfg.analytics.as_ref());
+    // (headless `zhuye-exec` 有)。此处只读一次默认配置，并复用传给后续装配链路。
+    let zhuye_cfg = zhuye_config::load_default();
+    crate::logging::init(zhuye_cfg.analytics.as_ref());
+
+    // 在构造 tokio runtime 之前的纯单线程期桥接 `[sandbox].os_level` env，
+    // 彻底消除异步多线程窗口内 `unsafe set_var` 的并发读取风险。
+    maybe_bridge_sandbox_os_level(&zhuye_cfg);
 
     // M4:v1.4 D1 真实分词器(tokenizer feature)—— 压缩触发阈值与上下文
     // 估算用 tiktoken 替代 len/3.5 启发式。set-once;失败仅 warn,回退
@@ -90,21 +99,10 @@ pub fn run(args: TuiArgs) -> Result<()> {
         .enable_all()
         .build()?;
 
-    runtime.block_on(async move { bootstrap_and_run(args).await })
+    runtime.block_on(async move { bootstrap_and_run(args, zhuye_cfg).await })
 }
 
-async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
-    use crate::bootstrap_wiring::{
-        SideChannelSecurity, apply_coordinator_from_config, bootstrap_lsp, bootstrap_mcp, build_m4,
-        build_m5, build_quota_tracker, build_sanitizer, build_side_channel_factory,
-        build_telemetry_sink, spawn_autopilot_driver, spawn_cron_driver,
-        spawn_memory_consolidation_task, wire_goal_queue_plugin,
-    };
-
-    // 0. config.toml 语法体检:`load_default` 对解析失败静默回退默认值
-    // (内部只记 tracing::debug,被 warn 级过滤器吞掉),用户的 providers /
-    // 权限规则 / hooks 会**无声失效**。这里显式探测一次,解析失败立即在
-    // 终端上给出可见告警。
+fn warn_if_config_malformed() {
     if let Some(path) = zhuye_config::default_config_path()
         && path.exists()
         && let Err(e) = zhuye_config::load_from_file(&path)
@@ -114,17 +112,18 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             path.display()
         );
     }
+}
 
-    // 1. 加载 config + provider/model。
-    let zhuye_cfg = zhuye_config::load_default();
-    // `[sandbox].os_level` 的 `Option<bool>` 语义(与 zhuye-exec 对齐):
-    // - `None` = 用户未表态 → 不桥接 env,让 `OsSandbox::from_env()` 走核心
-    //   基线(env 未设置 = 默认开启);
-    // - `Some(true)` = 显式要求开 → 桥接 env=1;
-    // - `Some(false)` = 显式关闭 → 尊重表态,不桥接。
-    // env 优先于 TOML,让 `ZHUYE_SANDBOX_OS_LEVEL=0` 能临时覆盖配置。
-    // SAFETY: 使用 current_thread runtime，此时保证所有代码在单线程中执行，
-    // 无并发读取环境变量的可能。set_var 仅在 bootstrap 阶段调用一次。
+/// `[sandbox].os_level` 的 `Option<bool>` 语义(与 zhuye-exec 对齐):
+/// - `None` = 用户未表态 → 不桥接 env,让 `OsSandbox::from_env()` 走核心
+///   基线(env 未设置 = 默认开启);
+/// - `Some(true)` = 显式要求开 → 桥接 env=1;
+/// - `Some(false)` = 显式关闭 → 尊重表态,不桥接。
+/// env 优先于 TOML,让 `ZHUYE_SANDBOX_OS_LEVEL=0` 能临时覆盖配置。
+///
+/// # Safety
+/// 仅在 `run()` 构造 tokio runtime 之前的纯单线程启动期调用一次，此时无任何并发读 env 线程。
+fn maybe_bridge_sandbox_os_level(zhuye_cfg: &zhuye_config::ZhuyeConfig) {
     if zhuye_cfg.sandbox.os_level == Some(true)
         && std::env::var_os("ZHUYE_SANDBOX_OS_LEVEL").is_none()
     {
@@ -133,68 +132,60 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             std::env::set_var("ZHUYE_SANDBOX_OS_LEVEL", "1");
         }
     }
-    let registry = Arc::new(ModelRegistry::new());
-    zhuye_cfg
-        .apply_to_registry(&registry)
-        .map_err(|e| anyhow::anyhow!("provider 构造失败: {e}"))?;
-    // v2(上游 8da90e5):`active_provider()` 改名 `active_group()` ——
-    // 模型组是唯一接入单元,返回值 = 活跃组 id(registry 池名)。
-    let provider = zhuye_cfg.active_group().ok_or_else(|| {
-        anyhow::anyhow!(
-            "未配置任何可用模型组:请在 ~/.zhuye/config.toml 声明 [[model_group]],\
-             或设置 OPENAI_API_KEY / ANTHROPIC_API_KEY 环境变量(组 openai / anthropic 有 env 兜底)"
-        )
-    })?;
-    // v1.3 model 解析诚实化:不再回落内置默认,缺配置时如实报错。
-    // v1.5:改走 `resolve_model_spec` —— 它是「静态值 + 动态值」的统一入口:
-    // `model = "free"` 这类运行时才知道的值(从 provider 清单里挑一个免费
-    // 模型)在此解析成真实 id。此前 TUI 走同步的 `resolve_model`,会把字面量
-    // `"free"` 当模型名发给 provider(headless 能用、TUI 不能)。
-    // 解析需要 registry(清单发现要打 provider 的 `/models` 端点),故放在
-    // `apply_to_registry` 之后。
-    let model = zhuye_config::resolve_model_spec(&zhuye_cfg, &registry)
-        .await
-        .map_err(|e| anyhow::anyhow!("model 解析失败: {e}"))?
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "模型组 `{provider}` 未配置 model:请在 [[model_group]] 条目上 \
-                 设置 model 字段,或设置 ZHUYE_MODEL 环境变量"
-            )
-        })?;
-    // 动态模型(如 `"free"`)解析为真实 id 后按最终 spec 重灌上下文窗口覆盖表。
-    zhuye_llm::set_context_window_overrides(&zhuye_cfg.effective_context_window_overrides(&model));
+}
 
-    // 1.5 `[sanitize]` 脱敏器 + `[hooks]` hook engine(含 builtin + 插件
-    // hook),AgentThread 构造时注入 —— 此前 TUI 传 None,两段配置是死信。
-    let sanitizer = build_sanitizer(zhuye_cfg.sanitize.as_ref());
-    // 门控型 bundled 插件(上游 8da90e5 基建)的启用 / 禁用列表:enabled
-    // 与下方 `bootstrap_plugins` 挂载列表同源(TUI 无 --plugin 显式覆盖
-    // 参数,直接用 config `[plugins].enabled_plugins`);disabled 取
-    // `[plugins].disabled_plugins`。显式禁用 > 显式启用 > 默认开关表。
-    let plugin_enabled_ids = zhuye_cfg.plugins.enabled_plugins.clone();
-    let plugin_disabled_ids = zhuye_cfg.plugins.disabled_plugins.clone();
-    let mut hooks_cfg = zhuye_hooks::config::HooksConfig::from_zhuye_section(&zhuye_cfg.hooks);
+/// 纯 helper：按 CLI 启动参数解析初始工作区路径。
+pub(crate) fn resolve_workspace(args: &TuiArgs, cwd: PathBuf) -> PathBuf {
+    if args.auto_root {
+        zhuye_core::detect_project_root(&cwd)
+    } else {
+        cwd
+    }
+}
+
+/// 纯 helper：按 CLI 参数解析初始权限模式。
+pub(crate) fn resolve_initial_permission_mode(args: &TuiArgs) -> zhuye_protocol::PermissionMode {
+    if args.plan_mode {
+        zhuye_protocol::PermissionMode::Plan
+    } else if args.full_auto {
+        zhuye_protocol::PermissionMode::Bubble
+    } else {
+        zhuye_protocol::PermissionMode::Auto
+    }
+}
+
+/// 纯 helper：构造 HookEngine 并根据 `verify-hooks` 门控插件状态注入内置 verification hooks。
+pub(crate) fn build_hook_engine(
+    hooks_section: &zhuye_config::HooksSection,
+    enabled_plugins: &[String],
+    disabled_plugins: &[String],
+) -> Arc<zhuye_hooks::HookEngine> {
+    let mut hooks_cfg = zhuye_hooks::config::HooksConfig::from_zhuye_section(hooks_section);
     // verify-hooks 门控插件(默认关,双路径):插件启用 = 显式启用
     // verification / test_runner 两个内置 hook(与 exec 同口径,在
     // build_engine 之前注入;TUI 无 serve 的 explicit-only 收紧步骤)。
-    if zhuye_plugin::bundled_plugin_enabled(
-        "verify-hooks",
-        &plugin_enabled_ids,
-        &plugin_disabled_ids,
-    ) {
+    if zhuye_plugin::bundled_plugin_enabled("verify-hooks", enabled_plugins, disabled_plugins) {
         hooks_cfg.enable_hook_names(&["verification", "test_runner"]);
     }
-    let hook_engine: Arc<zhuye_hooks::HookEngine> = Arc::new(hooks_cfg.build_engine());
+    Arc::new(hooks_cfg.build_engine())
+}
 
-    // 2. 注册内置工具的 Tool registry(与 zhuye-exec 同集合)。
-    // 上游 8da90e5 起改走单一事实源 `register_builtin_tools_with_gates`
-    // (exec / lib facade 共用,勿在此内联追加):门控项 web_search /
-    // notebook_edit 按 bundled 插件启用状态决定注册与否 —— 显式禁用 =
-    // 不进注册表(区别于 `[active].disallowed_tools` 的可见性过滤),
-    // 默认全开时空配置行为不变;AskUserQuestion 上限改从
-    // `[ask_user_question]` 段注入(此前 TUI 走 protocol 默认)。
+/// `build_tool_registry` 的结构化产物。
+pub(crate) struct BuiltToolRegistry {
+    pub tools: Arc<ToolRegistry>,
+    pub prompt_guard: Option<Arc<zhuye_sanitize::prompt_guard::PromptGuard>>,
+    pub guard_stats: Option<Arc<zhuye_sanitize::guard_stats::GuardStats>>,
+    pub gates: zhuye_tools::BundledToolGates,
+}
+
+/// 纯 helper：注册内置工具（单一事实源 `register_builtin_tools_with_gates`）并挂载 prompt guard。
+pub(crate) fn build_tool_registry(
+    zhuye_cfg: &zhuye_config::ZhuyeConfig,
+    enabled_plugins: &[String],
+    disabled_plugins: &[String],
+) -> BuiltToolRegistry {
     let tools = Arc::new(ToolRegistry::default());
-    let gates = zhuye_plugin::bundled_tool_gates(&plugin_enabled_ids, &plugin_disabled_ids);
+    let gates = zhuye_plugin::bundled_tool_gates(enabled_plugins, disabled_plugins);
     let ask_uq_max = zhuye_cfg
         .ask_user_question
         .as_ref()
@@ -207,12 +198,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         gates,
     );
 
-    // F01:prompt 注入 guard(与 exec 同口径,默认开启;env
-    // `ZHUYE_PROMPT_GUARD` / `[prompt_guard] enabled=false` 可关)。开启后
-    // 工具输出进模型上下文前被扫描,外部源(MCP/插件)工具注册定义时扫描;
-    // builtin 直通不扫,故挂在 register_builtin_tools_with_gates 之后、
-    // 任何外部源注册之前。
-    let prompt_guard_enabled = crate::bootstrap_wiring::resolve_prompt_guard_enabled(&zhuye_cfg);
+    let prompt_guard_enabled = crate::bootstrap_wiring::resolve_prompt_guard_enabled(zhuye_cfg);
     let prompt_guard = prompt_guard_enabled.then(|| {
         tracing::info!(
             "[prompt_guard] enabled(F01 起默认开启,置 [prompt_guard] enabled=false 或 \
@@ -223,6 +209,129 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     let guard_stats =
         prompt_guard_enabled.then(|| Arc::new(zhuye_sanitize::guard_stats::GuardStats::new()));
     tools.set_prompt_guard(prompt_guard.clone(), guard_stats.clone());
+    BuiltToolRegistry {
+        tools,
+        prompt_guard,
+        guard_stats,
+        gates,
+    }
+}
+
+/// 纯 helper：解析 `[web_search].api_key` 等工具环境变量映射。
+pub(crate) fn build_tool_env(
+    zhuye_cfg: &zhuye_config::ZhuyeConfig,
+) -> std::collections::HashMap<String, String> {
+    let mut tool_env = std::collections::HashMap::new();
+    if let Some(ws) = &zhuye_cfg.web_search
+        && let Some(key) = &ws.api_key
+        && !key.is_empty()
+    {
+        tool_env.insert("BRAVE_API_KEY".to_string(), key.clone());
+    }
+    tool_env
+}
+
+/// 纯 helper：从 `[sandbox]` 段推导 AgentConfig 沙箱基线元组。
+pub(crate) fn resolve_sandbox_baseline(
+    sandbox_cfg: &zhuye_config::SandboxSection,
+) -> (Option<bool>, Vec<PathBuf>, Option<bool>) {
+    let sandbox_default = (sandbox_cfg.os_level.is_some()
+        || !sandbox_cfg.writable_dirs.is_empty()
+        || sandbox_cfg.allow_network)
+        .then(|| {
+            zhuye_sandbox::OsSandbox::resolve(
+                sandbox_cfg.os_level,
+                sandbox_cfg.writable_dirs.clone(),
+                sandbox_cfg.allow_network,
+            )
+            .enabled
+        });
+    (
+        sandbox_default,
+        sandbox_cfg.writable_dirs.clone(),
+        sandbox_cfg.allow_network.then_some(true),
+    )
+}
+
+/// 纯 helper：当恢复会话的 Prompt Snapshot 模型与当前一致时写入 `AgentConfig` 缓存槽。
+pub(crate) fn restore_prompt_snapshot_if_matching(
+    c: &mut AgentConfig,
+    model: &str,
+    prompt_snapshot: Option<&(String, serde_json::Value)>,
+) {
+    if let Some((snap_model, snap_system)) = prompt_snapshot
+        && snap_model == model
+    {
+        c.prompt_snapshot
+            .write()
+            .replace(zhuye_core::config::PromptSnapshotSlot {
+                model: snap_model.clone(),
+                system_json: snap_system.clone(),
+                generation: c.current_cache_generation(),
+                mutable_memory: String::new(),
+                mutable_persona: String::new(),
+            });
+    }
+}
+
+async fn bootstrap_and_run(args: TuiArgs, zhuye_cfg: zhuye_config::ZhuyeConfig) -> Result<()> {
+    let workspace = resolve_workspace(
+        &args,
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    );
+    let (thread, handles) = assemble_runtime(&args, zhuye_cfg, workspace).await?;
+    crate::tui::run_async(args, thread, handles).await
+}
+
+/// 无 PTY 可直接调用的运行时装配边界，返回就绪的 `AgentThread` 与 [`TuiRuntimeHandles`]。
+pub(crate) async fn assemble_runtime(
+    args: &TuiArgs,
+    zhuye_cfg: zhuye_config::ZhuyeConfig,
+    workspace: PathBuf,
+) -> Result<(Arc<AgentThread>, TuiRuntimeHandles)> {
+    use crate::bootstrap_wiring::{
+        SideChannelSecurity, apply_coordinator_from_config, bootstrap_lsp, bootstrap_mcp, build_m4,
+        build_m5, build_quota_tracker, build_sanitizer, build_side_channel_factory,
+        build_telemetry_sink, spawn_autopilot_driver, spawn_cron_driver,
+        spawn_memory_consolidation_task, wire_goal_queue_plugin,
+    };
+
+    // 1. 解析 registry + model。
+    let registry = Arc::new(ModelRegistry::new());
+    zhuye_cfg
+        .apply_to_registry(&registry)
+        .map_err(|e| anyhow::anyhow!("provider 构造失败: {e}"))?;
+    let provider = zhuye_cfg.active_group().ok_or_else(|| {
+        anyhow::anyhow!(
+            "未配置任何可用模型组:请在 ~/.zhuye/config.toml 声明 [[model_group]],\
+             或设置 OPENAI_API_KEY / ANTHROPIC_API_KEY 环境变量(组 openai / anthropic 有 env 兜底)"
+        )
+    })?;
+    let model = zhuye_config::resolve_model_spec(&zhuye_cfg, &registry)
+        .await
+        .map_err(|e| anyhow::anyhow!("model 解析失败: {e}"))?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "模型组 `{provider}` 未配置 model:请在 [[model_group]] 条目上 \
+                 设置 model 字段,或设置 ZHUYE_MODEL 环境变量"
+            )
+        })?;
+    zhuye_llm::set_context_window_overrides(&zhuye_cfg.effective_context_window_overrides(&model));
+
+    // 1.5 sanitizer + hook engine + builtin tools。
+    let sanitizer = build_sanitizer(zhuye_cfg.sanitize.as_ref());
+    let plugin_enabled_ids = zhuye_cfg.plugins.enabled_plugins.clone();
+    let plugin_disabled_ids = zhuye_cfg.plugins.disabled_plugins.clone();
+    let hook_engine =
+        build_hook_engine(&zhuye_cfg.hooks, &plugin_enabled_ids, &plugin_disabled_ids);
+
+    // 2. 内置工具注册与 PromptGuard。
+    let BuiltToolRegistry {
+        tools,
+        prompt_guard,
+        guard_stats,
+        gates,
+    } = build_tool_registry(&zhuye_cfg, &plugin_enabled_ids, &plugin_disabled_ids);
 
     // 3. Task / team 存储。
     let task_store: Arc<dyn zhuye_task::TaskStore> = if args.ephemeral_tasks {
@@ -252,21 +361,11 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     );
     zhuye_task::register_task_tools(&tools, task_manager.clone());
 
-    // 4. Workspace + permissions。
-    let workspace = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let workspace = if args.auto_root {
-        zhuye_core::detect_project_root(&workspace)
-    } else {
-        workspace
-    };
-
-    // 权限链:config.toml 展平规则(内存) + `<workspace>/.zhuye/permissions.toml`
-    // + 用户级文件 store(持久化,含运行期 always-allow 写入)。
+    // 4. Permissions 链。
     let (persistent_permissions, permission_resolver) = {
         let cfg_store: Arc<dyn zhuye_permissions::PermissionStore> =
             Arc::new(zhuye_permissions::InMemoryPermissionStore::new());
         if let Some(sec) = &zhuye_cfg.permissions {
-            // 必须 `.await` 落库 —— `PermissionStore::add` 为 async trait。
             for rule in &sec.expanded_rules() {
                 if let Err(e) = cfg_store.add(rule.clone()).await {
                     tracing::warn!(error = %e, "permission rule from config.toml 落库失败,跳过");
@@ -314,17 +413,9 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     };
 
     // 5. Session recorder + M4 + M5。
-    // M2 resume 闭环:三选一(`--resume <id>` / `-c` / `-r N`)命中时把
-    // session_id 换成目标线程 —— recorder 续写原 JSONL,M4 note store 等
-    // per-thread 路径全部随之对齐;历史消息 replay 后经 preload 注入引擎,
-    // 并交给 TUI 回填渲染。
-    let resume_target = resolve_resume_target(&args)?;
+    let resume_target = resolve_resume_target(args)?;
     let (prior_messages, prompt_snapshot, unsettled_inputs, unsettled_tools) = match resume_target {
         Some(tid) => {
-            // 定位 + 回放(任意日期桶 + 轮转副本 + 双 id 入口)走 submodule
-            // 共享 API `reader::replay` —— 此前共享实现只扫近 3 天,本仓库
-            // 维护过全盘扫描 workaround,共享 API 补齐后回归共享实现。
-            // 见 `crate::resume`。
             let records =
                 crate::resume::replay_all(&zhuye_rollout::path::default_base(), &tid).await?;
             let msgs = zhuye_core::resume::records_to_preload(&records);
@@ -343,19 +434,11 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         None => (Vec::new(), None, Vec::new(), Vec::new()),
     };
     let session_id = resume_target.unwrap_or_else(zhuye_protocol::ThreadId::new);
-    // recorder 提前创建：既要进 m4（父 agent 落库），又要 clone 给
-    // SubAgentFactory（子 agent 的 Fork 记录 + per-child JSONL）。
     let recorder: Arc<dyn zhuye_protocol::RolloutRecorder> = Arc::new(
         zhuye_rollout::JsonlRolloutWriter::new(zhuye_rollout::path::default_base(), session_id),
     );
 
     let telemetry = build_telemetry_sink(&zhuye_cfg);
-    // M4:agent 定义 / skills / notes / 恢复 / LLM 摘要压缩 / prompt 构建器。
-    // memory(Composite:session 内存 + project/user 文件)、skills 工具、
-    // note 工具均在此装配进 tools。
-    // v1.x:compact 主前缀槽 —— bootstrap 创建,与 AgentConfig 共享(引擎每
-    // 步模型调用更新),摘要器经 build_m4 注入只读 provider(摘要请求命中
-    // 主前缀缓存,与 exec bootstrap_m4 同口径)。
     let compact_prefix_slot: zhuye_core::config::CompactPrefixSlot =
         Arc::new(parking_lot::RwLock::new(None));
     let m4 = build_m4(
@@ -371,16 +454,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         &tools,
         compact_prefix_slot.clone(),
     );
-    // 插件 skills 能力的落点(m4 在下方移入 AgentConfig,先留 clone;
-    // 与 exec 的 `skills_for_plugins` 同款)。
     let skills_for_plugins = m4.skills.clone();
 
-    // 会话取消令牌:engine(Interrupt 级联)与 factory(child_token 挂载)
-    // 共享同一份;主循环退出时 cancel,TUI 关窗不留下飞子代理。
     let cancel = tokio_util::sync::CancellationToken::new();
 
-    // M5:子代理工厂 + call_<role> 工具(child registry / 父 skills /
-    // always-on 可见集在 build_m5 内对齐 exec)。
     let factory = build_m5(
         &workspace,
         "default",
@@ -393,13 +470,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         &tools,
     );
     factory.set_telemetry(telemetry.clone());
-    // v1.4 A1:子代理运行注册表 + 会话令牌 —— 同一 Arc 双侧共享
-    // (Op::Interrupt { child_id } 路由侧 / 工厂 spawn 登记侧)。
     let subagent_runtime = Arc::new(zhuye_core::SubagentRuntimeRegistry::new());
     factory.set_runtime_registry(subagent_runtime.clone());
     factory.set_cancel(cancel.clone());
 
-    // Coordinator 模式:team spec 注入 factory + prompt section + scratchpad。
     let coord_enabled = zhuye_task::coordinator::CoordinatorConfig::from_env_or_config(
         zhuye_cfg
             .coordinator
@@ -414,7 +488,7 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     }
     apply_coordinator_from_config(&zhuye_cfg, &workspace, Some(&m4), &factory, &tools);
 
-    // 回合级装配:token 预算 / 最大迭代 / 配额跟踪 / 工具级 env。
+    // 回合级装配:token 预算 / 最大迭代 / 配额跟踪 / 工具级 env / sandbox。
     let token_budget = zhuye_core::config::token_budget_from_env(
         zhuye_cfg
             .token_budget
@@ -424,11 +498,9 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     let max_iterations =
         zhuye_core::config::max_iterations_from_env(zhuye_cfg.active.max_iterations);
     let quota_tracker = build_quota_tracker(&zhuye_cfg);
-    // v1.5 R4:恢复上次的配额窗口(重启不静默重置;文件缺失 no-op)。
     if let Some(t) = &quota_tracker {
         t.load_state();
     }
-    // v1.12 智能切换:门控 plugin (`smart-switch`,默认开)且声明了 quota 时构造编排器。
     let smart_switch = quota_tracker.as_ref().and_then(|t| {
         zhuye_plugin::bundled_plugin_enabled(
             "smart-switch",
@@ -442,49 +514,20 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             ))
         })
     });
-    // web_search 工具级 env:`[web_search].api_key` → BRAVE_API_KEY。
-    let mut tool_env = std::collections::HashMap::new();
-    if let Some(ws) = &zhuye_cfg.web_search {
-        if let Some(key) = &ws.api_key {
-            if !key.is_empty() {
-                tool_env.insert("BRAVE_API_KEY".to_string(), key.clone());
-            }
-        }
-    }
-
-    // v1.x:`[sandbox]` 段 → AgentConfig 沙箱基线(引擎 exec headless 同口径)。
-    let sandbox_cfg = &zhuye_cfg.sandbox;
-    let sandbox_default = (sandbox_cfg.os_level.is_some()
-        || !sandbox_cfg.writable_dirs.is_empty()
-        || sandbox_cfg.allow_network)
-        .then(|| {
-            zhuye_sandbox::OsSandbox::resolve(
-                sandbox_cfg.os_level,
-                sandbox_cfg.writable_dirs.clone(),
-                sandbox_cfg.allow_network,
-            )
-            .enabled
-        });
-    let sandbox_writable = sandbox_cfg.writable_dirs.clone();
-    let sandbox_network = sandbox_cfg.allow_network.then_some(true);
+    let tool_env = build_tool_env(&zhuye_cfg);
+    let (sandbox_default, sandbox_writable, sandbox_network) =
+        resolve_sandbox_baseline(&zhuye_cfg.sandbox);
     if let Some(on) = sandbox_default {
         tracing::info!(
             enabled = on,
-            writable_dirs = sandbox_cfg.writable_dirs.len(),
-            allow_network = sandbox_cfg.allow_network,
+            writable_dirs = sandbox_writable.len(),
+            allow_network = sandbox_network.unwrap_or(false),
             "[sandbox] resolved → AgentConfig.sandbox_default (env 优先)"
         );
     }
 
-    // 6. AgentConfig + AgentThread(注入 sanitizer + hook engine)。
-    //注:复杂度/fallback/models.dev 刷新已收归 `ModelRoutingPlugin`(bootstrap_plugins_v2 挂载)。
-    let initial_mode = if args.plan_mode {
-        zhuye_protocol::PermissionMode::Plan
-    } else if args.full_auto {
-        zhuye_protocol::PermissionMode::Bubble
-    } else {
-        zhuye_protocol::PermissionMode::Auto
-    };
+    // 6. AgentConfig + AgentThread。
+    let initial_mode = resolve_initial_permission_mode(args);
     let cfg = {
         let mut c = AgentConfig::new(model.clone(), workspace.clone())
             .with_approvals(true)
@@ -506,24 +549,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
             .with_session_id(session_id)
             .with_context_window_overrides(zhuye_cfg.effective_context_window_overrides(&model))
             .with_compact_main_prefix_slot(compact_prefix_slot);
-        // M2:resume 路径的历史预载(非 resume 时为空 Vec,no-op)。
         if !prior_messages.is_empty() {
             c = c.with_preload_messages(prior_messages.clone());
         }
-        // Prompt Snapshot 恢复：快照模型与当前一致时复用，跨重启保持系统前缀缓存不失效。
-        if let Some((snap_model, snap_system)) = &prompt_snapshot
-            && *snap_model == model
-        {
-            c.prompt_snapshot
-                .write()
-                .replace(zhuye_core::config::PromptSnapshotSlot {
-                    model: snap_model.clone(),
-                    system_json: snap_system.clone(),
-                    generation: c.current_cache_generation(),
-                    mutable_memory: String::new(),
-                    mutable_persona: String::new(),
-                });
-        }
+        restore_prompt_snapshot_if_matching(&mut c, &model, prompt_snapshot.as_ref());
         *c.recovered_tool_executions.lock() = unsettled_tools;
         if let Some(resolver) = permission_resolver {
             c = c.with_permission_resolver(resolver);
@@ -533,7 +562,6 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         c.prompt_guard = prompt_guard.clone();
         c.guard_stats = guard_stats.clone();
         c.tool_defer_enabled = gates.tool_defer;
-        // side-channel driver(`/side` / `/btw` / autopilot 旁路复用主会话安全边界)。
         let side_channel_driver = zhuye_core::side_channel::SideChannelDriver::new_with_context(
             zhuye_core::side_channel::SideChannelRegistry::new(),
             c.workspace.clone(),
@@ -563,7 +591,6 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     };
     factory.set_parent_config(cfg.clone());
     let goal_slot = cfg.goal.clone();
-    // registry / tools / hook_engine clone：AgentThread 与热重载共享句柄。
     let thread = Arc::new(AgentThread::new(
         cfg,
         registry.clone(),
@@ -572,7 +599,6 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         Some(hook_engine.clone()),
     ));
 
-    // Activity 审计(WP12):事件沉淀到 `~/.zhuye/activity/activity.jsonl`。
     if zhuye_cfg
         .telemetry
         .as_ref()
@@ -583,11 +609,10 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         tokio::spawn(zhuye_telemetry::pump_events(logger, rx));
     }
 
-    // 内置 cron 工具 + 会话 cron 调度器 / autopilot 调度 driver。
     spawn_cron_driver(&tools, &thread, session_id, cancel.clone());
     spawn_autopilot_driver(&thread, cancel.clone());
 
-    // 7. 内置 hooks:PlanModeGate + AGENTS.md 首轮注入 + 跨会话笔记召回 + read_before_edit。
+    // 7. 内置 hooks。
     thread.register_hook(PlanModeGate::default_mode());
     if zhuye_cfg.active.agents_md.unwrap_or(true) {
         let user_data_dir = zhuye_config::data_path_or_relative(&[]);
@@ -618,62 +643,48 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         tracing::info!("tui started with --full-auto (Bubble mode)");
     }
 
-    // 9. MCP / LSP bootstrap(失败仅 warn,不阻塞主流程);生命周期事件经
-    // lifecycle channel 进 TUI 事件循环(/mcp overlay 与 Notice 行)。
+    // 9. MCP / LSP bootstrap（未挂载外部 MCP 时仅构造一份空管理器供资源/插件双侧共用）。
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::channel::<zhuye_protocol::Event>(64);
     let mcp_manager = bootstrap_mcp(&zhuye_cfg, lifecycle_tx.clone(), tools.clone()).await;
-    // v1.x:保留 LSP 连接管理器 —— `/lsp` 用它读诊断注册表(此前被丢弃,
-    // publishDiagnostics 缓存的数据永远拿不到)。
     let lsp_manager = bootstrap_lsp(
         &zhuye_cfg,
         lifecycle_tx.clone(),
         tools.clone(),
-        // lsp 门控插件粗粒度开关(上游 8da90e5,与 exec 同口径):显式禁用
-        // 即整体关闭(工具不注册、server 不启动);`[lsp_servers]` config
-        // 激活语义不变,插件启用无独立效果。
         zhuye_cfg.plugins.is_disabled("lsp"),
     )
     .await;
 
-    // MCP 资源 / Prompts 读取工具(与 exec 对齐;MCP 未启用时挂空
-    // manager,工具自身对空列表返回友好结果)。v1.6 补 Prompts 原语。
-    let mcp_for_resources = mcp_manager.clone().unwrap_or_else(|| {
+    let mcp_or_empty = mcp_manager.clone().unwrap_or_else(|| {
         let (tx, _rx) = tokio::sync::mpsc::channel::<zhuye_mcp::McpLifecycleEvent>(16);
         Arc::new(zhuye_mcp::McpConnectionManager::new(tx))
     });
     tools.register(Arc::new(zhuye_mcp::ListMcpResourcesTool::new(
-        mcp_for_resources.clone(),
+        mcp_or_empty.clone(),
     )));
     tools.register(Arc::new(zhuye_mcp::ReadMcpResourceTool::new(
-        mcp_for_resources.clone(),
+        mcp_or_empty.clone(),
     )));
     tools.register(Arc::new(zhuye_mcp::ListMcpPromptsTool::new(
-        mcp_for_resources.clone(),
+        mcp_or_empty.clone(),
     )));
     tools.register(Arc::new(zhuye_mcp::GetMcpPromptTool::new(
-        mcp_for_resources,
+        mcp_or_empty.clone(),
     )));
 
-    // 9.5 Plugin v2 挂载(对齐 headless `bootstrap_plugins_v2`):
-    // 挂载磁盘插件 + 原生 RuntimePlugin(`model-routing`),再挂载用户级 slash 命令目录。
-    let mcp_for_plugins = mcp_manager.clone().unwrap_or_else(|| {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<zhuye_mcp::McpLifecycleEvent>(16);
-        Arc::new(zhuye_mcp::McpConnectionManager::new(tx))
-    });
+    // 9.5 Plugin v2 挂载。
     let model_routing_plugin: Arc<dyn zhuye_plugin::RuntimePlugin> =
         Arc::new(zhuye_model_routing::ModelRoutingPlugin::from_zhuye_config(
             &zhuye_cfg,
             Some(&model),
             quota_tracker,
         ));
-    // v1.x background-watch: 注册 background_wait / background_kill 与空闲自动唤醒策略。
     let bg_watch_plugin: Arc<dyn zhuye_plugin::RuntimePlugin> = Arc::new(
         zhuye_plugin::BackgroundWatchPlugin::with_policy(thread.background_watch_policy()),
     );
     let plugin_runtime = zhuye_plugin::runtime::bootstrap_plugins_v2(
         tools.clone(),
         thread.hook_engine(),
-        mcp_for_plugins,
+        mcp_or_empty,
         skills_for_plugins,
         factory.clone(),
         zhuye_plugin::runtime::PluginBootstrapOptions {
@@ -688,7 +699,6 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         },
     )
     .await;
-    // 用户级 slash 命令目录(workspace + 用户级),与 plugin 命令同表共存。
     let user_cmd_dirs = vec![
         workspace.join(".zhuye").join("commands"),
         zhuye_config::data_path_or_relative(&["commands"]),
@@ -703,7 +713,6 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
         tracing::info!(count = user_cmds, "user slash commands mounted");
     }
 
-    // goal-queue 门控插件 + 后台定期记忆整理任务。
     wire_goal_queue_plugin(
         &plugin_enabled_ids,
         &plugin_disabled_ids,
@@ -715,29 +724,24 @@ async fn bootstrap_and_run(args: TuiArgs) -> Result<()> {
     );
     spawn_memory_consolidation_task(&workspace, "default", cancel.clone());
 
-    // 10. 进入 ZhuYe 风格的 TUI 主循环，接入 agent thread。
-    crate::tui::run_async(
-        args,
-        thread,
-        TuiRuntimeHandles {
-            lifecycle_rx,
-            cancel,
-            persistent_permissions,
-            registry,
-            config: zhuye_cfg,
-            prior_messages,
-            plugin_runtime,
-            lsp_manager,
-            smart_switch,
-            mcp_manager,
-            factory,
-            tools,
-            hook_engine,
-            lifecycle_tx,
-            unsettled_inputs: unsettled_inputs.len(),
-        },
-    )
-    .await
+    let handles = TuiRuntimeHandles {
+        lifecycle_rx,
+        cancel,
+        persistent_permissions,
+        registry,
+        config: zhuye_cfg,
+        prior_messages,
+        plugin_runtime,
+        lsp_manager,
+        smart_switch,
+        mcp_manager,
+        factory,
+        tools,
+        hook_engine,
+        lifecycle_tx,
+        unsettled_inputs: unsettled_inputs.len(),
+    };
+    Ok((thread, handles))
 }
 
 /// M2:resume 三选一解析(`--resume <id>` / `-c` / `-r N`)。
@@ -756,4 +760,190 @@ fn resolve_resume_target(args: &TuiArgs) -> Result<Option<zhuye_protocol::Thread
         return Ok(Some(tid));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_initial_permission_mode_respects_flags() {
+        assert_eq!(
+            resolve_initial_permission_mode(&TuiArgs::default()),
+            zhuye_protocol::PermissionMode::Auto
+        );
+        assert_eq!(
+            resolve_initial_permission_mode(&TuiArgs {
+                plan_mode: true,
+                ..Default::default()
+            }),
+            zhuye_protocol::PermissionMode::Plan
+        );
+        assert_eq!(
+            resolve_initial_permission_mode(&TuiArgs {
+                full_auto: true,
+                ..Default::default()
+            }),
+            zhuye_protocol::PermissionMode::Bubble
+        );
+    }
+
+    #[test]
+    fn resolve_workspace_detects_root_only_when_auto_root_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("nested").join("dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+
+        assert_eq!(
+            resolve_workspace(&TuiArgs::default(), sub.clone()),
+            sub,
+            "关闭 --auto-root 时应保留原始 cwd"
+        );
+        assert_eq!(
+            resolve_workspace(
+                &TuiArgs {
+                    auto_root: true,
+                    ..Default::default()
+                },
+                sub
+            ),
+            dir.path(),
+            "启用 --auto-root 时应向上发现 git 根"
+        );
+    }
+
+    #[test]
+    fn build_tool_env_extracts_web_search_key_when_non_empty() {
+        let mut cfg = zhuye_config::ZhuyeConfig::default();
+        assert!(build_tool_env(&cfg).is_empty());
+
+        cfg.web_search = Some(zhuye_config::schema::WebSearchSection {
+            api_key: Some(String::new()),
+        });
+        assert!(build_tool_env(&cfg).is_empty());
+
+        cfg.web_search = Some(zhuye_config::schema::WebSearchSection {
+            api_key: Some("brave-secret".into()),
+        });
+        assert_eq!(
+            build_tool_env(&cfg)
+                .get("BRAVE_API_KEY")
+                .map(String::as_str),
+            Some("brave-secret")
+        );
+    }
+
+    #[test]
+    fn resolve_sandbox_baseline_reflects_configured_fields() {
+        let mut sec = zhuye_config::SandboxSection::default();
+        assert_eq!(resolve_sandbox_baseline(&sec), (None, Vec::new(), None));
+
+        sec.writable_dirs = vec![PathBuf::from("/tmp/w")];
+        sec.allow_network = true;
+        let (enabled, dirs, net) = resolve_sandbox_baseline(&sec);
+        assert!(enabled.is_some());
+        assert_eq!(dirs, vec![PathBuf::from("/tmp/w")]);
+        assert_eq!(net, Some(true));
+    }
+
+    #[test]
+    fn build_hook_engine_applies_verify_hooks_plugin_gate() {
+        let hooks = zhuye_config::HooksSection::default();
+        let base_engine = build_hook_engine(&hooks, &[], &[]);
+        let enabled_engine = build_hook_engine(&hooks, &["verify-hooks".to_string()], &[]);
+        assert!(
+            enabled_engine.hook_names().len() >= base_engine.hook_names().len(),
+            "启用 verify-hooks 后应注入内置验证 hooks"
+        );
+    }
+
+    #[test]
+    fn build_tool_registry_and_prompt_snapshot_helper_work() {
+        let cfg = zhuye_config::ZhuyeConfig::default();
+        let BuiltToolRegistry { tools, gates, .. } =
+            build_tool_registry(&cfg, &[], &["web-search".to_string()]);
+        assert!(!gates.web_search);
+        assert!(tools.get("PlanWrite").is_some(), "PlanWrite 必须注册");
+        assert!(tools.get("EnterPlanMode").is_some());
+        assert!(tools.get("ExitPlanMode").is_some());
+
+        let mut agent_cfg = AgentConfig::new("mock/mock-1", PathBuf::from("."));
+        let snap_val = serde_json::json!({ "role": "system" });
+        restore_prompt_snapshot_if_matching(
+            &mut agent_cfg,
+            "mock/mock-1",
+            Some(&("other/model".into(), snap_val.clone())),
+        );
+        assert!(agent_cfg.prompt_snapshot.read().is_none());
+
+        restore_prompt_snapshot_if_matching(
+            &mut agent_cfg,
+            "mock/mock-1",
+            Some(&("mock/mock-1".into(), snap_val.clone())),
+        );
+        assert_eq!(
+            agent_cfg
+                .prompt_snapshot
+                .read()
+                .as_ref()
+                .map(|s| &s.system_json),
+            Some(&snap_val)
+        );
+    }
+
+    #[tokio::test]
+    async fn assemble_runtime_integrates_planwrite_trio_gates_shared_approval_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = zhuye_config::ZhuyeConfig {
+            model_group: vec![zhuye_config::ModelGroupSection {
+                id: "mock".into(),
+                endpoint: "mock".into(),
+                model: Some("mock-1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        cfg.active.group = Some("mock".into());
+        cfg.plugins.disabled_plugins = vec!["web-search".into()];
+        let args = TuiArgs {
+            plan_mode: true,
+            ephemeral_tasks: true,
+            ephemeral_teams: true,
+            ..Default::default()
+        };
+
+        let (thread, handles) = assemble_runtime(&args, cfg, dir.path().to_path_buf())
+            .await
+            .expect("assemble_runtime 非 PTY 集成装配应成功");
+
+        // 1. PlanWrite 三件套必存在 + 门控禁用工具未注册。
+        assert!(handles.tools.get("EnterPlanMode").is_some());
+        assert!(handles.tools.get("ExitPlanMode").is_some());
+        assert!(handles.tools.get("PlanWrite").is_some());
+        assert!(
+            handles.tools.get("WebSearch").is_none(),
+            "禁用 web-search 插件后不应注册 WebSearch"
+        );
+
+        // 2. 父子共享同一个 ApprovalContext 实例 + 初始 Plan 模式生效。
+        assert!(Arc::ptr_eq(
+            &thread.config().approval_context.session_allow,
+            &handles.factory.approval_context().session_allow,
+        ));
+        assert_eq!(
+            thread.config().permission_mode(),
+            zhuye_protocol::PermissionMode::Plan
+        );
+
+        // 3. side-channel driver 已装配，且 cancel 令牌向 AgentConfig 级联。
+        assert!(thread.config().side_channel_driver.is_some());
+        let child_token = thread.config().cancel.child_token();
+        assert!(!child_token.is_cancelled());
+        handles.cancel.cancel();
+        assert!(
+            child_token.is_cancelled(),
+            "handles.cancel 须级联取消子令牌"
+        );
+    }
 }

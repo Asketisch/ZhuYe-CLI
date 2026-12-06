@@ -9,6 +9,9 @@ use ratatui::text::{Line, Span};
 
 use crate::adapter::McpServerView;
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = "MCP Server Status";
+
 /// 由连接态快照生成 MCP overlay 内容(供 TranscriptPager 使用)。
 ///
 /// 快照为空(尚未收到任何生命周期事件)时明确告知「未连接任何 MCP 服务器」,
@@ -17,7 +20,7 @@ pub fn load_mcp_status(servers: &[McpServerView]) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     lines.push(Line::from(Span::styled(
-        "MCP Server Status",
+        OVERLAY_TITLE,
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),

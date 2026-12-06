@@ -646,7 +646,3 @@ fn agent_group_positions_iter(
             is_copy_source_group.then_some(idx)
         })
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

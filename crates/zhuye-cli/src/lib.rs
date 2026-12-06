@@ -28,6 +28,7 @@ mod events;
 mod history_render;
 mod logging;
 mod picker;
+pub mod slash;
 mod term;
 mod tui;
 mod tui_core;
@@ -50,53 +51,6 @@ pub mod resume;
 pub mod shell_command;
 pub mod utils;
 
-// ── restructure 垫片 ──
-// 原 src 根 `utils_*.rs` 已归入 `src/utils/`;旧路径经再导出保持兼容,
-// 属临时物,待 tui_core / 根文件引用全部迁往 `crate::utils::` 新路径后移除。
-pub use utils::absolute_path as utils_absolute_path;
-pub use utils::approval_presets as utils_approval_presets;
-pub use utils::cli as utils_cli;
-pub use utils::elapsed as utils_elapsed;
-pub use utils::fuzzy_match as utils_fuzzy_match;
-pub use utils::oss as utils_oss;
-pub use utils::path as utils_path;
-pub use utils::path_uri as utils_path_uri;
-pub use utils::plugins as utils_plugins;
-pub use utils::sandbox_summary as utils_sandbox_summary;
-pub use utils::sleep_inhibitor as utils_sleep_inhibitor;
-pub use utils::string as utils_string;
-
-// 原 src 根 `zhuye_*` crate 桩 19 个已归入 `src/crate_stubs/`;旧路径
-// `crate::<name>` / `zhuye_cli::<name>` 经再导出保持兼容(临时垫片,
-// 引用迁往 `crate::crate_stubs::` 后移除)。
-// v0.1.8-develop 接线:/checkpoint 的 git 实现收编进 submodule 的 zhuye-git
-// crate,本仓库删除 git_checkpoint / branch_summary / git_action_directives
-// 三份本地实现(git_utils 现为桩)。
-pub use crate_stubs::{
-    arg0, cloud_config, connectors, core_plugins, exec_server, features, feedback, file_search,
-    git_utils, login, mcp, message_history, model_provider, model_provider_info, models_manager,
-    otel, plugin, rollout, state,
-};
-
-// 原 src 根 `tui_compat.rs` / `random_range_compat.rs` 已归入 `src/compat/`;
-// 旧路径经再导出保持兼容(临时垫片,引用迁往 `crate::compat::` 后移除)。
-pub use compat::{random_range_compat, tui_compat};
-
-// 原 src 根终端基础设施 5 个已归入 `src/term/`;旧路径 `crate::<name>` 经
-// 再导出保持兼容(临时垫片,引用迁往 `crate::term::` 后移除)。四个原本私有
-// 的模块(keymap / terminal / terminal_probe / viewport)用 crate 内 `use`
-// 保可见性不变,theme 原为 pub mod,仍 pub use 对外导出。
-pub use term::theme;
-use term::{keymap, terminal, terminal_probe, viewport};
-
-// 原 src 根人读渲染/overlay 视图 9 个已归入 `src/views/`(原均为私有
-// mod);旧路径 `crate::<name>` 经 crate 内 use 保持兼容(临时垫片,
-// 引用迁往 `crate::views::` 后移除)。
-use views::{
-    approval_scope, goal_state_view, model_list, routing_status, split_view, tasks_pager,
-    todo_view, tool_args, transcript_pager,
-};
-
 use clap::Args;
 
 pub use adapter::{UiEvent, UiEventKind, UiHistoryItem};
@@ -107,6 +61,15 @@ pub use tui_core::live_wrap::{Row, RowBuilder, take_prefix_by_width};
 pub use tui_core::markdown_render::render_markdown_text;
 pub use tui_core::public_widgets::composer_input::{ComposerAction, ComposerInput};
 pub use tui_core::wrapping::RtOptions;
+
+/// 输出全量 slash 命令注册表与 picker 清单的权威 JSON（供 `--dump-slash-registry` 自审调用）。
+pub fn dump_slash_registry_json() -> String {
+    serde_json::json!({
+        "commands": slash::dump_command_specs(),
+        "pickers": picker::PICKER_MANIFEST,
+    })
+    .to_string()
+}
 
 #[derive(Debug, Default, Args)]
 #[group(multiple = false, required = false)]

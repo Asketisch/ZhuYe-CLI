@@ -100,37 +100,37 @@
 
 五类结局(实测于 release 二进制):
 
-| 类别 | 行数 | 运行时表现 | 断言 |
+| 类别 | 行数(macOS 视口) | 运行时表现 | 断言 |
 |---|---|---|---|
-| `wired` | 32 | 有真实行为 | 屏幕出现指定文本 |
-| `placeholder` | 30 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
-| `unrecognized` | 17 | 命令未被识别,提交被静默吞掉 | 输入留在框内 + **无任何 notice** |
-| `panel` | 9 | 打开弹层 | 面板标题出现 |
+| `wired` | 42(对应 40 条命令) | 有真实行为 | 屏幕出现指定文本(且不含占位提示) |
+| `placeholder` | 13 | 命令被识别,但本构建未接线 | `⚠ /<cmd>: 此命令在当前构建中尚未接入分发` |
+| `unrecognized` | 5 | 命令未被识别,提交被拒收并给出 Notice | 屏幕出现 `Unrecognized command '/<cmd>'` + 原文留在框内(D2 已修) |
+| `panel` | 17 | 打开弹层 | 面板标题出现 |
 | `exit` | 2 | 退出 TUI | 退出码 0 |
 
-另有 11 条独立用例:命令弹窗列出 / 过滤 / 未知命令静默拒绝 /
-`/prompt` 选择器可选层存默认 / `/mode` 切权限模式 / 含 `/` 的名字
-不按命令解析 / 行首空格的两种结局 / `/compact <focus>` 附加聚焦指示 /
+另有 11 条独立用例:命令弹窗列出 / 过滤 / 未知命令拒收 Notice 与保草稿(D2 已修)/
+`/prompt` 选择器可选层存默认 / `/mode` 切权限模式 / 含 `/` 的名字不按命令解析 /
+行首空格两项校验(含 Q2b 收严 `/clear` 按普通文本提交)/ `/compact <focus>` 附加聚焦指示 /
 `/status` 展示 `routing: model-routing=… · smart-switch=… · coordinator=…` 与 `background: watch=… · active=…` 摘要 /
 `/side <message>` 旁路启动与完成通知(不伪造主线程 User 对话条目)。
 
-**关键机制(测试必须知道,否则会写错断言)**:
+**关键机制(Phase 3b 单一事实源 + 死命令转正后)**:
 
-1. **两条分发通道**。composer 敲下的命令名命中
-   `is_legacy_passthrough_slash` 白名单(`help ? tasks agents cost
-   exit-plan exitplan mode effort ref rm-session split`)→ 原样提交走
-   `history_render::dispatch_slash`;否则命中可见的 `SlashCommand`
-   枚举 → 走 `tui/mod.rs` 的 `dispatch_slash_command`。
-2. **枚举通道只实现了部分命令**。其余落到兜底文案
-   「`/<cmd>: 此命令在当前构建中尚未接入分发`」。
-3. **两条通道的行为不一致**。例:`/mode` 在 legacy 通道真切权限模式;
-   `/model` 在枚举通道真切模型(`switched to '…'`),在 legacy 通道才
-   校验 registry。
-4. **不可见命令 = 未识别**。feature 门控隐藏的命令(`/apps` `/rollout`
-   `/test-approval` `/setup-default-sandbox` `/sandbox-add-read-dir`)
-   与 legacy 死代码臂(`/version` `/doctor` `/history` `/files` `/branch`
-   `/image` `/img` `/checkpoint` `/traces` `/think` `/thinking` `/retry`)
-   都在 composer 层被拒收,输入留在框里。
+1. **单一事实源注册表 + 唯一解析与执行边界**。全部 77 条独立命令(含别名共 87 个字面量；
+   原 `/ref` 与 `/rm-session` 已合并为 `/mention` 与 `/delete` 的别名)声明于
+   `crates/zhuye-cli/src/slash/registry.rs::SLASH_REGISTRY`,经 `parse_slash` 唯一解析、
+   由 `tui/slash_exec.rs::execute_slash` 单一穷举执行。
+2. **D 类 10 条历史实现命令与 S6 命令全面转正**。`/version` `/doctor` `/history` `/files`
+   `/branch` `/image` `/img` `/checkpoint` `/traces` `/think` `/thinking` `/retry` 与 S6 的
+   `/ide` `/keymap` `/skills` `/mcp` `/review` `/rename` `/new` `/archive` `/delete` `/resume`
+   `/fork` `/init` `/copy` `/raw` `/mention` `/statusline` `/theme` `/personality` 已全部接线;
+   仅余 13 条明确未实现的选项为 `CommandStatus::Unimplemented`(输出 `尚未接入分发`),
+   5 条平台/特性门控隐藏命令(`/apps` `/rollout` `/test-approval` `/setup-default-sandbox`
+   `/sandbox-add-read-dir`,Linux 上另含 `/app`)落 `unrecognized` 拒收。
+3. **跨 OS 可见性与 `/model` 防假绿**。`/app` 按 `macos_or_windows` 门控(Linux 为 `unrecognized`);
+   `/model` 无参真实尝试拉取模型清单(mock 无端点→如实报错 `/model: 无法获取 provider …`,不再占位假绿)。
+4. **未知命令 = 拒收 Notice**。feature/平台隐藏或未识别命令均在 composer 拒收、保留草稿并经
+   `ComposerInput::take_notices` 发出 `Unrecognized command` Notice(D2 已修)。
 
 ### O 组 弹层 / 浮层(`test_overlay.py`)
 
@@ -146,7 +146,7 @@
 | O8 | `/clear` 二次确认 | `Clear scrollback?` → `Clear cancelled.` |
 | O9 | `/rm-session` 二次确认 | `Permanently delete current session files and exit?` |
 | O10 | overlay 遮蔽全局键 | overlay 打开时 Ctrl+T 不生效 |
-| O11 | 9 条未接线弹层保持不可达 | 标题**不**出现 |
+| O11 | Phase 3b 9 个新增可达弹层 + `/new`/`/rename`/`/fork` | 打开对应标题 + D5 导航键(`j`/`k`/`down`/`Tab`)不穿透 composer + `仅当前会话生效` 诚实提示 + `Esc` 关闭 |
 | O12 | 鼠标序列无副作用 | SGR/X10 鼠标序列注入后:进程存活、无 panic、composer 完好、无弹层打开 |
 
 > O11 / O12 是**反向门禁**:Image / Keymap / Statusline / Theme / Checkpoint /
@@ -432,13 +432,14 @@
 
 ## 5. 已知产品限制(测试断言当前行为,防退化)
 
-- **大部分 slash 命令未接线**:枚举通道的 `dispatch_slash_command` 只实现了
-  少数命令,其余落到「尚未接入分发」兜底(30 条,另有 `/skills` / `/hooks`
-  输出独立「未接入」文案)。这是**当前构建的真实状态**,不是测试缺陷。
-- **9 个弹层运行时不可达**(O11):渲染代码 + Rust 单测都在,但命令到不了。
-- **`/theme` `/keymap` `/statusline` 等的配置持久化是桩**
-  (`tui_core/legacy_core.rs:362-372` 的 `ConfigEditsBuilder`):`/theme` 的
-  apply 只回写内存态并提示「display only」。
+- **尚余 13 条占位 slash 命令**:`/experimental` `/approve` `/memories` `/import` `/app`
+  `/agent` `/debug-config` `/title` `/pets` `/pet` `/logout` `/feedback` `/debug-m-drop`
+  `/debug-m-update` 在当前构建尚未接入分发(统一回显「尚未接入分发」);其余 S6 与 D 类
+  命令均已在 Phase 3b 转正接线。
+- **9 个新增弹层已全面接线可达**(O11 已转为正向打开 + D5 吞键 + `Esc` 关闭验证;
+  `/fork` 有历史后亦可直接打开选择器)。
+- **`/theme` `/keymap` `/statusline` 配置持久化仍为内存会话态**
+  (只回写内存态并提示「仅当前会话生效，display only」，Phase 3b 不假写盘)。
 - **feature flag 恒全关**(`crate_stubs/features.rs:22-31`):17 个 flag 的
   `is_enabled` 恒 `false`,且**没有任何切换途径**(不读 config / env / CLI)。
 - **`crate_stubs/` 桩族(`login.rs` / `cloud_config.rs` / `models_manager.rs` /
@@ -449,9 +450,10 @@
 - **鼠标支持为 opt-in**(F49,`ZHUYE_TUI_MOUSE` / `[tui] mouse` 配置,默认
   关):开启后滚轮/点击事件经 `handle_event` 消费;默认态鼠标序列无副作用
   (O12 反向门禁锁定)。正向交互用例未设(哑 pty 无法开启捕获后仍可靠注入)。
-- **行首空格不阻止已知命令被解析**:`validate_submission` 的
-  `input_starts_with_space` 只影响「未知命令」的拦截;legacy 通道的
-  `dispatch_slash` 入口做了 `trim()`,所以 `" /clear"` 仍会弹二次确认。
+- **行首空格严格不解析命令(Q2b 收严)**:原 legacy 通道 `trim()` 导致的
+  `" /clear"` 被误解析为命令问题已修复;`parse_slash` 与 composer 统一禁止对前导空白做
+  命令解析,行首含空格(包括 `" /clear"`、`" /not-a-real-command"`)一律按普通用户输入提交
+  (`test_slash.py` S7/S8、live F35/F36 同步锁定)。
 - **`/prompt`** 打开提示词选择器，支持键盘选择、保存默认及 `list` / `reload` / `default` / `auto` / `use` 命令。
 - **`--resume` 只认完整 UUID**:3 字符或 8 字符前缀都报 `invalid thread id
   … invalid length`;前缀解析只在 headless `session show` 里有(W7 锁定)。
@@ -479,10 +481,10 @@
 | # | 缺陷 | 证据 | 状态 |
 |---|---|---|---|
 | D1 | **`session show` 对真实会话的消息预览恒为空**:`preview_message_body` 只认 `content` 为字符串 / `{text}` 对象,认不出 v1.2 起的 **ContentBlock 数组**形态 —— 而那正是引擎的实际落盘形态 | `crates/zhuye-cli/src/cli/session.rs:686`(修复前) | **已修**(`crates/zhuye-cli/src/cli/session.rs:686-713` + 4 条单测)。同款缺陷在 submodule `zhuye-cli` 亦存在,未同步修复 |
-| D2 | **未知 slash 命令的拒绝提示被丢弃**:`chat_composer.rs:2801-2806` 发出的 `AppEvent::InsertHistoryCell("Unrecognized command '/x'")` 没有消费方(`ComposerInput::handle_app_events` 只处理 `StartFileSearch`),`src/tui/mod.rs` 也从不调 `take_app_events` | `tui_core/public_widgets/composer_input.rs:483-493` | 未修(记录)。用户只看到「输入还在框里、没发出去」 |
-| D3 | **`TurnAborted` 与 `TurnComplete` 折叠**:协议两者都映射 `UiEventKind::TurnCompleted`,屏幕无法区分「正常结束」与「被 Esc/Ctrl-C 中断」 | `tui/conversion.rs:56-57` | 未修(记录)。只能靠中断瞬间的 `⏹ 已发送中断请求…` notice 间接区分 |
+| D2 | ~~**未知 slash 命令的拒绝提示被丢弃**~~:`chat_composer.rs` 发出的 `AppEvent::InsertHistoryCell("Unrecognized command '/x'")` 曾被 `ComposerInput::handle_app_events` 丢弃,主循环也从未提取提示 | `tui_core/public_widgets/composer_input.rs`、`tui/key_router.rs` | **已修**:新增 `ComposerInput::take_notices()` 排空内部 info cell 并由 `flush_composer_notices` 注入主历史 Notice(`test_slash.py` S1/S2 与 live F31 已转为验证 Notice 提示) |
+| D3 | ~~**`TurnAborted` 与 `TurnComplete` 折叠**~~:协议两者曾都映射 `UiEventKind::TurnCompleted`,屏幕无法区分「正常结束」与「被 Esc/Ctrl-C 中断」,且遗漏清理 `plan_approval`/`plan_enter_request` | `tui/conversion.rs`、`adapter.rs` | **已修**:拆出独立 `UiEventKind::TurnAborted { reason }`,写明显区别于正常结束的 `⏹ 回合已中止` Notice 并调用 `PendingInteractions::clear_on_turn_aborted()` 清理全部五类挂起交互(`conversion.rs` + `adapter.rs` 单测回归) |
 | D4 | **5 个协议事件被静默丢弃**:`ToolExecutionRequest` / `ShutdownComplete` / `PermissionBubble` / `CollabMessage` / `McpToolInvoked` 在 `convert_event` 里返回 `None`,屏幕无任何痕迹(`ConfigReloaded` 与 `Routing` 此后已接线为 Notice / 事件臂;另有 `SideChannelStatus` :238、`TaskBudgetSnapshot` :332、`SubmissionClosed` :377 属查询应答 / 遥测 / serve 专用有意忽略,均不在本条) | `tui/conversion.rs:294, 321` | 未修(记录) |
-| D5 | **picker 的 `Nop` 键位不吞键**:在 image/keymap/statusline/theme/skills_hub 里按 `j`/`k` 既移动选择又往 composer 输入框打字;keymap / skills_hub / statusline 的 `Enter` 也是 `Nop`(会提交草稿) | `tui/mod.rs:3122, 3208, 3249, 3265, 3300, 3316, 3332, 3376` | 未修(记录)。本套件一律用 `Esc` 关闭弹层以规避 |
+| D5 | ~~**picker 的 `Nop` 键位不吞键**~~:在 image/keymap/statusline/theme/skills_hub 等 picker 里按 `j`/`k`/`Enter` 会穿透进 composer 且裸 `Tab` 劫持 `statusline_picker` | `tui/key_router.rs` | **已修**:重构为严格五层路由,`LocalOverlay` 先于裸 `Tab` 且全部居中 picker 在 `Action::Nop` 时统一 `return Ok(false)` 吞键(`key_router.rs` 覆盖 8 个 picker 与 `statusline_picker` `Tab` 的直接 Rust 单测全绿) |
 | D6 | **`ZHUYE_TUI_UPDATE_CHECK` 无人读取**:旧 harness 设它以屏蔽启动期更新探测,但本 fork 的 `update_action.rs:29-33` 恒返回 `None` | `crates/zhuye-cli/src/tui_core/update_action.rs:29-33` | 未修(记录)。无害,但属残留 |
 | D7 | **mock provider 一次提交触发多次模型调用**:实测 4 次,导致脚本行与最终落盘的 assistant 消息不是一一对应 | `zhuye-agent/crates/abilities/zhuye-llm/src/providers/mock.rs:291` | 引擎侧行为,记录 |
 | D8 | **`Ctrl+Shift+D` 快捷键在真实终端不可达**:终端无法区分 Ctrl+D 与 Ctrl+Shift+D(同为字节 `0x04`),crossterm 把 `0x04` 解析成 `Char('d') + CONTROL`(**不带 SHIFT**),而 `keymap.rs` 的 `OpenDiff` 分支要求 `CONTROL|SHIFT` —— 该分支永远命中不了,实际落到 `Ctrl+D → Exit` | `crates/zhuye-cli/src/term/keymap.rs:88-94`(要求 SHIFT)vs `:60-65`(Ctrl+D 排除 SHIFT);实测见 `test_overlay.py::test_ctrl_shift_d_is_unreachable_from_a_terminal` | 未修(记录)。diff overlay 的实际入口只有 `/diff` |
@@ -504,7 +506,7 @@
 | 文件 | 规模 |
 |---|---|
 | `functional/test_slash.py` | 101 条(90 行命令矩阵覆盖 87 条命令 + 11 条独立用例,含 S9 `/compact <focus>`、S10 `/status` routing 与 S11 `/side` 旁路) |
-| `functional/test_overlay.py` | 20 条(10 条可达弹层 + 9 条不可达弹层反向门禁 + 1 条鼠标反向门禁) |
+| `functional/test_overlay.py` | 23 条(10 条可达弹层 + 11 条 Phase 3b 转正弹层 + 1 条 `/fork` 历史选择器 + 1 条鼠标反向门禁) |
 | `functional/test_boot.py` | 17 条(含 2 条全屏模式 + 3 条 model 解析 + B16 `--full-auto`) |
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
 | `functional/test_turn.py` | 19 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`) |
@@ -517,7 +519,7 @@
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 9 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **263 条** |
+| **能力覆盖层合计** | **266 条** |
 | `rust/cli_core.sh` | 77 断言(含退出码;含 F19 preference 与 `--full-auto` 参数面) |
 | `rust/cli_modules.sh` | 56 断言(含退出码) |
 | `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
@@ -541,9 +543,7 @@
 - **终端能力分支**(kitty 图形协议 / sixel 图片 / OSC 9 通知 / 真实
   alt-screen 语义):依赖真实终端;B11/B12 只验 `ESC[?1049h/l` 序列发出。
 - **鼠标正向交互**:鼠标支持为 opt-in(F49,默认关),哑 pty 开启捕获后无法可靠注入交互事件,O12 仅锁定默认态鼠标序列无副作用的反向门禁。
-- **vendored 上游测试(约 760 条)**:受 feature `tui-upstream-tests` 门控,
-  且测的是**运行时不可达**的 `tui_core/bottom_pane` / `chatwidget` 一族,
-  不宜当作「已覆盖」。
+- **不可达上游子系统面**:`tui_core/chatwidget` / `status` / `onboarding` / `debug_config` / `pets` 等运行时不可达模块的上游测试面(原受 `tui-upstream-tests` 门控)已随清理移出编译面;活跃原语(`textarea` / `notifications` / `markdown` / `motion`)单测已并入默认 `cargo test`。
 - **LSP 诊断**:需要真实语言服务器(rust-analyzer 等)推送
   `publishDiagnostics`;`/lsp` 的空态路径有用例覆盖。
 - **分析遥测(OTLP)**:需要真实的 OTLP 端点;`[analytics]` 段的解析与

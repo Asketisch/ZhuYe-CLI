@@ -1,6 +1,6 @@
 # ── ZhuYe-CLI Makefile ──────────────────────────────────────────
 # 终端 TUI 独立仓库 —— ZhuYe 核心 crate 通过 submodule 复用。
-.PHONY: build run test test-fast test-suite test-suite-fast test-e2e-gateway test-suite-live coverage-audit release-check check check-fast watch clean gc gc-deep dist dist-dry install release help
+.PHONY: build run test test-fast test-suite test-suite-fast test-e2e-gateway test-suite-live coverage-audit release-check check check-fast check-mirror watch clean gc gc-deep dist dist-dry install release help
 
 BINARY_NAME := zhuye-cli
 
@@ -57,8 +57,9 @@ test-e2e-gateway:
 test-suite-live:
 	./tests/run_all.sh live
 
-## coverage-audit: 覆盖自审(slash 命令 × 测试矩阵的差集核对;有缺口即失败)
+## coverage-audit: 覆盖自审(先编 release 二进制以导出权威 JSON 注册表,再与测试矩阵双向差集核对)
 coverage-audit:
+	cargo build --release -p zhuye-cli --quiet --locked
 	python3 tests/tools/coverage_audit.py --strict
 
 ## release-check: 发布前全量审查(编译面 + 能力覆盖层 + 全链路网关 + 覆盖自审)
@@ -74,6 +75,10 @@ check:
 ## check-fast: 快速类型检查单个 crate(示例:make check-fast C=zhuye-cli)
 check-fast:
 	cargo check -p $(C)
+
+## check-mirror: 校验根 Cargo.toml 与 zhuye-agent submodule 镜像依赖及 lints 一致性
+check-mirror:
+	python3 scripts/check_workspace_mirror.py
 
 ## watch: 文件变更自动 check(需先 cargo install cargo-watch)
 watch:
@@ -127,6 +132,7 @@ help:
 	@echo "  release-check  - 发布前全量审查(编译面 + 能力覆盖层 + 覆盖自审)"
 	@echo "  check         - cargo check 全 workspace"
 	@echo "  check-fast    - cargo check 单 crate:make check-fast C=<crate>"
+	@echo "  check-mirror  - 校验根 Cargo.toml 与 submodule 镜像一致性"
 	@echo "  watch         - 文件变更自动 check"
 	@echo "  clean         - Remove all build artifacts"
 	@echo "  gc            - 清产物根下全部 profile 的 incremental(低痛感,不触发重编)"

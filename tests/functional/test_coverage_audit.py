@@ -1,13 +1,8 @@
-"""覆盖自审的 pytest 门禁。
+"""覆盖自审门禁（纳入默认 functional 门禁套件）。
 
-`tests/tools/coverage_audit.py` 是**机械核对**工具:从 Rust 源码解析出
-「声明了哪些 slash 命令」,与 `tests/functional/test_slash.py` 的 `MATRIX`
-逐条比对。本模块把它的结论变成 CI 门禁 —— 新增一条 slash 命令却忘了加
-用例,这里就会失败。
-
-失败时的提示指向修复方式:
-  - 补 `tests/functional/test_slash.py` 的 `MATRIX` 一行;
-  - 或在 `tests/COVERAGE.md` 的 §7「未覆盖清单」里显式登记为已知缺口。
+`tests/tools/coverage_audit.py` 直接调用已编译二进制的 `--dump-slash-registry`
+权威 JSON 并通过 AST 解析 `test_slash.py::MATRIX`，把「有人改/加/删命令却忘了
+同步矩阵或类别」变成一条自动失败的测试。
 """
 
 from __future__ import annotations
@@ -17,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "tools"))
+TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 from coverage_audit import audit  # noqa: E402
 
@@ -29,37 +25,53 @@ def report() -> dict:
 
 
 def test_no_uncovered_slash_commands(report: dict) -> None:
-    """A1 每条声明出来的 slash 命令都必须有行为级用例。"""
-    uncovered = report["uncovered"]
-    assert not uncovered, (
-        "以下 slash 命令已声明但无用例覆盖:\n  "
-        + "\n  ".join(f"/{c}" for c in uncovered)
-        + "\n\n修复:在 tests/functional/test_slash.py 的 MATRIX 补一行;"
-        " 或在 tests/COVERAGE.md §7 登记为已知缺口并在此处豁免。"
+    """所有注册表声明的 slash 命令与别名必须在 test_slash MATRIX 有用例，且无名称冲突。"""
+    assert report["duplicate_declared_literals"] == [], (
+        f"注册表存在重名或别名冲突: {report['duplicate_declared_literals']}"
+    )
+    missing = report["missing_from_matrix"]
+    assert missing == [], (
+        f"以下 slash 命令/别名已在注册表声明但 tests/functional/test_slash.py::MATRIX 未覆盖: "
+        f"{missing}。请为它们补充 MATRIX 行为断言。"
     )
 
 
-def test_matrix_covers_every_declared_command(report: dict) -> None:
-    """A2 矩阵覆盖率 100%(与 A1 同源的数值化断言,便于 CI 日志阅读)。"""
-    counts = report["counts"]
-    assert counts["declared"] > 0, "应至少解析出一条命令"
-    assert counts["covered"] == counts["declared"], (
-        f"覆盖率 {counts['covered']}/{counts['declared']} < 100%"
+def test_matrix_covers_every_declared_command_bidirectionally(report: dict) -> None:
+    """双向核对 + 语义一致性：MATRIX 无残留死命令，且每条 kind 与当前 OS 注册表语义一致。"""
+    extra = report["extra_in_matrix"]
+    assert extra == [], (
+        f"MATRIX 存在注册表未声明的残留或拼写错误命令: {extra}"
+    )
+    mismatches = report["category_mismatches"]
+    assert mismatches == [], (
+        f"MATRIX 的结局类别(kind)与权威注册表语义不一致: {mismatches}"
     )
 
 
 def test_audit_parses_all_pickers(report: dict) -> None:
-    """A3 覆盖自审能解析出全部 11 个 picker 模块(解析器没退化)。"""
-    assert len(report["picker_titles"]) == 11, (
-        f"应解析出 11 个 picker,实际 {len(report['picker_titles'])}: "
-        f"{sorted(report['picker_titles'])}"
+    """PICKER_MANIFEST 与磁盘 src/picker/*.rs 1:1 匹配且标题不含源码语法残渣。"""
+    assert len(report["pickers"]) == 11, (
+        f"picker manifest 数量异常: {len(report['pickers'])}, 期望 11"
+    )
+    assert report["missing_picker_manifest"] == [], (
+        f"以下 picker 文件未纳入 PICKER_MANIFEST: {report['missing_picker_manifest']}"
+    )
+    assert report["extra_picker_manifest"] == [], (
+        f"PICKER_MANIFEST 包含不存在的模块: {report['extra_picker_manifest']}"
+    )
+    assert report["invalid_picker_titles"] == [], (
+        f"存在无效或包含源码残渣的 picker 标题: {report['invalid_picker_titles']}"
     )
 
 
-def test_enum_command_count_is_stable(report: dict) -> None:
-    """A4 `SlashCommand` 枚举变体数量不低于基线(漏解析 = 工具坏了)。"""
-    # 枚举当前 58 个变体(含别名共 61 个命令名);留出余量只做下限断言,
-    # 具体新增命令由 A1 负责报缺口。
-    assert report["counts"]["enum"] >= 61, (
-        f"枚举命令数 {report['counts']['enum']} < 基线 61,解析器可能失效"
+def test_registry_command_counts_are_stable(report: dict) -> None:
+    """防回归：唯一命令数与 tui_core 枚举投影规模不可意外坍塌。"""
+    assert report["in_tui_core_enum_count"] >= 60, (
+        f"tui_core 枚举投影数量过少({report['in_tui_core_enum_count']})"
+    )
+    assert report["commands_count"] >= 75, (
+        f"注册表唯一命令数量过少({report['commands_count']})"
+    )
+    assert report["declared_literals_count"] >= 87, (
+        f"注册表名称+别名总量过少({report['declared_literals_count']})"
     )

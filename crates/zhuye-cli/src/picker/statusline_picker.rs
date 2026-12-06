@@ -3,9 +3,9 @@
 //! 居中覆盖层,复用 `plan_approval_block` 的布局。展示 HUD identity / metrics
 //! 两段可配置项,允许启用/禁用(`Enter` toggle)。
 //!
-//! 渲染管线:`tui/mod.rs::draw` 调用 `statusline_picker::draw(frame, state, area)`。
+//! 渲染管线:`tui/overlay.rs` 调用 `statusline_picker::draw(picker, frame, area)`。
 
-use crate::events::{StatuslineItem, StatuslinePickerState, StatuslineSection, UiState};
+use crate::events::{StatuslineItem, StatuslinePickerState, StatuslineSection};
 use crate::tui_core::custom_terminal::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -87,19 +87,18 @@ pub fn handle_key(
 }
 
 /// 渲染 statusline picker(居中覆盖层)。
-pub fn draw(frame: &mut Frame<'_>, state: &UiState, area: Rect) {
-    let picker = match &state.statusline_picker {
-        Some(p) => p,
-        None => return,
-    };
+pub fn draw(picker: &StatuslinePickerState, frame: &mut Frame<'_>, area: Rect) {
     let modal_area = centered_rect(65, 60, area);
     frame.render_widget_ref(Clear, modal_area);
     frame.render_widget_ref(build_paragraph(picker), modal_area);
 }
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = " 📊  Statusline ";
+
 fn build_paragraph(picker: &StatuslinePickerState) -> Paragraph<'static> {
     let title = Line::from(Span::styled(
-        " 📊  Statusline ",
+        OVERLAY_TITLE,
         Style::default()
             .fg(Color::Green)
             .bg(Color::Black)

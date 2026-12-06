@@ -61,7 +61,7 @@ fn supports_osc9(terminal: &TerminalInfo) -> bool {
     )
 }
 
-#[cfg(all(test, feature = "tui-upstream-tests"))]
+#[cfg(test)]
 mod tests {
     use super::detect_backend;
     use super::supports_osc9;
@@ -77,6 +77,8 @@ mod tests {
             version: None,
             term: None,
             multiplexer: None,
+            is_ci: false,
+            is_legacy: false,
         }
     }
 

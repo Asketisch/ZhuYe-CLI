@@ -58,7 +58,16 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
             is_background_wake,
         },
         TurnComplete(_) => UiEventKind::TurnCompleted,
-        TurnAborted(_) => UiEventKind::TurnCompleted,
+        TurnAborted(ta) => {
+            let reason = match ta.reason {
+                zhuye_protocol::AbortReason::UserInterrupt => None,
+                zhuye_protocol::AbortReason::Error { code, message } => {
+                    Some(format!("{code}: {message}"))
+                }
+                zhuye_protocol::AbortReason::Shutdown => Some("session shutdown".to_string()),
+            };
+            UiEventKind::TurnAborted { reason }
+        }
         AgentMessageDelta(d) => UiEventKind::AgentDelta(d.delta),
         // v1.10:模型调用失败将自动重试 —— 丢弃本轮流式半成品并提示。
         AgentMessageReset(r) => UiEventKind::AgentReset {
@@ -350,8 +359,8 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
         // status」—— 此前整条丢弃,用户配了 `[routing] fallbacks` 后自动
         // 降级却零提示。恢复类信号(冷却解除)不单独打扰。
         Routing(ev) => {
-            if crate::routing_status::is_noteworthy(&ev) {
-                UiEventKind::Notice(crate::routing_status::format_routing_event(&ev))
+            if crate::views::routing_status::is_noteworthy(&ev) {
+                UiEventKind::Notice(crate::views::routing_status::format_routing_event(&ev))
             } else {
                 return None;
             }
@@ -1554,6 +1563,39 @@ mod tests {
                 other => panic!("期望 BackgroundTaskUpdated, 得到 {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn turn_aborted_distinguishes_from_turn_complete_and_preserves_error_reason() {
+        use zhuye_protocol::{AbortReason, TurnAbortedEvent, TurnId, event_msg::EventMsg};
+        let ev_interrupt = zhuye_protocol::Event::new(
+            "t1",
+            EventMsg::TurnAborted(TurnAbortedEvent {
+                turn_id: TurnId::new(),
+                reason: AbortReason::UserInterrupt,
+            }),
+        );
+        assert_eq!(
+            convert_event(ev_interrupt).unwrap().kind,
+            UiEventKind::TurnAborted { reason: None }
+        );
+
+        let ev_err = zhuye_protocol::Event::new(
+            "t2",
+            EventMsg::TurnAborted(TurnAbortedEvent {
+                turn_id: TurnId::new(),
+                reason: AbortReason::Error {
+                    code: "policy_denied".into(),
+                    message: "blocked by hook".into(),
+                },
+            }),
+        );
+        assert_eq!(
+            convert_event(ev_err).unwrap().kind,
+            UiEventKind::TurnAborted {
+                reason: Some("policy_denied: blocked by hook".into()),
+            }
+        );
     }
 
     #[test]

@@ -1980,6 +1980,5 @@ impl TextArea {
     }
 }
 
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
+#[cfg(test)]
 mod tests;

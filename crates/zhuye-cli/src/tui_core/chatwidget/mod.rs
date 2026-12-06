@@ -84,18 +84,18 @@ use crate::config_compat::ConstraintResult;
 use crate::config_compat::types::ApprovalsReviewer;
 use crate::config_compat::types::Notifications;
 use crate::config_compat::types::WindowsSandboxModeToml;
-use crate::connectors::AppInfo;
-use crate::features::FEATURES;
-use crate::features::Feature;
+use crate::crate_stubs::connectors::AppInfo;
+use crate::crate_stubs::features::FEATURES;
+use crate::crate_stubs::features::Feature;
 #[cfg(test)]
-use crate::git_utils::CommitLogEntry;
-use crate::git_utils::current_branch_name;
-use crate::git_utils::get_git_repo_root;
-use crate::git_utils::local_git_branches;
-use crate::git_utils::recent_commits;
-use crate::otel::RuntimeMetricsSummary;
-use crate::otel::SessionTelemetry;
-use crate::plugin::PluginCapabilitySummary;
+use crate::crate_stubs::git_utils::CommitLogEntry;
+use crate::crate_stubs::git_utils::current_branch_name;
+use crate::crate_stubs::git_utils::get_git_repo_root;
+use crate::crate_stubs::git_utils::local_git_branches;
+use crate::crate_stubs::git_utils::recent_commits;
+use crate::crate_stubs::otel::RuntimeMetricsSummary;
+use crate::crate_stubs::otel::SessionTelemetry;
+use crate::crate_stubs::plugin::PluginCapabilitySummary;
 use crate::protocol_compat::ThreadId;
 use crate::protocol_compat::account::PlanType;
 use crate::protocol_compat::approvals::GuardianAssessmentAction;
@@ -159,9 +159,9 @@ use crate::tui_core::text_formatting::proper_join;
 use crate::tui_core::token_usage::TokenUsage;
 use crate::tui_core::token_usage::TokenUsageInfo;
 use crate::tui_core::version::ZHUYE_CLI_VERSION;
-use crate::utils_absolute_path::{AbsolutePathBuf, ToInferredAbsPath};
-use crate::utils_cli::resume_hint;
-use crate::utils_path_uri::PathUri;
+use crate::utils::absolute_path::{AbsolutePathBuf, ToInferredAbsPath};
+use crate::utils::cli::resume_hint;
+use crate::utils::path_uri::PathUri;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
@@ -396,7 +396,7 @@ use crate::tui_core::workspace_command::WorkspaceCommandRunner;
 pub(crate) use zhuye_git::StatusLineGitSummary;
 
 use crate::app_server_protocol::AskForApproval;
-use crate::file_search::FileMatch;
+use crate::crate_stubs::file_search::FileMatch;
 use crate::protocol_compat::models::ActivePermissionProfile;
 use crate::protocol_compat::models::PermissionProfile;
 use crate::protocol_compat::openai_models::InputModality;
@@ -404,8 +404,8 @@ use crate::protocol_compat::openai_models::ModelPreset;
 use crate::protocol_compat::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use crate::protocol_compat::plan_tool::StepStatus;
 use crate::protocol_compat::plan_tool::UpdatePlanArgs;
-use crate::utils_approval_presets::ApprovalPreset;
-use crate::utils_approval_presets::builtin_approval_presets;
+use crate::utils::approval_presets::ApprovalPreset;
+use crate::utils::approval_presets::builtin_approval_presets;
 use chrono::Local;
 use strum::IntoEnumIterator;
 use unicode_segmentation::UnicodeSegmentation;
@@ -433,7 +433,7 @@ pub(crate) struct ChatWidgetInit {
     pub(crate) has_chatgpt_account: bool,
     pub(crate) has_zhuye_backend_auth: bool,
     pub(crate) model_catalog: Arc<ModelCatalog>,
-    pub(crate) feedback: crate::feedback::ZhuyeFeedback,
+    pub(crate) feedback: crate::crate_stubs::feedback::ZhuyeFeedback,
     pub(crate) is_first_run: bool,
     pub(crate) status_account_display: Option<StatusAccountDisplay>,
     pub(crate) runtime_model_provider_base_url: Option<String>,
@@ -626,7 +626,7 @@ pub(crate) struct ChatWidget {
     turn_runtime_metrics: RuntimeMetricsSummary,
     last_rendered_width: std::cell::Cell<Option<usize>>,
     // Feedback 接收器，供 /feedback 使用
-    feedback: crate::feedback::ZhuyeFeedback,
+    feedback: crate::crate_stubs::feedback::ZhuyeFeedback,
     // 当前会话的 rollout 路径（如果已知）
     current_rollout_path: Option<PathBuf>,
     // 当前工作目录（如果已知）
@@ -1806,7 +1806,3 @@ const SIDE_PLACEHOLDERS: [&str; 3] = [
     "How many files have been modified?",
     "Will this algorithm scale well?",
 ];
-
-// tests.rs 尚未创建；当它落地时，门控（gate）已就绪。
-// #[cfg(all(test, feature = "tui-upstream-tests"))]
-// pub(crate) mod tests;

@@ -15,7 +15,7 @@ use crate::tui_core::key_hint;
 use crate::tui_core::render::Insets;
 use crate::tui_core::render::RectExt;
 use crate::tui_core::text_formatting::truncate_text;
-use crate::utils_fuzzy_match::fuzzy_match;
+use crate::utils::fuzzy_match::fuzzy_match;
 
 #[derive(Clone, Debug)]
 pub(crate) struct MentionItem {

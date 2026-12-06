@@ -7,13 +7,16 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use std::path::PathBuf;
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = "Traces";
+
 /// 生成 traces overlay 内容（返回 `Vec<Line>` 供 TranscriptPager 使用）。
 pub fn load_recent_traces() -> Vec<Line<'static>> {
     let trace_dir = traces_dir();
     if !trace_dir.is_dir() {
         return vec![
             Line::from(Span::styled(
-                "Traces directory not found.",
+                format!("{OVERLAY_TITLE}: directory not found."),
                 Style::default().fg(Color::DarkGray),
             )),
             Line::from(format!("Expected: {}", trace_dir.display())),
@@ -35,14 +38,14 @@ pub fn load_recent_traces() -> Vec<Line<'static>> {
 
     let Some(latest) = log_files.first() else {
         return vec![Line::from(Span::styled(
-            "No trace files found.",
+            format!("{OVERLAY_TITLE}: no trace files found."),
             Style::default().fg(Color::DarkGray),
         ))];
     };
 
     let Ok(body) = std::fs::read_to_string(latest) else {
         return vec![Line::from(format!(
-            "Cannot read trace file: {}",
+            "{OVERLAY_TITLE}: cannot read trace file {}",
             latest.display()
         ))];
     };
@@ -52,7 +55,7 @@ pub fn load_recent_traces() -> Vec<Line<'static>> {
         .file_name()
         .map_or("unknown".to_string(), |n| n.to_string_lossy().into_owned());
     lines.push(Line::from(Span::styled(
-        format!("Traces: {}", file_name),
+        format!("{OVERLAY_TITLE}: {}", file_name),
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(ratatui::style::Modifier::BOLD),

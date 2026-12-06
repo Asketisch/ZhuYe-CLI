@@ -65,26 +65,32 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 
 ## 覆盖自审机制(`tools/coverage_audit.py`,全仓唯一落点)
 
-- **四输入**:① `src/tui_core/slash_command.rs` 的 `SlashCommand` 枚举(含 strum
-  主名与别名);② `src/history_render.rs` 的白名单 + `dispatch_slash` 的 `/` 开头
-  match 臂字面量 + `legacy_popup_commands()`;③ `src/picker/*.rs` 的标题字面量;
-  ④ `test_slash.py` 的 MATRIX(常量定义 `coverage_audit.py:41-44`)。
-- declared = 枚举 ∪ 白名单 ∪ 实现臂;`--strict` 下 declared − tested 非空即
-  exit 1;解析失败 exit 2。
-- **按行缩进边界提取 Rust 函数体**(非花括号配平)—— 被解析的源码必须保持
-  rustfmt 风格,奇怪缩进会让提取漏臂。
-- `probe_slash_commands.py` 是探针(产出事实清单供 COVERAGE.md 实证),不做断言。
-- `functional/test_coverage_audit.py` 是门禁**自身**的行为级用例(无未覆盖差集 /
-  MATRIX 覆盖全 declared / picker 全解析 / 枚举计数稳定),随 functional 入口跑,
-  不单设组字母。
+- **双事实源机械核对(无源码正则)**:
+  1. **Rust 运行态权威导出**:构建 release 二进制并运行
+     `zhuye-cli --dump-slash-registry`(隐藏 CLI 参数,不出现在 `--help`),直接导出
+     `commands`（`SlashCommandId` 主名、别名、`status`、`visibility`、`effectively_available`、
+     `in_tui_core_enum`、`popup_visible`）与 `pickers`（`picker/PICKER_MANIFEST` 11 个
+     `OVERLAY_TITLE`）JSON；
+  2. **Python 测试矩阵 AST 提取**:经 `ast.parse` 读取 `tests/functional/test_slash.py::MATRIX`。
+- **四项硬门禁(`--strict` 存在任何缺口或偏差即退出码 1)**:
+  - **双向零差集**:`declared - tested == []`（无遗漏声明命令）且
+    `tested - declared == []`（MATRIX 无残留死命令或拼写错）；
+  - **名称/别名无碰撞**:注册表全部主名与别名唯一；
+  - **语义类别零偏差**:MATRIX 的 `kind`（`wired` / `panel` / `placeholder` /
+    `unrecognized` / `exit`）须与当前 OS 上 `effectively_available` + `status` 一致；
+  - **Picker 清单完整**:`PICKER_MANIFEST` 与磁盘 `src/picker/*.rs`（排除 `mod.rs`）
+    1:1 对应且标题非空、无源码语法残渣。
+- `functional/test_coverage_audit.py` 是门禁**自身**的行为级用例(双向差集 /
+  类别一致 / picker manifest / 规模稳定),随 `functional` 入口跑,不单设组字母。
+- `make coverage-audit` 会先增量构建 `--release` 二进制再执行 `--strict` 审计。
 
 ## 本地契约 / 同步点
 
 1. **行为级断言只写在 `functional/`**:`tests/rust/*.sh` 只管**命令行面**
    (`cli_core.sh` 顶层参数 / `cli_modules.sh` session+traces 参数 /
    `build_tooling.sh` 构建工具面),不重复写行为断言。
-2. 新增 slash 命令必须补 `test_slash.py` 的 MATRIX(结局类别 + 期望屏幕文本),
-   否则 `make coverage-audit` 失败 —— 双通道细节见 history_render / tui 篇。
+2. 新增 / 改名 / 改动状态的 slash 命令必须同步 `crate::slash::SLASH_REGISTRY` 与
+   `tests/functional/test_slash.py::MATRIX`(结局类别 + 期望屏幕文本),否则 `make coverage-audit` 失败。
 3. `COVERAGE.md` 随能力增删同步:新增能力补「能力 × 覆盖层」行,移除入
    「未覆盖项」,缺陷记「已知缺陷」;目录结构变更同步 `README.md` 的目录表。
 4. CI 门禁:`.github/workflows/ci.yml` 的 `functional-suite` job 跑

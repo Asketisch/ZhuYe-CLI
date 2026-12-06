@@ -3,7 +3,7 @@
 //! 本模块将补丁、MCP、网络搜索、图片与协作者工具事件作为会话记录单元格来处理。
 
 use super::*;
-use crate::utils_path_uri::LegacyAppPathString;
+use crate::utils::path_uri::LegacyAppPathString;
 
 impl ChatWidget {
     pub(super) fn on_patch_apply_begin(&mut self, changes: HashMap<PathBuf, FileChange>) {
@@ -19,11 +19,11 @@ impl ChatWidget {
         // PNG 时内联输出 APC 帧(见 terminal::image_view_output);Sixel(编解码
         // TODO)/ None / screen-reader 会话一律诚实降级,维持元数据行,不输出
         // 任何转义序列。
-        let protocol = crate::terminal::detect_graphics_protocol();
+        let protocol = crate::term::terminal::detect_graphics_protocol();
         let abs_path = path
             .to_inferred_path_uri()
             .map(|uri| uri.to_abs_path().as_path().to_path_buf());
-        let note = abs_path.and_then(|p| crate::terminal::image_view_output(protocol, &p));
+        let note = abs_path.and_then(|p| crate::term::terminal::image_view_output(protocol, &p));
         self.add_to_history(history_cell::new_view_image_tool_call_with_note(
             path,
             self.config.cwd.as_path(),

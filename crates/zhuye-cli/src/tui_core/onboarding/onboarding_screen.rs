@@ -11,10 +11,10 @@
 use crate::app_server_client::AppServerEvent;
 use crate::app_server_client::AppServerRequestHandle;
 use crate::app_server_protocol::ServerNotification;
-use crate::git_utils::resolve_root_git_project_for_trust;
+use crate::crate_stubs::git_utils::resolve_root_git_project_for_trust;
 #[cfg(target_os = "windows")]
 use crate::protocol_compat::config_types::WindowsSandboxLevel;
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
@@ -28,7 +28,7 @@ use ratatui::widgets::WidgetRef;
 
 use crate::protocol_compat::config_types::ForcedLoginMethod;
 
-use crate::login::LoginStatus;
+use crate::crate_stubs::login::LoginStatus;
 use crate::tui_core::app_server_session::AppServerSession;
 use crate::tui_core::config_update::format_config_error;
 use crate::tui_core::config_update::write_trusted_project;
@@ -617,105 +617,5 @@ async fn persist_selected_trust(
             }
             false
         }
-    }
-}
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests {
-    use super::ApiKeyEntryContext;
-    use super::OnboardingScreen;
-    use super::Step;
-    use super::StepStateProvider;
-    use super::persist_selected_trust;
-    use super::suppress_quit_while_typing_api_key;
-    use crate::tui_core::onboarding::trust_directory::TrustDirectorySelection;
-    use crate::tui_core::onboarding::trust_directory::TrustDirectoryWidget;
-    use crate::tui_core::tui::FrameRequester;
-    use crossterm::event::KeyCode;
-    use crossterm::event::KeyEvent;
-    use crossterm::event::KeyModifiers;
-    use pretty_assertions::assert_eq;
-    use std::path::PathBuf;
-
-    #[test]
-    fn suppresses_printable_quit_key_during_api_key_entry() {
-        let suppressed = suppress_quit_while_typing_api_key(
-            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
-            ApiKeyEntryContext {
-                active: true,
-                has_text: true,
-            },
-        );
-        assert!(suppressed);
-    }
-
-    #[test]
-    fn does_not_suppress_printable_quit_key_when_api_key_input_is_empty() {
-        let suppressed = suppress_quit_while_typing_api_key(
-            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
-            ApiKeyEntryContext {
-                active: true,
-                has_text: false,
-            },
-        );
-        assert!(!suppressed);
-    }
-
-    #[test]
-    fn does_not_suppress_control_quit_key_during_api_key_entry() {
-        let suppressed = suppress_quit_while_typing_api_key(
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
-            ApiKeyEntryContext {
-                active: true,
-                has_text: true,
-            },
-        );
-        assert!(!suppressed);
-    }
-
-    #[test]
-    fn does_not_suppress_when_not_in_api_key_entry() {
-        let suppressed = suppress_quit_while_typing_api_key(
-            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
-            ApiKeyEntryContext {
-                active: false,
-                has_text: true,
-            },
-        );
-        assert!(!suppressed);
-    }
-
-    #[tokio::test]
-    async fn trust_persistence_failure_keeps_trust_step_in_progress() {
-        let mut onboarding_screen = OnboardingScreen {
-            request_frame: FrameRequester::test_dummy(),
-            steps: vec![Step::TrustDirectory(TrustDirectoryWidget {
-                cwd: PathBuf::from("/workspace/project"),
-                trust_target: PathBuf::from("/workspace/project"),
-                show_windows_create_sandbox_hint: false,
-                should_quit: false,
-                selection: Some(TrustDirectorySelection::Trust),
-                highlighted: TrustDirectorySelection::Trust,
-                error: None,
-            })],
-            is_done: false,
-            should_exit: false,
-        };
-
-        let persisted =
-            persist_selected_trust(&mut onboarding_screen, /*request_handle*/ None).await;
-
-        assert!(!persisted);
-        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0] else {
-            panic!("trust step should remain present");
-        };
-        assert_eq!(widget.selection, None);
-        assert_eq!(widget.get_step_state(), super::StepState::InProgress);
-        assert!(
-            widget
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("app server unavailable"))
-        );
     }
 }

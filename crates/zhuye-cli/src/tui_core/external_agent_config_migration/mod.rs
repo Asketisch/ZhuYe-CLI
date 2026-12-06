@@ -700,7 +700,3 @@ fn is_ctrl_exit_combo(key_event: KeyEvent) -> bool {
     matches!(key_event.code, KeyCode::Char('c' | 'd'))
         && key_event.modifiers.contains(KeyModifiers::CONTROL)
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

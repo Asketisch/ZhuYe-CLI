@@ -49,7 +49,7 @@ use crate::tui_core::terminal_hyperlinks::web_destination;
 use crate::tui_core::wrapping::RtOptions;
 use crate::tui_core::wrapping::adaptive_wrap_line;
 use crate::tui_core::wrapping::word_wrap_line;
-use crate::utils_string::normalize_markdown_hash_location_suffix;
+use crate::utils::string::normalize_markdown_hash_location_suffix;
 use dirs::home_dir;
 use pulldown_cmark::Alignment;
 use pulldown_cmark::CodeBlockKind;

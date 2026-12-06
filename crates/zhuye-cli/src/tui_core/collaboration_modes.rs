@@ -1,4 +1,4 @@
-use crate::models_manager::collaboration_mode_presets::builtin_collaboration_mode_presets;
+use crate::crate_stubs::models_manager::collaboration_mode_presets::builtin_collaboration_mode_presets;
 use crate::protocol_compat::config_types::CollaborationModeMask;
 use crate::protocol_compat::config_types::ModeKind;
 

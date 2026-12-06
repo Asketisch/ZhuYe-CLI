@@ -160,7 +160,7 @@ pub fn format_composition(categories: &[zhuye_protocol::CompositionCategory]) ->
 ///   「运行中」文本(braille 字形对读屏器是噪音);③ 进度条块字形省略,
 ///   改为纯文本百分比。
 pub fn render_identity_line(
-    palette: &crate::theme::Palette,
+    palette: &crate::term::theme::Palette,
     busy: bool,
     tick: u32,
     model: &str,
@@ -278,7 +278,7 @@ pub fn render_identity_line(
 
 /// 权限模式段 span。`Auto`(默认)→ `None`(省略)。
 fn permission_mode_span(
-    palette: &crate::theme::Palette,
+    palette: &crate::term::theme::Palette,
     mode: PermissionMode,
 ) -> Option<Span<'static>> {
     let (label, style) = palette.mode_style(mode);
@@ -291,7 +291,7 @@ fn permission_mode_span(
 /// 上下文用量条 span:`Context ████░░░░░░ 42%`(阈值色 + BOLD)。
 /// 缺数据 → `None`(调用方省略)。
 fn context_bar_span(
-    palette: &crate::theme::Palette,
+    palette: &crate::term::theme::Palette,
     usage: &ContextUsage,
 ) -> Option<Span<'static>> {
     let pct = usage.percent()?;
@@ -316,7 +316,7 @@ fn context_bar_span(
 /// 输出 `✓ name ×N │ ✗ name ×M │`(倒序,最多 `MAX_TOOL_DISTINCT` 个不同工具)。
 /// 无工具调用 → dim 占位 `(no tool calls yet)`。
 pub fn render_metrics_line(
-    palette: &crate::theme::Palette,
+    palette: &crate::term::theme::Palette,
     history: &[UiHistoryItem],
 ) -> Line<'static> {
     let segments = collect_recent_tools(history);
@@ -422,7 +422,7 @@ pub fn render_status_line(
     vim_enabled: bool,
 ) -> Line<'static> {
     render_identity_line(
-        &crate::theme::Palette::DARK,
+        &crate::term::theme::Palette::DARK,
         busy,
         tick,
         model,
@@ -438,7 +438,7 @@ pub fn render_status_line(
 }
 
 /// 渲染 identity 行并取出所有 span 的前景色。
-fn identity_fg_colors(palette: &crate::theme::Palette) -> Vec<Option<ratatui::style::Color>> {
+fn identity_fg_colors(palette: &crate::term::theme::Palette) -> Vec<Option<ratatui::style::Color>> {
     let line = render_identity_line(
         palette,
         /*busy*/ true,
@@ -460,9 +460,9 @@ fn identity_fg_colors(palette: &crate::theme::Palette) -> Vec<Option<ratatui::st
 fn identity_line_colors_follow_palette() {
     // 回归:/theme 此前只打印 "display only — palette apply not yet wired",
     // 渲染层把颜色硬编码成 Cyan / DarkGray,换主题对界面零影响。
-    let dark = identity_fg_colors(&crate::theme::Palette::DARK);
-    let light = identity_fg_colors(&crate::theme::Palette::LIGHT);
-    let none = identity_fg_colors(&crate::theme::Palette::NONE);
+    let dark = identity_fg_colors(&crate::term::theme::Palette::DARK);
+    let light = identity_fg_colors(&crate::term::theme::Palette::LIGHT);
+    let none = identity_fg_colors(&crate::term::theme::Palette::NONE);
 
     assert_ne!(dark, light, "深色/浅色主题的渲染必须不同");
     // no-color 必须全部落到 Reset。
@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn identity_line_shows_model_and_cwd() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "zhuye",
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn identity_line_with_git_branch() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn identity_line_busy_shows_spinner() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             true,
             2,
             "m",
@@ -568,7 +568,7 @@ mod tests {
     #[test]
     fn identity_line_approval_hint() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -588,7 +588,7 @@ mod tests {
     #[test]
     fn context_bar_omitted_without_data() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -615,7 +615,7 @@ mod tests {
             ..ContextUsage::default()
         };
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -643,7 +643,7 @@ mod tests {
             ..ContextUsage::default()
         };
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "anthropic/claude",
@@ -668,7 +668,7 @@ mod tests {
             ..ContextUsage::default()
         };
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "anthropic/claude",
@@ -735,7 +735,7 @@ mod tests {
     #[test]
     fn identity_line_shows_mode_segment_for_plan() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -755,7 +755,7 @@ mod tests {
     #[test]
     fn identity_line_omits_mode_segment_for_auto() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn identity_line_vim_normal_indicator() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn identity_line_shows_quit_hint() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn identity_line_omits_quit_hint_when_approval_pending() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn metrics_line_empty_shows_placeholder() {
-        let line = render_metrics_line(&crate::theme::Palette::DARK, &[]);
+        let line = render_metrics_line(&crate::term::theme::Palette::DARK, &[]);
         let s: String = line.spans.iter().map(|s| s.content.clone()).collect();
         assert!(s.contains("no tool calls yet"), "placeholder: {s}");
     }
@@ -898,7 +898,7 @@ mod tests {
                 args: None,
             },
         ];
-        let line = render_metrics_line(&crate::theme::Palette::DARK, &history);
+        let line = render_metrics_line(&crate::term::theme::Palette::DARK, &history);
         let s: String = line.spans.iter().map(|s| s.content.clone()).collect();
         assert!(s.contains("✓ Bash ×2"), "aggregated bash: {s}");
         assert!(s.contains("✓ Glob ×1"), "glob: {s}");
@@ -914,7 +914,7 @@ mod tests {
             diff: None,
             args: None,
         }];
-        let line = render_metrics_line(&crate::theme::Palette::DARK, &history);
+        let line = render_metrics_line(&crate::term::theme::Palette::DARK, &history);
         let s: String = line.spans.iter().map(|s| s.content.clone()).collect();
         assert!(s.contains("✗ Bash ×1"), "failed marker: {s}");
     }
@@ -932,7 +932,7 @@ mod tests {
                 args: None,
             })
             .collect();
-        let line = render_metrics_line(&crate::theme::Palette::DARK, &history);
+        let line = render_metrics_line(&crate::term::theme::Palette::DARK, &history);
         let count = line
             .spans
             .iter()
@@ -948,7 +948,7 @@ mod tests {
             UiHistoryItem::Agent("hello".into()),
             UiHistoryItem::Notice("n".into()),
         ];
-        let line = render_metrics_line(&crate::theme::Palette::DARK, &history);
+        let line = render_metrics_line(&crate::term::theme::Palette::DARK, &history);
         let s: String = line.spans.iter().map(|s| s.content.clone()).collect();
         assert!(s.contains("no tool calls yet"), "ignores non-tool: {s}");
     }
@@ -963,7 +963,7 @@ mod screen_reader_tests {
     #[test]
     fn screen_reader_busy_shows_static_label_instead_of_spinner() {
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             /*busy*/ true,
             /*tick*/ 2,
             "m",
@@ -984,7 +984,7 @@ mod screen_reader_tests {
         );
         // tick 变化不改变输出(静态文本,无动画帧)。
         let again = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             true,
             7,
             "m",
@@ -1012,7 +1012,7 @@ mod screen_reader_tests {
             ..ContextUsage::default()
         };
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             false,
             0,
             "m",
@@ -1043,7 +1043,7 @@ mod screen_reader_tests {
             ..ContextUsage::default()
         };
         let line = render_identity_line(
-            &crate::theme::Palette::DARK,
+            &crate::term::theme::Palette::DARK,
             true,
             2,
             "m",

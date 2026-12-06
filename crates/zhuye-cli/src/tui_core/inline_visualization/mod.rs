@@ -242,8 +242,3 @@ fn parse_directive_file(directive: &str) -> Option<&str> {
     let value = attributes.strip_prefix("file=\"")?.strip_suffix('"')?;
     (!value.is_empty() && !value.contains('"')).then_some(value)
 }
-
-// 阶段 2：inline_visualization_tests 需要 history_cell、keymap、pager_overlay、streaming。
-// #[cfg(test)]
-// #[path = "inline_visualization_tests.rs"]
-// mod tests;

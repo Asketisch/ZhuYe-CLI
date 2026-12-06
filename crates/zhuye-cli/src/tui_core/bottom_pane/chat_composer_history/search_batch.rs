@@ -4,7 +4,7 @@ use super::HistorySearchDirection;
 use super::HistorySearchResult;
 use super::MAX_BATCH_READ_RETRIES;
 use super::PendingHistorySearch;
-use crate::message_history::HistoryBatchCursor;
+use crate::crate_stubs::message_history::HistoryBatchCursor;
 use crate::tui_core::app_event::AppEvent;
 use crate::tui_core::app_event::HistoryBatchEntryResponse;
 use crate::tui_core::app_event_sender::AppEventSender;

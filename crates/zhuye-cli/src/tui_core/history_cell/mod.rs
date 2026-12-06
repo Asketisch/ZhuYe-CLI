@@ -16,7 +16,7 @@ use crate::app_server_protocol::McpServerStatusDetail;
 use crate::app_server_protocol::ToolRequestUserInputAnswer;
 use crate::app_server_protocol::ToolRequestUserInputQuestion;
 use crate::app_server_protocol::WebSearchAction;
-use crate::otel::RuntimeMetricsSummary;
+use crate::crate_stubs::otel::RuntimeMetricsSummary;
 use crate::protocol_compat::account::PlanType;
 use crate::protocol_compat::approvals::ExecPolicyAmendment;
 use crate::protocol_compat::approvals::NetworkPolicyAmendment;
@@ -56,10 +56,6 @@ use crate::tui_core::terminal_hyperlinks::plain_hyperlink_lines;
 use crate::tui_core::terminal_hyperlinks::prefix_hyperlink_lines;
 use crate::tui_core::terminal_hyperlinks::visible_lines;
 use crate::tui_core::terminal_hyperlinks::visible_lines_ref;
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-use crate::tui_core::test_support::PathBufExt;
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-use crate::tui_core::test_support::test_path_buf;
 use crate::tui_core::text_formatting::format_and_truncate_tool_result;
 use crate::tui_core::text_formatting::truncate_text;
 use crate::tui_core::tooltips;
@@ -69,7 +65,7 @@ use crate::tui_core::version::ZHUYE_CLI_VERSION;
 use crate::tui_core::wrapping::RtOptions;
 use crate::tui_core::wrapping::adaptive_wrap_line;
 use crate::tui_core::wrapping::adaptive_wrap_lines;
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 use base64::Engine;
 use image::DynamicImage;
 use image::ImageReader;
@@ -127,9 +123,6 @@ pub(crate) use request_user_input::*;
 pub(crate) use search::*;
 pub(crate) use separators::*;
 pub(crate) use session::*;
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HistoryRenderMode {

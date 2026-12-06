@@ -71,6 +71,7 @@ impl ChatWidget {
             InputResult::ParentOwnedInputBlocked => {
                 self.add_error_message(PARENT_OWNED_INPUT_MESSAGE.to_string());
             }
+            InputResult::RegistryCommand { .. } => {}
             InputResult::None => {}
         }
         if had_modal_or_popup && self.bottom_pane.no_modal_or_popup_active() {

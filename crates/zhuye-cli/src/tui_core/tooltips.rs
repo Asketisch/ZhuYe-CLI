@@ -1,6 +1,6 @@
-use crate::features::FEATURES;
+use crate::compat::random_range_compat::*;
+use crate::crate_stubs::features::FEATURES;
 use crate::protocol_compat::account::PlanType;
-use crate::random_range_compat::*;
 use lazy_static::lazy_static;
 use rand::Rng;
 

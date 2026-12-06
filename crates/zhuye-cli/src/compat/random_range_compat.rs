@@ -2,7 +2,7 @@
 //! `random_range()` API,而本 crate 使用 `rand 0.8`(仅暴露 `gen_range()`)。
 //!
 //! 在调用 `rng.random_range(...)` 的模块中添加
-//! `use crate::random_range_compat::*;` 即可让这些调用解析通过。
+//! `use crate::compat::random_range_compat::*;` 即可让这些调用解析通过。
 
 use rand::Rng;
 

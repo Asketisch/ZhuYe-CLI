@@ -3,10 +3,10 @@
 //! 居中覆盖层,复用 `plan_approval_block` 的布局(标题 + 列表 + 底部 hint)。
 //! 列出 cwd 下符合 MIME + 大小约束的图片文件,选中后回填 `@<path>` 到 composer。
 //!
-//! 渲染管线:`tui/mod.rs::draw` 调用 `image_picker::draw(frame, state, area)`,
+//! 渲染管线:`tui/overlay.rs` 调用 `image_picker::draw(picker, frame, area)`,
 //! 在所有其它区块之上画(类似 `plan_approval_block`)。
 
-use crate::events::{ImageFileEntry, ImagePickerState, UiState};
+use crate::events::{ImageFileEntry, ImagePickerState};
 use crate::tui_core::custom_terminal::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -113,20 +113,19 @@ fn infer_mime(path: &std::path::Path) -> Option<String> {
     )
 }
 
-/// 渲染 image picker(居中覆盖层)。由 `tui/mod.rs::draw` 在主布局之上调用。
-pub fn draw(frame: &mut Frame<'_>, state: &UiState, area: Rect) {
-    let picker = match &state.image_picker {
-        Some(p) => p,
-        None => return,
-    };
+/// 渲染 image picker(居中覆盖层)。由 `tui/overlay.rs` 在主布局之上调用。
+pub fn draw(picker: &ImagePickerState, frame: &mut Frame<'_>, area: Rect) {
     let modal_area = centered_rect(75, 70, area);
     frame.render_widget_ref(Clear, modal_area);
     frame.render_widget_ref(build_paragraph(picker), modal_area);
 }
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = " 🖼  Image Picker ";
+
 fn build_paragraph(picker: &ImagePickerState) -> Paragraph<'static> {
     let title = Line::from(Span::styled(
-        " 🖼  Image Picker ",
+        OVERLAY_TITLE,
         Style::default()
             .fg(Color::Magenta)
             .bg(Color::Black)

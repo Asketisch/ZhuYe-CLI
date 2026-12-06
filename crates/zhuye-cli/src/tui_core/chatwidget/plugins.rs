@@ -22,7 +22,7 @@ use crate::app_server_protocol::PluginListResponse;
 use crate::app_server_protocol::PluginMarketplaceEntry;
 use crate::app_server_protocol::PluginReadResponse;
 use crate::app_server_protocol::PluginUninstallResponse;
-use crate::features::Feature;
+use crate::crate_stubs::features::Feature;
 use crate::tui_core::app_event::AppEvent;
 use crate::tui_core::app_event::PluginLocation;
 use crate::tui_core::app_event::PluginRemoteSectionError;

@@ -1,4 +1,4 @@
-use crate::file_search::FileMatch;
+use crate::crate_stubs::file_search::FileMatch;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::WidgetRef;

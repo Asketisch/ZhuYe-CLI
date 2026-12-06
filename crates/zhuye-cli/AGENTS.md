@@ -16,16 +16,17 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 
 | 目录 / 文件群 | 职责一句话 | 进它读哪篇 |
 |---|---|---|
-| `src/tui/`(mod.rs + conversion.rs) | 事件循环、按键路由、slash 枚举通道分发 | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
+| `src/slash/`(`mod.rs` / `registry.rs` / `parser.rs`) | Slash 命令单一事实源注册表、`parse_slash` 解析器与 `--dump-slash-registry` 导出 | [src/slash/AGENTS.md](src/slash/AGENTS.md) |
+| `src/tui/`(`mod.rs` / `key_router.rs` / `overlay.rs` / `render.rs` / `slash_exec.rs` / `conversion.rs` / `layout.rs` / `submission.rs`) | 事件循环入口、五层按键路由、互斥本地浮层、视口绘制与几何(`BottomStackLayout`)、提交流泵与单一 `execute_slash` 分发 | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
 | `src/events.rs` + `src/adapter.rs` | UiEvent / UiState 状态机、协议事件投影(契约与事件循环内聚,归 tui 篇) | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
 | `src/tui_core/` | vendored 上游呈现原语(占 src 约 81%) | [src/tui_core/AGENTS.md](src/tui_core/AGENTS.md) |
-| `src/history_render.rs` + `src/history_render/` | 历史行渲染、statusline、slash legacy 通道 | [src/history_render/AGENTS.md](src/history_render/AGENTS.md) |
+| `src/history_render.rs` + `src/history_render/` | 历史行渲染、statusline、文本安全清理 | [src/history_render/AGENTS.md](src/history_render/AGENTS.md) |
 | `src/cli/` + `src/bin/main.rs` | headless 子命令与 clap 路由 | [src/cli/AGENTS.md](src/cli/AGENTS.md) |
 | `src/picker/` | overlay 选择器(checkpoint / copy-history / fork-rewind / image / keymap / mcp / plugin / skills-hub / statusline / theme / traces,共 11 个) | 本篇 §picker |
 | 桩层:`protocol_compat/`、`app_server_protocol/`、`config_compat/`、`app_server_client.rs`、`crate_stubs/`、`compat/` | 上游 crate 类型与本地桩的声明面,供 tui_core 消费 | 本篇 §桩层 |
 | `src/utils/` | 通用辅助函数族(原 src 根 `utils_*.rs` 12 个) | 本篇 |
 | `src/term/` | 终端基础设施(terminal / terminal_probe / viewport / keymap / theme) | 本篇 |
-| `src/views/` | 人读渲染与 overlay 视图(todo_view / goal_state_view / split_view / routing_status / model_list / tasks_pager / transcript_pager / tool_args / approval_scope) | 本篇 |
+| `src/views/` | 人读渲染与交互/overlay 视图(todo_view / goal_state_view / split_view / routing_status / model_list / tasks_pager / transcript_pager / tool_args / approval_scope / interaction_widgets) | 本篇 |
 | 其余 src 根文件(`bootstrap.rs`、`bootstrap_wiring.rs`、`adapter.rs`、`events.rs`、`config_reload.rs`、`logging.rs`、`resume.rs`、`install_context.rs`、`shell_command.rs`、`ansi_escape.rs`、`prompt_history.rs`) | 装配与入口、事件边界、启动恢复 | 本篇与 [src/tui/AGENTS.md](src/tui/AGENTS.md) |
 
 ## 本地契约 / 同步点
@@ -33,19 +34,19 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 1. **根 `[workspace.dependencies]` 必须完整声明**:嵌套 workspace 下核心 crate 的
    `workspace = true` 继承会解析到本仓库根清单(根篇关键约束 1)。升级 submodule 或
    核心 crate 新增依赖时同步补声明,缺一条即 manifest 加载失败。
-2. **`[patch.crates-io]` 固定 nornagon fork rev**(根 `Cargo.toml:191-193`,crossterm
+2. **`[patch.crates-io]` 固定 nornagon fork rev**(根 `Cargo.toml` `[patch.crates-io]`,crossterm
    `87db8bfa…` / ratatui `9b2ad12…`):fork 暴露官方版没有的 unstable features,
    `tui_core/custom_terminal.rs` 与 `insert_history.rs` 深度依赖,不得改回 crates.io 官方版。
-3. **feature 面只有 `tui-upstream-tests`**(声明于 `Cargo.toml:15-20`):
-   门控语义、门控点分布与新增 vendored 测试的 gate 规则,单点见 tui_core 篇。
+3. **feature 面默认为空**(`Cargo.toml` `[features]` 仅含 `default = []`):
+   原 `tui-upstream-tests` 门控测试因缺失 `test_support`/149 份快照及死桩失配已裁撤,
+   `textarea` / `notifications` / `markdown` / `motion` 等活跃原语单测已迁入默认 `cargo test`。
 4. **`.cargo/config.toml` 的 `INSTA_WORKSPACE_ROOT` 修复勿删**:insta 在嵌套 workspace
    下会误算 snapshot 路径(产生双层 `zhuye-agent/zhuye-agent/...`);快照资产分布见 tui_core 篇。
-5. **TUI 主循环必须 `current_thread` runtime**(`bootstrap.rs:70-75`):fork 版 crossterm
+5. **TUI 主循环必须 `current_thread` runtime**(`bootstrap.rs::run`):fork 版 crossterm
    的 `event::poll/read` 锁绑定调用线程,多线程下 poll 恒 false。唯一例外:`discussion`
    子命令必须多线程 `Runtime::new()`(跨 task 等待,current_thread 死锁,例外细节见
    cli 篇)。新增入口时按此选 runtime,不要把 TUI 路径改成多线程。
-6. **`unsafe` 边界**:`bootstrap.rs:110-119` 的 `set_var` 仅限 bootstrap 单线程期
-   (SAFETY 论证在注释内),不得在多线程期复制该写法;其余 unsafe 集中在 tui_core(见该篇)。
+6. **`unsafe` 边界**:`bootstrap.rs::run` 中的 `maybe_bridge_sandbox_os_level` 仅在构造 `tokio` runtime 之前的纯单线程启动期调用一次(SAFETY 论证在注释内),不得在异步/多线程期复制 `unsafe set_var` 写法;其余 unsafe 集中在 tui_core(见该篇)。
 7. **PlanWrite 三件套**:EnterPlanMode / ExitPlanMode / PlanWrite 必须一起注册
    (ALWAYS_ON_TOOLS 含 PlanWrite,缺注册即 "tool not found")。上游 8da90e5 起
    TUI 内置工具注册走单一事实源 `zhuye_tools::register_builtin_tools_with_gates`
@@ -120,14 +121,15 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       (`goal-queue` bundled 插件工具)、`spawn_memory_consolidation_task`、`spawn_autopilot_driver`;
     - `bootstrap_mcp` 的注册只在 internal_rx 串行循环(`sync_mcp_server_tools`,
       Started / ToolsChanged 共用,引擎 e5079d9 竞态口径);
-    - `config_reload::handle_reload` (`ConfigReloadDeps` + `CancellationToken`)与
-      `zhuye-exec/src/reload.rs` 全量对齐:`reload_plugins_v2`(含 `ModelRoutingPlugin`
-      重挂载与 `user_commands` 刷新并通知 `composer.set_plugin_commands`)、
-      `mcp_manager.reload`、`apply_coordinator_from_config`、`apply_hook_toggles`、
-      `set_token_budget` / `set_max_iterations` / `set_child_registry` / `enable_cache_warming`、
-      `m4.compactor.set_trigger_policy`、`set_context_window_overrides`、
-      async `resolve_model_spec` + `factory.set_default_model` + `SessionConfigured`、
-      `bump_cache_generation`、仅 `registry_cfg_changed` 五段变化才重建 ModelRegistry 池;
+    - `config_reload::handle_reload`(`ConfigReloadDeps` + `CancellationToken`)已收口委托
+      `zhuye_exec::handle_reload`(经拦截通道过滤窄版 `ConfigReloaded`、为 `SessionConfigured`
+      回填 `context_window_size`、`zhuye_llm::set_context_window_overrides`、刷新
+      `user_commands`/`plugin_commands` 并按全量 40 段 diff 推唯一 TUI `ConfigReloaded`),
+      保持 `diff_sections` 全量覆盖。
+    - `bootstrap.rs::assemble_runtime` 抽离为无 PTY 可集成测装配边界，配合 7 个纯 helper
+      (`resolve_workspace` / `resolve_initial_permission_mode` / `build_hook_engine` /
+      `build_tool_registry` / `build_tool_env` / `resolve_sandbox_baseline` /
+      `restore_prompt_snapshot_if_matching`) 与单份 fallback MCP 管理器构造。
     - **指针 `d3a8be1` 补齐**:`BackgroundWatchPlugin::with_policy(thread.background_watch_policy())`
       (`background-watch` 默认开启 bundled 插件,注册 `background_wait`/`background_kill`、防轮询 hook 与空闲自动唤醒)、
       `with_approval_context(factory.approval_context())`(父子会话共享审批上下文)、
@@ -140,28 +142,29 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 
 `protocol_compat`(约 1.6K 行)/ `app_server_protocol`(约 2.9K)/ `config_compat`
 (约 1.3K)/ `app_server_client.rs` 是给 `tui_core/` vendored 代码用的本地类型桩,
-**覆盖范围由 tui_core 内的 `crate::<桩层>` 引用驱动**(`protocol_compat/mod.rs:1-12`)。
-restructure 批 2/3 起,原 src 根平铺的 `zhuye_*` 引擎桩 19 个归入 `crate_stubs/`
-(arg0 / cloud_config / connectors / core_plugins / exec_server / features / feedback /
-file_search / git_utils / login / mcp / message_history / model_provider /
-model_provider_info / models_manager / otel / plugin / rollout / state),兜上游 API
-的兼容垫片 2 个归入 `compat/`(tui_compat / random_range_compat):
+**覆盖范围由 tui_core 内的 `crate::<桩层>` 引用驱动**(`protocol_compat/mod.rs`)。
+restructure 批 2/3 起,现保留活跃的 `zhuye_*` 引擎桩 11 个归入 `crate_stubs/`
+(connectors / core_plugins / features / feedback / file_search / git_utils /
+login / message_history / models_manager / otel / plugin),兜上游 API
+的兼容垫片 1 个归入 `compat/`(random_range_compat):
 
 - tui_core 引用为大头(抽样约:protocol_compat 280 处 / app_server_protocol 189 /
   config_compat 72),增删引用时桩层类型随之增删,桩层不追求与上游一一对应;
 - 不要把桩层升级成"真实现":引擎能力一律走 submodule 公开 API;
 - 桩层类型改动只影响 tui_core 编译面,跑 `make check` 即可暴露;
-- **旧路径垫片是临时物**:`lib.rs` 以 `pub use` / `use` 保 `crate::<旧名>` 兼容
-  (restructure 批 1-5),引用迁往 `crate::<目录>::<name>` 新路径后整体移除;
-  新代码一律写新路径。
+- **旧路径垫片清零(W6 已完成)**:`utils_*`、`crate_stubs`、`random_range_compat`
+  与早先的 `views/` / `term/` 等全部遗留 `lib.rs` 再导出垫片均已迁移至规范路径
+  (`crate::utils::*` / `crate::crate_stubs::*` / `crate::compat::*`)并从 `lib.rs` 移除,
+  crate 根不再保留临时垫片再导出。
 
 ## picker/
 
 overlay 选择器(checkpoint / copy-history / fork-rewind / image / keymap / mcp /
-plugin / skills-hub / statusline / theme / traces,共 11 个),`picker/mod.rs:1-4`:由
-`tui/mod.rs::draw` 叠加调用,依赖 tui_core + adapter / events。各 picker 的
-**标题字面量**是 `tests/tools/coverage_audit.py` 的解析输入之一,改标题前先看
-[tests/AGENTS.md](../../tests/AGENTS.md)。
+plugin / skills-hub / statusline / theme / traces,共 11 个),由 `tui/overlay.rs` 与
+`tui/render.rs` 叠加调用,依赖 `tui_core` + `adapter` / `events`。各 picker 模块须在
+`picker/mod.rs` 的 `PICKER_MANIFEST` 登记唯一常量 `OVERLAY_TITLE`,供
+`zhuye-cli --dump-slash-registry` 导出并由 `tests/tools/coverage_audit.py` 机械核对
+([tests/AGENTS.md](../../tests/AGENTS.md))。
 
 ## 禁止事项
 

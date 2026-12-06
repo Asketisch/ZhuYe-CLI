@@ -1017,6 +1017,10 @@ pub(crate) fn apply_coordinator_from_config(
                 tracing::info!("coordinator worktree 隔离已启用");
             }
             Err(e) => {
+                factory.set_worktree_isolation_error(format!(
+                    "无法确定工作区 {} 的 Git 根目录: {e}",
+                    workspace.display()
+                ));
                 tracing::warn!(
                     error = %e,
                     "coordinator worktree 隔离跳过(非 git 仓库或 git_root 解析失败)"
@@ -1042,6 +1046,7 @@ pub(crate) fn apply_coordinator_from_config(
         );
     } else {
         factory.set_coordinator_mode(false, None);
+        factory.set_worktree_coordinator(None);
         tools.unregister("WriteNote");
         tools.unregister("ReadNotes");
         tracing::info!("coordinator mode disabled");
@@ -1391,12 +1396,109 @@ pub(crate) fn spawn_memory_consolidation_task(
     tracing::info!(secs, agent = %agent_name, "memory consolidation task spawned");
 }
 
+#[derive(Default)]
+struct AutopilotInFlight {
+    turn_runs: std::collections::VecDeque<String>,
+    pending_side_subs: std::collections::HashMap<String, String>,
+    active_side_channels: std::collections::HashMap<String, String>,
+}
+
+/// 处理单条会话事件以推进 autopilot 在飞运行对账。
+fn process_autopilot_event(
+    ev: &zhuye_protocol::Event,
+    watcher_manager: &zhuye_stream::autopilot::AutopilotManager,
+    watcher_in_flight: &std::sync::Mutex<AutopilotInFlight>,
+    failure: &mut Option<String>,
+) {
+    use zhuye_protocol::{EventMsg, SideChannelEvent};
+    use zhuye_stream::autopilot::AutopilotRunStatus;
+
+    match &ev.msg {
+        EventMsg::TurnComplete(_) => {
+            let run_id = watcher_in_flight
+                .lock()
+                .expect("in_flight lock poisoned")
+                .turn_runs
+                .pop_front();
+            let Some(run_id) = run_id else {
+                let _ = failure.take();
+                return;
+            };
+            let _ = watcher_manager.finalize_run(
+                &run_id,
+                if failure.is_none() {
+                    AutopilotRunStatus::Success
+                } else {
+                    AutopilotRunStatus::Failed
+                },
+                failure.take(),
+            );
+        }
+        EventMsg::TurnAborted(_) => {
+            // 与上游 headless.rs 对齐：回合被中断后清空残留错误，避免污染下一轮。
+            *failure = None;
+            let run_id = watcher_in_flight
+                .lock()
+                .expect("in_flight lock poisoned")
+                .turn_runs
+                .pop_front();
+            let Some(run_id) = run_id else {
+                return;
+            };
+            let _ = watcher_manager.finalize_run(
+                &run_id,
+                AutopilotRunStatus::Failed,
+                Some("autopilot turn aborted".into()),
+            );
+        }
+        EventMsg::Error(e) => {
+            *failure = Some(e.message.clone());
+        }
+        EventMsg::SideChannelStarted(SideChannelEvent::Started { id: side_id, .. }) => {
+            let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
+            if let Some(run_id) = guard.pending_side_subs.remove(&ev.id) {
+                guard.active_side_channels.insert(side_id.clone(), run_id);
+            }
+        }
+        EventMsg::SideChannelFinished(sc) => {
+            let side_id = match sc {
+                SideChannelEvent::Started { id, .. }
+                | SideChannelEvent::Done { id, .. }
+                | SideChannelEvent::Cancelled { id, .. }
+                | SideChannelEvent::Error { id, .. } => id,
+            };
+            let run_id = {
+                let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
+                guard
+                    .active_side_channels
+                    .remove(side_id)
+                    .or_else(|| guard.pending_side_subs.remove(&ev.id))
+            };
+            let Some(run_id) = run_id else {
+                return;
+            };
+            let (status, err) = match sc {
+                SideChannelEvent::Done { .. } => (AutopilotRunStatus::Success, None),
+                SideChannelEvent::Cancelled { .. } => (
+                    AutopilotRunStatus::Failed,
+                    Some("autopilot side-channel cancelled".into()),
+                ),
+                SideChannelEvent::Error { message, .. } => {
+                    (AutopilotRunStatus::Failed, Some(message.clone()))
+                }
+                SideChannelEvent::Started { .. } => return,
+            };
+            let _ = watcher_manager.finalize_run(&run_id, status, err);
+        }
+        _ => {}
+    }
+}
+
 /// Autopilot 常驻调度 driver(`~/.zhuye/autopilot/config.json` opt-in),到期注入回合并按 turn/side-channel 终态回填。
 pub(crate) fn spawn_autopilot_driver(
     thread: &Arc<zhuye_core::AgentThread>,
     cancel: CancellationToken,
 ) {
-    use zhuye_protocol::{EventMsg, SideChannelEvent};
     use zhuye_stream::autopilot::AutopilotRunStatus;
 
     let manager = zhuye_stream::autopilot::shared_manager(zhuye_config::data_path_or_relative(&[
@@ -1406,12 +1508,6 @@ pub(crate) fn spawn_autopilot_driver(
     let mut session_rx = thread.subscribe_session();
     let tick = tick_secs_from_env("ZHUYE_AUTOPILOT_TICK_SECS", 30);
 
-    #[derive(Default)]
-    struct AutopilotInFlight {
-        turn_runs: std::collections::VecDeque<String>,
-        pending_side_subs: std::collections::HashMap<String, String>,
-        active_side_channels: std::collections::HashMap<String, String>,
-    }
     let in_flight = Arc::new(std::sync::Mutex::new(AutopilotInFlight::default()));
     let fire_manager = manager.clone();
     let fire_in_flight = in_flight.clone();
@@ -1475,82 +1571,7 @@ pub(crate) fn spawn_autopilot_driver(
                     None => break,
                 }
             };
-            match &ev.msg {
-                EventMsg::TurnComplete(_) => {
-                    let run_id = watcher_in_flight
-                        .lock()
-                        .expect("in_flight lock poisoned")
-                        .turn_runs
-                        .pop_front();
-                    let Some(run_id) = run_id else {
-                        continue;
-                    };
-                    let _ = watcher_manager.finalize_run(
-                        &run_id,
-                        if failure.is_none() {
-                            AutopilotRunStatus::Success
-                        } else {
-                            AutopilotRunStatus::Failed
-                        },
-                        failure.take(),
-                    );
-                }
-                EventMsg::TurnAborted(_) => {
-                    let run_id = watcher_in_flight
-                        .lock()
-                        .expect("in_flight lock poisoned")
-                        .turn_runs
-                        .pop_front();
-                    let Some(run_id) = run_id else {
-                        continue;
-                    };
-                    let _ = watcher_manager.finalize_run(
-                        &run_id,
-                        AutopilotRunStatus::Failed,
-                        Some("autopilot turn aborted".into()),
-                    );
-                }
-                EventMsg::Error(e) => {
-                    failure = Some(e.message.clone());
-                }
-                EventMsg::SideChannelStarted(SideChannelEvent::Started { id: side_id, .. }) => {
-                    let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
-                    if let Some(run_id) = guard.pending_side_subs.remove(&ev.id) {
-                        guard.active_side_channels.insert(side_id.clone(), run_id);
-                    }
-                }
-                EventMsg::SideChannelFinished(sc) => {
-                    let side_id = match sc {
-                        SideChannelEvent::Started { id, .. }
-                        | SideChannelEvent::Done { id, .. }
-                        | SideChannelEvent::Cancelled { id, .. }
-                        | SideChannelEvent::Error { id, .. } => id,
-                    };
-                    let run_id = {
-                        let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
-                        guard
-                            .active_side_channels
-                            .remove(side_id)
-                            .or_else(|| guard.pending_side_subs.remove(&ev.id))
-                    };
-                    let Some(run_id) = run_id else {
-                        continue;
-                    };
-                    let (status, err) = match sc {
-                        SideChannelEvent::Done { .. } => (AutopilotRunStatus::Success, None),
-                        SideChannelEvent::Cancelled { .. } => (
-                            AutopilotRunStatus::Failed,
-                            Some("autopilot side-channel cancelled".into()),
-                        ),
-                        SideChannelEvent::Error { message, .. } => {
-                            (AutopilotRunStatus::Failed, Some(message.clone()))
-                        }
-                        SideChannelEvent::Started { .. } => continue,
-                    };
-                    let _ = watcher_manager.finalize_run(&run_id, status, err);
-                }
-                _ => {}
-            }
+            process_autopilot_event(&ev, &watcher_manager, &watcher_in_flight, &mut failure);
         }
     });
     tracing::info!(tick_secs = tick, "autopilot driver started");
@@ -1959,5 +1980,125 @@ mod tests {
             thread.config().inherited_approval_mode.is_some(),
             "side-channel 应继承主会话权限模式槽"
         );
+    }
+
+    #[test]
+    fn apply_coordinator_from_config_sets_error_and_clears_on_disable() {
+        let dir = tempfile::tempdir().unwrap();
+        let factory = zhuye_subagent::SubAgentFactory::new(
+            zhuye_protocol::ThreadId::new(),
+            "mock/mock-1",
+            Arc::new(zhuye_llm::ModelRegistry::new()),
+            None,
+            Arc::new(ToolRegistry::new()),
+            CancellationToken::new(),
+            None,
+        );
+        // 预先注入 coordinator，模拟先启用后禁用/失败的热重载切换。
+        factory.set_worktree_coordinator(Some(Arc::new(zhuye_tools::WorktreeCoordinator::new(
+            dir.path().to_path_buf(),
+        ))));
+        assert!(factory.worktree_coordinator().is_some());
+
+        let tools = ToolRegistry::new();
+        // 非 git 目录启用 coordinator：必须写入 isolation error 并清掉旧 coordinator。
+        let mut enabled_cfg = zhuye_config::ZhuyeConfig::default();
+        enabled_cfg.coordinator = Some(zhuye_config::CoordinatorSection {
+            enabled: Some(true),
+            ..Default::default()
+        });
+        apply_coordinator_from_config(&enabled_cfg, dir.path(), None, &factory, &tools);
+        assert!(
+            factory.worktree_coordinator().is_none(),
+            "git_root 失败时应记录 isolation error 而非保留旧 coordinator"
+        );
+
+        // 切回禁用状态：必须显式重置 worktree_coordinator(None)。
+        factory.set_worktree_coordinator(Some(Arc::new(zhuye_tools::WorktreeCoordinator::new(
+            dir.path().to_path_buf(),
+        ))));
+        let mut disabled_cfg = zhuye_config::ZhuyeConfig::default();
+        disabled_cfg.coordinator = Some(zhuye_config::CoordinatorSection {
+            enabled: Some(false),
+            ..Default::default()
+        });
+        apply_coordinator_from_config(&disabled_cfg, dir.path(), None, &factory, &tools);
+        assert!(
+            factory.worktree_coordinator().is_none(),
+            "禁用 coordinator 时必须清零 worktree_coordinator"
+        );
+    }
+
+    #[test]
+    fn autopilot_turn_aborted_clears_stale_failure_before_next_turn() {
+        use zhuye_protocol::{
+            AbortReason, ErrorEvent, Event, EventMsg, TokenUsage, TurnAbortedEvent,
+            TurnCompleteEvent, TurnId, TurnStatus,
+        };
+        use zhuye_stream::autopilot::{AutopilotManager, AutopilotRun, AutopilotRunStatus};
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = AutopilotManager::new_with_root(dir.path().to_path_buf());
+        let in_flight = std::sync::Mutex::new(AutopilotInFlight::default());
+        let mut failure: Option<String> = None;
+
+        // 先模拟一轮出错，再模拟回合被中断。
+        let ev_err = Event {
+            id: "1".into(),
+            seq: 1,
+            msg: EventMsg::Error(ErrorEvent {
+                code: "ERR".into(),
+                message: "transient error".into(),
+                details: None,
+            }),
+        };
+        process_autopilot_event(&ev_err, &manager, &in_flight, &mut failure);
+        assert_eq!(failure.as_deref(), Some("transient error"));
+
+        let ev_abort = Event {
+            id: "2".into(),
+            seq: 2,
+            msg: EventMsg::TurnAborted(TurnAbortedEvent {
+                turn_id: TurnId::new(),
+                reason: AbortReason::UserInterrupt,
+            }),
+        };
+        process_autopilot_event(&ev_abort, &manager, &in_flight, &mut failure);
+        assert!(
+            failure.is_none(),
+            "TurnAborted 必须清空上一轮残留 failure: {failure:?}"
+        );
+
+        // 后续一次正常 autopilot run 不应被先前 failure 污染为 Failed。
+        manager
+            .add_run(AutopilotRun {
+                id: "run-2".into(),
+                executed_at_ms: 1000,
+                task_id: None,
+                status: AutopilotRunStatus::InProgress,
+                error: None,
+            })
+            .unwrap();
+        in_flight
+            .lock()
+            .unwrap()
+            .turn_runs
+            .push_back("run-2".into());
+
+        let ev_done = Event {
+            id: "3".into(),
+            seq: 3,
+            msg: EventMsg::TurnComplete(TurnCompleteEvent {
+                turn_id: TurnId::new(),
+                usage: TokenUsage::default(),
+                status: TurnStatus::Success,
+            }),
+        };
+        process_autopilot_event(&ev_done, &manager, &in_flight, &mut failure);
+
+        let history = manager.load_history().unwrap();
+        let run2 = history.into_iter().find(|r| r.id == "run-2").unwrap();
+        assert_eq!(run2.status, AutopilotRunStatus::Success);
+        assert_eq!(run2.error, None);
     }
 }

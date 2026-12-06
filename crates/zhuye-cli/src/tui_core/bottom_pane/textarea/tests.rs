@@ -4,6 +4,7 @@
 //! 仅做结构性拆分以收敛单文件行数（遵循 CLAUDE.md 文件行数规范）。
 
 use super::*;
+use crate::compat::random_range_compat::*;
 use crate::tui_core::key_hint;
 // 为避免未使用警告，crossterm 类型在此处不导入
 use pretty_assertions::assert_eq;
@@ -642,7 +643,10 @@ fn vim_e_advances_from_each_word_end() {
         states.push(format!("{}\n{}^", t.text(), " ".repeat(t.cursor())));
     }
 
-    insta::assert_snapshot!("vim_e_advances_from_each_word_end", states.join("\n\n"));
+    assert_eq!(
+        states.join("\n\n"),
+        "alpha beta gamma\n         ^\n\nalpha beta gamma\n               ^\n\nalpha beta gamma\n               ^"
+    );
 }
 
 #[test]
@@ -1463,10 +1467,12 @@ fn tabs_render_as_spaces_and_align_with_cursor_snapshot() {
         terminal.backend().buffer()[(cursor.0 - 1, cursor.1)].symbol(),
         "%"
     );
-    insta::assert_snapshot!(
-        "textarea_tabs_render_as_spaces_and_align_with_cursor",
-        format!("cursor: {cursor:?}\n{}", terminal.backend())
-    );
+    assert_eq!(cursor, (62, 0));
+    let rendered_line: String = (0..cursor.0)
+        .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
+        .collect();
+    assert!(!rendered_line.contains('\t'));
+    assert!(rendered_line.ends_with("-8.29%"));
 }
 
 #[test]

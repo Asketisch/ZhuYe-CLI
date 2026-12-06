@@ -20,7 +20,7 @@ use crate::tui_core::ui_consts::TRANSCRIPT_HINT;
 use crate::tui_core::wrapping::RtOptions;
 use crate::tui_core::wrapping::adaptive_wrap_line;
 use crate::tui_core::wrapping::adaptive_wrap_lines;
-use crate::utils_elapsed::format_duration;
+use crate::utils::elapsed::format_duration;
 use itertools::Itertools;
 use ratatui::prelude::*;
 use ratatui::style::Modifier;

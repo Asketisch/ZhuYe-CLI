@@ -98,7 +98,7 @@ pub async fn current_branch_name(_cwd: &Path) -> Option<String> {
 
 /// 解析根 git 项目（用于信任目的）。
 pub fn resolve_root_git_project_for_trust(
-    path: &crate::utils_absolute_path::AbsolutePathBuf,
+    path: &crate::utils::absolute_path::AbsolutePathBuf,
 ) -> Option<PathBuf> {
     get_git_repo_root(path.as_path())
 }

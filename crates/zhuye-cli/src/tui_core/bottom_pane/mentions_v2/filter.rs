@@ -1,6 +1,6 @@
-use crate::file_search::FileMatch;
-use crate::file_search::MatchType;
-use crate::utils_fuzzy_match::fuzzy_match;
+use crate::crate_stubs::file_search::FileMatch;
+use crate::crate_stubs::file_search::MatchType;
+use crate::utils::fuzzy_match::fuzzy_match;
 
 use super::candidate::Candidate;
 use super::candidate::MentionType;

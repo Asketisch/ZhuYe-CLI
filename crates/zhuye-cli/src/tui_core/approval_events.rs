@@ -15,7 +15,7 @@ use crate::app_server_protocol::NetworkApprovalContext;
 use crate::app_server_protocol::NetworkPolicyAmendment;
 use crate::app_server_protocol::NetworkPolicyRuleAction;
 use crate::tui_core::diff_model::FileChange;
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 

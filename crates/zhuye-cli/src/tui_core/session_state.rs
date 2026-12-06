@@ -11,8 +11,8 @@ use crate::protocol_compat::config_types::CollaborationMode;
 use crate::protocol_compat::config_types::Personality;
 use crate::protocol_compat::models::ActivePermissionProfile;
 use crate::protocol_compat::models::PermissionProfile;
-use crate::utils_absolute_path::AbsolutePathBuf;
-use crate::utils_path_uri::PathUri;
+use crate::utils::absolute_path::AbsolutePathBuf;
+use crate::utils::path_uri::PathUri;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SessionNetworkProxyRuntime {

@@ -1,10 +1,11 @@
 use crate::adapter::UiHistoryItem;
 use crate::history_render::statusline::ContextUsage;
-use crate::transcript_pager::TranscriptPager;
 use crate::tui_core::clipboard_copy::ClipboardLease;
 use crate::tui_core::history_cell::HistoryRenderMode;
 use crate::tui_core::public_widgets::composer_input::ComposerInput;
 use crate::tui_core::streaming::controller::StreamController;
+use crate::views::tasks_pager::TasksPager;
+use crate::views::transcript_pager::TranscriptPager;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -144,6 +145,182 @@ pub struct LoopState {
     pub next_fire: Instant,
 }
 
+/// 引擎驱动的五类挂起交互态（层 C）。
+///
+/// 与本地互斥浮层 [`LocalOverlay`] 正交并存：审批/plan 请求挂起期间，
+/// 用户仍可按 `Ctrl+T` 打开只读 transcript 查上下文再做决策。
+#[derive(Debug, Clone, Default)]
+pub struct PendingInteractions {
+    /// 待用户确认的工具 / hook 审批请求（y/n/a/s）。
+    pub approval: Option<PendingApproval>,
+    /// Plan mode：agent 提交 plan markdown 后等待用户 1/2/3/Esc 审批。
+    pub plan_approval: Option<PlanApprovalState>,
+    /// Plan mode：进入 plan 模式前的前置确认条（1=进入 / 3/Esc=取消）。
+    pub plan_enter_request: Option<PlanEnterRequestState>,
+    /// 结构化多题问答面板（`ask_user_question`）。
+    pub question: Option<QuestionPromptState>,
+    /// 自由文本询问输入捕获状态（`ask_user`）。
+    pub ask_user: Option<AskUserPendingState>,
+}
+
+impl PendingInteractions {
+    /// 按协议 `request_id`（plan 类为 `plan_id`）幂等清理匹配的挂起交互态。
+    pub fn resolve_by_id(&mut self, request_id: &str) {
+        if self.approval.as_ref().is_some_and(|p| p.id == request_id) {
+            self.approval = None;
+        }
+        if self
+            .plan_approval
+            .as_ref()
+            .is_some_and(|p| p.plan_id == request_id)
+        {
+            self.plan_approval = None;
+        }
+        if self
+            .plan_enter_request
+            .as_ref()
+            .is_some_and(|p| p.plan_id == request_id)
+        {
+            self.plan_enter_request = None;
+        }
+        if self
+            .question
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id)
+        {
+            self.question = None;
+        }
+        if self
+            .ask_user
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id)
+        {
+            self.ask_user = None;
+        }
+    }
+
+    /// 正常回合边界（非后台自动唤醒）：清回合内单步挂起态（approval / question / ask_user），
+    /// 保留可能跨回合挂起的 `plan_approval` / `plan_enter_request`。
+    pub fn clear_turn_scoped(&mut self) {
+        self.approval = None;
+        self.question = None;
+        self.ask_user = None;
+    }
+
+    /// 回合中止（`TurnAborted`）：无条件清全部五类挂起态。
+    ///
+    /// 上游 `PlanApprovalGate::cancel` / `cancel_all` 不会补发 `InteractionResolved`，
+    /// 若只清三项会导致 `plan_approval` / `plan_enter_request` 永久孤悬。
+    pub fn clear_on_turn_aborted(&mut self) {
+        self.clear_turn_scoped();
+        self.plan_approval = None;
+        self.plan_enter_request = None;
+    }
+
+    /// 权限模式切换（`PermissionModeChanged`）：同步清理进入 plan 与退出 plan 的待决条。
+    pub fn clear_on_mode_change(&mut self) {
+        self.plan_enter_request = None;
+        self.plan_approval = None;
+    }
+
+    /// 是否存在审批类底部/居中拦截条（工具/hook 审批或 plan 审批）。
+    pub fn has_blocking_approval_bar(&self) -> bool {
+        self.approval.is_some() || self.plan_approval.is_some()
+    }
+}
+
+/// 严格互斥的本地浮层状态（层 A 备屏分页器 + 层 B 居中选择器/确认框）。
+///
+/// 同一时刻最多只能打开一个浮层，从类型层消除多槽共存引发的 Z-order 与输入优先级倒挂，
+/// 同时以独立变体 `Split` 消除独立布尔字段 `split_view_active`。
+#[derive(Debug)]
+pub enum LocalOverlay {
+    /// Alt-screen：`/transcript`（Ctrl+T）、`/help`、`/plugin`、`/traces`、`/mcp`。
+    Transcript(TranscriptPager),
+    /// Alt-screen：`/split` 子代理最近输出双栏快照。
+    Split(TranscriptPager),
+    /// Alt-screen：`/diff` unified diff 视图。
+    Diff(TranscriptPager),
+    /// Alt-screen：`/tasks` / `/agents` 任务与子代理双栏视图。
+    Tasks(TasksPager),
+    /// Alt-screen：`/resume` / `/new` / `/fork <name>` / `/rename` 会话双栏视图。
+    Sessions {
+        pager: TasksPager,
+        entries: Vec<SessionEntry>,
+    },
+    /// 居中：`/prompt` 提示词层选择器。
+    PromptPicker {
+        selected: usize,
+        profiles: Vec<String>,
+    },
+    /// 居中：`/checkpoint` git 快照列表。
+    Checkpoint(crate::picker::checkpoint_overlay::CheckpointOverlayState),
+    /// 居中：`/checkpoint` rewind 高危操作二次确认框。
+    CheckpointRewindConfirm { sha: String },
+    /// 居中：`/fork` / `/rewind` 历史 user prompt 选择器。
+    ForkRewind(crate::picker::fork_rewind::ForkRewindState),
+    /// 居中：`/copy` 回复历史选择器。
+    CopyHistory(crate::picker::copy_history::CopyHistoryState),
+    /// 居中：`/skills` 技能中心选择器。
+    SkillsHub(crate::picker::skills_hub::SkillsHubState),
+    /// 居中：`/image` 图片附件选择器。
+    ImagePicker(ImagePickerState),
+    /// 居中：`/keymap` 快捷键只读预览选择器。
+    KeymapPicker(KeymapPickerState),
+    /// 居中：`/statusline` 状态栏开关配置选择器。
+    StatuslinePicker(StatuslinePickerState),
+    /// 居中：`/theme` 调色板选择器。
+    ThemePicker(ThemePickerState),
+}
+
+impl LocalOverlay {
+    /// 是否需要切换至终端备屏（alt-screen）绘制。
+    pub fn is_alt_screen(&self) -> bool {
+        matches!(
+            self,
+            Self::Transcript(_)
+                | Self::Split(_)
+                | Self::Diff(_)
+                | Self::Tasks(_)
+                | Self::Sessions { .. }
+        )
+    }
+
+    /// 是否为居中覆盖式 picker / modal（非全备屏分页器）。
+    pub fn is_centered_picker(&self) -> bool {
+        !self.is_alt_screen()
+    }
+
+    /// 当前是否打开了 checkpoint rewind 确认框。
+    pub fn is_rewind_confirm(&self) -> bool {
+        matches!(self, Self::CheckpointRewindConfirm { .. })
+    }
+
+    /// 取可变的 `TranscriptPager` 引用（Transcript / Split / Diff 共用）。
+    pub fn transcript_pager_mut(&mut self) -> Option<&mut TranscriptPager> {
+        match self {
+            Self::Transcript(p) | Self::Split(p) | Self::Diff(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// 取可变的 `TasksPager` 引用（Tasks / Sessions 共用）。
+    pub fn tasks_pager_mut(&mut self) -> Option<&mut TasksPager> {
+        match self {
+            Self::Tasks(p) | Self::Sessions { pager: p, .. } => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// 本地破坏性操作的 `y/n` 二次确认槽（层 D）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalConfirm {
+    Clear,
+    Archive,
+    Delete,
+}
+
 /// 稳定版 TUI 事件循环的顶级 UI 状态。
 ///
 /// `composer` 替换了原来的纯 `String` 输入，提供了多行
@@ -183,15 +360,18 @@ pub struct UiState {
     pub(crate) segment_start: usize,
     pub composer: ComposerInput,
     pub busy: bool,
+    /// 当前活跃回合是否来自 `bg-wake-*` 后台任务自动唤醒，用于在
+    /// `TurnCompleted` 收尾时保护主会话尚未应答的挂起交互不被误清。
+    pub(crate) current_turn_is_bg_wake: bool,
     pub status_line: Option<ratatui::text::Line<'static>>,
     /// HUD 第 2 行(metrics:工具调用统计)。
     pub metrics_line: Option<ratatui::text::Line<'static>>,
-    /// Ctrl+T transcript overlay。
-    pub(crate) transcript: Option<TranscriptPager>,
-    /// `/diff` diff 全屏 overlay(复用 TranscriptPager 渲染 diff 行)。
-    pub(crate) diff_overlay: Option<TranscriptPager>,
-    /// 待审批（y/n）。
-    pub(crate) pending_approval: Option<PendingApproval>,
+    /// 引擎驱动的五类挂起交互态（approval / plan / question / ask_user）。
+    pub pending: PendingInteractions,
+    /// 严格互斥的本地浮层（alt-screen 分页器 / 居中 picker / rewind 确认框）。
+    pub overlay: Option<LocalOverlay>,
+    /// 本地破坏性操作的 `y/n` 二次确认状态（clear / archive / delete）。
+    pub confirm: Option<LocalConfirm>,
     pub(crate) cwd: PathBuf,
     /// 当前回合开始时刻（用于回合分隔符的 "Worked for Nm"）。
     pub(crate) turn_started_at: Option<Instant>,
@@ -217,21 +397,10 @@ pub struct UiState {
     /// 供 `/mcp` overlay 展示真实状态)。
     pub(crate) mcp_servers: Vec<crate::adapter::McpServerView>,
     /// 当前主题调色板(`/theme` 切换后实时生效,渲染层引用语义角色而非硬编码颜色)。
-    pub(crate) palette: crate::theme::Palette,
-    /// `/tasks` overlay(alt-screen,左 message_list + 右 task/agent 面板)。
-    pub(crate) tasks_overlay: Option<crate::tasks_pager::TasksPager>,
+    pub(crate) palette: crate::term::theme::Palette,
     /// Vim 模式开关(底部状态行右侧显示 `INSERT` / `NORMAL`)。
     /// 与 `composer.toggle_vim_enabled()` 同步,启动期默认 off。
     pub vim_enabled: bool,
-    /// `/clear` 二次确认标志:输入 `/clear` 后显示确认提示,
-    /// 按 `y` 确认清除,按 `n` 取消。
-    pub pending_clear_confirm: bool,
-    /// M2 `/archive` 二次确认:y = 归档当前会话(`[archived] ` 前缀重命名,
-    /// 可逆)并退出;n / Esc = 取消。
-    pub pending_archive_confirm: bool,
-    /// M2 `/delete` 二次确认:y = 删除当前会话全部落盘文件(JSONL + 轮转
-    /// 副本 + 名字文件,不可逆)并退出;n / Esc = 取消。
-    pub pending_delete_confirm: bool,
     /// M2:确认后置位,主循环退出时执行归档(recorder 已停写,文件可安全改名)。
     pub archive_session_on_exit: bool,
     /// M2:确认后置位,主循环退出时执行删除(同上,退出后动手避免写竞争)。
@@ -269,16 +438,6 @@ pub struct UiState {
     /// 启动期从 `thread.config().permission_mode()` 读初值,后续由
     /// `PermissionModeChanged` 事件回流更新。驱动 HUD mode 段与 composer 占位符。
     pub permission_mode: zhuye_protocol::PermissionMode,
-    /// v1.x Plan mode:`PlanReady` 到来时填入,打开审批弹窗;
-    /// 用户 `1/2/3/Esc` 或 `PlanApproved/Rejected` 后清空。
-    pub plan_approval: Option<PlanApprovalState>,
-    /// v1.x:结构化问题面板(`ask_user_question`)。`QuestionAsked` 事件填入,
-    /// 用户作答/取消(`Op::AskUserQuestionResponse`)后清空。agent 阻塞等待,
-    /// 面板打开期间独占键盘。
-    pub pending_question: Option<QuestionPromptState>,
-    /// v1.x:自由文本询问(`ask_user`)。composer 下一条提交被捕获为回答,
-    /// Esc 回送空文本;回送后清空。
-    pub pending_ask_user: Option<AskUserPendingState>,
     /// v1.x `/raw [on|off]`：切换 raw scrollback 模式（绕过 markdown / glyph 改写）。
     pub raw_output: bool,
     /// 全屏模式：`history` 区距底部的滚动偏移（0 = 贴底，新消息可见）。
@@ -286,31 +445,6 @@ pub struct UiState {
     pub history_scroll_offset: u16,
     /// v1.x `/think`：切换 thinking 块显示（控制是否在 history 里画 thinking 行）。
     pub show_thinking: bool,
-    /// v1.x Tier 4.5：session overlay（/new /archive /delete /resume /fork /rename）。
-    /// 复用 `TasksPager` 的滚动状态;list 内容来自 `state.session_entries`。
-    pub session_overlay: Option<crate::tasks_pager::TasksPager>,
-    /// session list（由 `/resume` 打开 overlay 时填充）。
-    pub session_entries: Vec<SessionEntry>,
-    /// v1.x Tier 4.5：`/image` picker overlay。
-    pub image_picker: Option<ImagePickerState>,
-    /// v1.x Tier 4.5：`/keymap` picker overlay。
-    pub keymap_picker: Option<KeymapPickerState>,
-    /// v1.x Tier 4.5：`/statusline` picker overlay。
-    pub statusline_picker: Option<StatuslinePickerState>,
-    /// v1.x Tier 4.5：`/theme` picker overlay。
-    pub theme_picker: Option<ThemePickerState>,
-    /// v1.x Tier 5：`/checkpoint` overlay — git 快照列表。
-    pub checkpoint_overlay: Option<crate::picker::checkpoint_overlay::CheckpointOverlayState>,
-    /// v1.x Tier 5：checkpoint rewind 待确认 sha(二次确认)。
-    pub checkpoint_rewind_sha: Option<String>,
-    /// v1.x Tier 5: fork/rewind select overlay — 从历史 user prompt 选择。
-    pub fork_rewind: Option<crate::picker::fork_rewind::ForkRewindState>,
-    /// 提示词选择器的当前行和可选方案。
-    pub prompt_picker: Option<(usize, Vec<String>)>,
-    /// v1.x Tier 5: `/copy` overlay — 列出 agent 回复，选中后复制到剪贴板。
-    pub copy_history: Option<crate::picker::copy_history::CopyHistoryState>,
-    /// v1.x Tier 5: `/skills hub` overlay — 技能列表。
-    pub skills_hub: Option<crate::picker::skills_hub::SkillsHubState>,
     /// 活跃的剪贴板所有权 lease(Linux/X11 与部分 Wayland 需要写进程保持 handle)。
     ///
     /// `copy_to_clipboard` 在这些后端返回 `Some(ClipboardLease)`;若被立即丢弃,
@@ -318,10 +452,9 @@ pub struct UiState {
     /// 的 lease,下次 copy 时覆盖并 drop 旧的,让 lease 活到下一次复制或会话结束。
     /// 非 Linux 平台 lease 恒为 `None`,零成本。
     pub(crate) clipboard_lease: Option<ClipboardLease>,
-    /// 后台异步任务追踪：`emit_op` / 内联 spawn 产生的 fire-and-forget tasks。
-    /// TUI exit 时 `abort_all` 防止事件丢失。使用 `Arc<Mutex<JoinSet>>` 使其可
-    /// 在多个函数（handle_event / dispatch_slash_command / handle_key）中共享，
-    /// 避免级联签名变更。
+    /// 后台长驻/IO 任务追踪：session_rx / lifecycle_rx / smart_switch 轮询 /
+    /// 输入阻塞读取 / always-allow 权限落盘，在 TUI 退出时统一 `abort_all`
+    /// 收尾。（注：短生命期 `spawn_submission` 任务不入此表，靠 `event_tx` drop 退出。）
     pub(crate) background_tasks: Arc<Mutex<JoinSet<()>>>,
     /// v1.x fork 接线:当前会话的 ThreadId(从 `thread.config().session_id`
     /// 读初值)。fork overlay 用它作 `fork_with_history` 的 parent_id。
@@ -349,24 +482,18 @@ pub struct UiState {
     /// 不修的话:旧宽度历史行永久错位 + 新宽度 viewport 内容与 scrollback 宽度不一,
     /// 出现重叠/残影/重复显示,且永远不会自动恢复(只能重启 TUI)。
     pub(crate) needs_terminal_reflow: bool,
+    /// inline 模式下已刷新进原生 scrollback 的 `state.history` 尾部游标。
+    pub(crate) history_tail: usize,
     pub(crate) last_quit_press: Option<Instant>,
     /// v0.4+ `/loop <secs> <cmd>` 的本地调度状态。`None` 表示无活跃 loop。
-    /// 由文本提交路径的 `SlashOutcome::Loop` 分支设置/清空，主循环每帧检查
+    /// 由文本提交路径的 `ParsedSlashDetail::Loop` 分支设置/清空，主循环每帧检查
     /// `next_fire` 到点则提交 `command`。
     pub(crate) loop_state: Option<LoopState>,
-    /// v1.x Plan mode:`PlanRequest` 到来时填入,打开进入 plan 模式的确认条。
-    /// 用户 `1/3/Esc` 后回送 `Op::PlanApproval` 并清空。
-    pub(crate) plan_enter_request: Option<PlanEnterRequestState>,
     /// F49:`/split` 快照分屏 —— 子代理最近输出注册表(subagent_registry
     /// 快照的 CLI 侧等价物)。`SubagentProgress` 推送与 `SubagentStatus`
     /// (QuerySubagents 应答)投影在此按 child_id upsert。
-    pub(crate) split_feeds: crate::split_view::SplitFeedRegistry,
-    /// F49:`/split` 当前是否以快照占据 transcript overlay 槽。
-    /// 关闭(`/split off` / Esc)时据此清槽,不误伤 /help 等其他 transcript。
-    pub(crate) split_view_active: bool,
-    /// v1.x `background-watch`:`BackgroundTaskUpdated` 推送的后台任务快照表
-    /// (`bash(run_in_background=true)` 等),按 `task_id` upsert,供 `/ps`、
-    /// `/stop` 与 `/tasks` overlay 展示实时状态。
+    pub(crate) split_feeds: crate::views::split_view::SplitFeedRegistry,
+    /// F49:`/split` 当前快照注册表；是否展示由 `overlay: Some(LocalOverlay::Split(_))` 单一决定。
     pub(crate) bg_tasks: Vec<BackgroundTaskView>,
 }
 
@@ -444,7 +571,7 @@ pub struct ToolArgsStream {
     /// 累积的原始 JSON 片段(按上限截断,防止超长参数吃内存)。
     pub raw: String,
     /// 人读预览。
-    pub preview: crate::tool_args::ToolArgsPreview,
+    pub preview: crate::views::tool_args::ToolArgsPreview,
 }
 
 /// v1.x Tier 4.5:一条 session 记录（用于 `/resume` / `/fork` 等 overlay 列表）。
@@ -692,11 +819,12 @@ impl Default for UiState {
                 /*disable_paste_burst*/ false,
             ),
             busy: false,
+            current_turn_is_bg_wake: false,
             status_line: None,
             metrics_line: None,
-            transcript: None,
-            diff_overlay: None,
-            pending_approval: None,
+            pending: PendingInteractions::default(),
+            overlay: None,
+            confirm: None,
             cwd,
             turn_started_at: None,
             turn_cost_baseline: None,
@@ -708,12 +836,8 @@ impl Default for UiState {
             plan_steps: Vec::new(),
             agents: Vec::new(),
             mcp_servers: Vec::new(),
-            palette: crate::theme::Palette::DARK,
-            tasks_overlay: None,
+            palette: crate::term::theme::Palette::DARK,
             vim_enabled: false,
-            pending_clear_confirm: false,
-            pending_archive_confirm: false,
-            pending_delete_confirm: false,
             archive_session_on_exit: false,
             delete_session_on_exit: false,
             model_registry: None,
@@ -726,23 +850,8 @@ impl Default for UiState {
             notify_section: None,
             status_model: None,
             permission_mode: zhuye_protocol::PermissionMode::default(),
-            plan_approval: None,
-            pending_question: None,
-            pending_ask_user: None,
             raw_output: false,
             show_thinking: true,
-            session_overlay: None,
-            session_entries: Vec::new(),
-            image_picker: None,
-            keymap_picker: None,
-            statusline_picker: None,
-            theme_picker: None,
-            checkpoint_overlay: None,
-            checkpoint_rewind_sha: None,
-            fork_rewind: None,
-            prompt_picker: None,
-            copy_history: None,
-            skills_hub: None,
             clipboard_lease: None,
             background_tasks: Arc::new(Mutex::new(JoinSet::new())),
             session_id: None,
@@ -750,10 +859,9 @@ impl Default for UiState {
             user_prompt_turns: Vec::new(),
             last_quit_press: None,
             needs_terminal_reflow: false,
+            history_tail: 0,
             loop_state: None,
-            plan_enter_request: None,
-            split_feeds: crate::split_view::SplitFeedRegistry::default(),
-            split_view_active: false,
+            split_feeds: crate::views::split_view::SplitFeedRegistry::default(),
             bg_tasks: Vec::new(),
         }
     }

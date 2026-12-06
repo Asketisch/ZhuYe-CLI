@@ -26,14 +26,13 @@
 | Installed Plugins | `/plugin` / `/plugins` | `Installed Plugins` |
 | Fork / Rewind 选择器 | `/rewind`(需历史里有 user prompt) | `Rewind — select user prompt to re-edit & re-send` |
 
-**不可达**(命令被识别但未接线 / 未识别,详见 `test_slash.py` 的矩阵):
-Image Picker、Keymap Picker、Statusline Picker、Theme Picker、
-Checkpoint Overlay、Skills Hub、MCP Server Status、Traces、Sessions。
-本组用 `test_unreachable_overlays_stay_unreachable` 锁定这一事实。
+**全部 11 类核心弹层均已在运行时可达**:
+Transcript / Diff / Tasks & Agents / Installed Plugins / Fork-Rewind /
+Image Picker / Keymap Picker / Statusline Picker / Theme Picker /
+Checkpoint Overlay / Skills Hub / MCP Server Status / Traces / Sessions。
 
-⚠️ 黑盒踩坑(picker 的 `Nop` 键位不吞键,会掉到 composer 输入框):
-   在 picker 里按 `j`/`k` 既移动选择又往输入框打字;keymap / skills_hub /
-   statusline 的 `Enter` 也是 `Nop`。因此本组一律用 `Esc` 关闭。
+已修复 D5:居中 picker 的 `Action::Nop` 统一吞键,`j`/`k`/`down`/`Tab` 不再穿透到
+composer 或触发 `Shift+Tab`,O11 正向用例同步校验导航吞键与 `Esc` 关闭。
 """
 
 from __future__ import annotations
@@ -41,6 +40,8 @@ from __future__ import annotations
 import time
 
 import pytest
+
+from tui_pty import text_reply
 
 
 def _boot(tui):
@@ -194,42 +195,73 @@ def test_overlay_excludes_global_keys(tui) -> None:
         s.key("esc")
 
 
-# ── 不可达弹层:锁定「当前不可达」这一事实 ───────────────────────────────
+# ── Phase 3b 全面接线的 9 个弹层 + /new /rename /fork ───────────────────
 
-UNREACHABLE = [
-    ("/image", "Image Picker"),
-    ("/keymap", "Keymap"),
-    ("/statusline", "Statusline"),
-    ("/theme", "Theme"),
-    ("/checkpoint", "Checkpoints"),
-    ("/skills", "Skills Hub"),
-    ("/mcp", "MCP Server Status"),
-    ("/traces", "Traces:"),
-    ("/resume", "Sessions (Esc"),
+NEWLY_WIRED_OVERLAYS: list[tuple[str, str, tuple[str, ...], str | None]] = [
+    ("/image", "Image Picker", ("j", "down", "k"), None),
+    ("/keymap", "Keymap", ("j", "down", "k", "enter"), "仅当前会话生效"),
+    ("/statusline", "Statusline", ("tab", "j", "down", "k", "enter"), "仅当前会话生效"),
+    ("/theme", "Theme", ("j", "down", "k"), "仅当前会话生效"),
+    ("/checkpoint", "Checkpoints", ("j", "down", "k"), None),
+    ("/skills", "Skills Hub", ("j", "down", "k", "enter"), None),
+    ("/mcp", "MCP Server Status", ("j", "down", "k"), None),
+    ("/traces", "Traces", ("j", "down", "k"), None),
+    ("/resume", "Sessions (Esc", ("j", "down", "k"), None),
+    ("/new", "Sessions (Esc", ("j", "k"), None),
+    ("/rename", "Sessions (Esc", ("j", "k"), None),
 ]
 
 
 @pytest.mark.parametrize(
-    "command,title",
-    UNREACHABLE,
-    ids=[c for c, _t in UNREACHABLE],
+    "command,title,nav_keys,notice_after_close",
+    NEWLY_WIRED_OVERLAYS,
+    ids=[c for c, _t, _n, _m in NEWLY_WIRED_OVERLAYS],
 )
-def test_unreachable_overlays_stay_unreachable(tui, command: str, title: str) -> None:
-    """O11 未接线的弹层保持不可达(防回归:将来接线后本用例会失败并提醒更新矩阵)。
-
-    这些弹层的**渲染代码**存在且有 Rust 单测,但在运行时的 slash 分发里
-    不可达:命令要么落到「尚未接入分发」兜底,要么被 composer 静默拒收。
-    见 `tests/COVERAGE.md` §6 D-S2。
-    """
+def test_newly_wired_overlays_open_navigate_and_close(
+    tui,
+    command: str,
+    title: str,
+    nav_keys: tuple[str, ...],
+    notice_after_close: str | None,
+) -> None:
+    """O11 Phase 3b 接线的弹层：能打开、D5 导航键不穿透 composer、Esc 干净关闭。"""
     with _boot(tui) as s:
         s.type_text(command)
         s.key("enter")
-        time.sleep(2.5)
-        txt = s.normalized()
-        assert title not in txt, (
-            f"{command} 打开了 {title} 弹层 —— 覆盖矩阵需更新(见 COVERAGE.md §S 组)"
-        )
+        s.wait_text(title, timeout=15)
+        for key in nav_keys:
+            if len(key) == 1:
+                s.type_text(key)
+            else:
+                s.key(key)
+        s.key("esc")
+        s.wait_absent(title, timeout=10)
+        txt = s.wait_text("Send a message", timeout=10)
+        # 验证 D5:j/k/tab/enter 未落进 composer 草稿框（空框才展示 Send a message 占位）。
+        assert "▶ j" not in txt, f"{command} 内按键不应提交进历史:\n{txt[-400:]}"
+        assert "Send a message" in txt, f"{command} 内按 {nav_keys} 不应污染 composer:\n{txt[-400:]}"
+        if notice_after_close:
+            assert notice_after_close in txt, (
+                f"{command} 应输出 '{notice_after_close}' 诚实提示:\n{txt[-500:]}"
+            )
         assert not s.has_panic(), f"{command} 不应 panic:\n{s.raw_output()[-600:]}"
+
+
+def test_fork_overlay_opens_after_user_turn_and_closes(tui, mock_script) -> None:
+    """O11b 有历史用户消息后，`/fork` 打开 Fork 选择器且 `Esc` 关闭。"""
+    script = mock_script([text_reply("ok")] * 6)
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("fork anchor prompt")
+        s.key("enter")
+        s.wait_text("▶ fork anchor prompt", timeout=20)
+        s.type_text("/fork")
+        s.key("enter")
+        s.wait_text("Fork session", timeout=15)
+        s.type_text("j")
+        s.key("esc")
+        s.wait_absent("Fork session", timeout=10)
+        assert not s.has_panic()
 
 
 def test_mouse_events_are_inert(tui) -> None:
@@ -255,5 +287,5 @@ def test_mouse_events_are_inert(tui) -> None:
         assert s.alive(), "鼠标序列不应崩掉进程"
         assert not s.has_panic(), f"鼠标序列不应 panic:\n{s.raw_output()[-600:]}"
         assert "Send a message" in txt, "composer 应不受鼠标序列干扰"
-        for _cmd, title in UNREACHABLE:
+        for _cmd, title, _nav, _notice in NEWLY_WIRED_OVERLAYS:
             assert title not in txt, f"鼠标序列不应打开任何弹层(出现 {title})"

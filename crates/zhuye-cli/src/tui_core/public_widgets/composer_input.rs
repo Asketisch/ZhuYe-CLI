@@ -13,20 +13,16 @@ use crate::tui_core::app_event_sender::AppEventSender;
 use crate::tui_core::bottom_pane::ChatComposer;
 use crate::tui_core::bottom_pane::InputResult;
 use crate::tui_core::bottom_pane::slash_commands::PluginCommandEntry;
+use crate::tui_core::history_cell::HistoryCell;
 use crate::tui_core::render::renderable::Renderable;
-use crate::tui_core::slash_command::SlashCommand;
 
 /// 将按键事件送入 ComposerInput 后返回的动作。
 #[derive(Debug)]
 pub enum ComposerAction {
-    /// 用户提交了当前文本（通常通过 Enter）。包含已提交的文本。
+    /// 用户提交了当前文本（通常通过 Enter）。包含已提交的文本（如普通 prompt / 插件命令 / 行首空格绕过）。
     Submitted(String),
-    /// 用户选择或输入了一个斜杠命令（无参数）。
-    /// 在 composer 解析出 `InputResult::Command` 时产生。
-    Command(SlashCommand),
-    /// 用户输入了带参数的斜杠命令（例如 `/plan refactor`）。
-    /// 在 composer 解析出 `InputResult::CommandWithArgs` 时产生。
-    CommandWithArgs(SlashCommand, String),
+    /// 用户输入或选择了来自 `SLASH_REGISTRY` 的斜杠命令。
+    Slash(crate::slash::ParsedSlashCommand),
     /// 未发生提交；若 `needs_redraw()` 返回 true，UI 可能需要重绘。
     None,
 }
@@ -47,6 +43,8 @@ pub struct ComposerInput {
     history_path: Option<std::path::PathBuf>,
     /// Ctrl+R 反向搜索会话。`Some` 时按键先归搜索,不进编辑器。
     search: Option<crate::prompt_history::HistorySearch>,
+    /// D2 修复：从 composer 内部 `AppEvent::InsertHistoryCell` 提取的用户可见告警/提示文案。
+    pending_notices: Vec<String>,
 }
 
 impl ComposerInput {
@@ -103,6 +101,7 @@ impl ComposerInput {
             history,
             history_path,
             search: None,
+            pending_notices: Vec::new(),
         }
     }
 
@@ -171,17 +170,23 @@ impl ComposerInput {
             self.handle_app_events();
             return ComposerAction::None;
         }
-        let action = match self.inner.handle_key_event(key).0 {
-            InputResult::Submitted { text, .. } => {
-                self.record_submitted(&text);
-                ComposerAction::Submitted(text)
-            }
-            InputResult::Command(cmd) => ComposerAction::Command(cmd),
-            InputResult::CommandWithArgs(cmd, args, _) => {
-                ComposerAction::CommandWithArgs(cmd, args)
-            }
-            _ => ComposerAction::None,
-        };
+        let action =
+            match self.inner.handle_key_event(key).0 {
+                InputResult::Submitted { text, .. } => {
+                    self.record_submitted(&text);
+                    ComposerAction::Submitted(text)
+                }
+                InputResult::Command(cmd) => ComposerAction::Slash(
+                    crate::slash::build_parsed_command(cmd.into(), cmd.command(), None),
+                ),
+                InputResult::CommandWithArgs(cmd, args, _) => ComposerAction::Slash(
+                    crate::slash::build_parsed_command(cmd.into(), cmd.command(), Some(args)),
+                ),
+                InputResult::RegistryCommand { id, args } => {
+                    ComposerAction::Slash(crate::slash::build_parsed_command(id, "", args))
+                }
+                _ => ComposerAction::None,
+            };
         self.handle_app_events();
         action
     }
@@ -478,26 +483,60 @@ impl ComposerInput {
         events
     }
 
-    /// 排空内部 app-event 通道，通过扫描当前目录来处理文件搜索请求，
-    /// 并将结果回传给 composer 的提及（mention）弹窗。
+    /// 提取并清空自上次排空以来由 composer 内部发出的提示文本（如 `Unrecognized command`）。
+    pub fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_notices)
+    }
+
+    fn extract_cell_notice(cell: &dyn HistoryCell) -> Option<String> {
+        let lines: Vec<String> = cell
+            .display_lines(u16::MAX)
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .map(|text| {
+                let trimmed = text.trim_end();
+                trimmed
+                    .strip_prefix("• ")
+                    .or_else(|| trimmed.strip_prefix("■ "))
+                    .unwrap_or(trimmed)
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// 排空内部 app-event 通道：处理 `@` 文件搜索并将 `InsertHistoryCell` 转为可见 Notice。
     fn handle_app_events(&mut self) {
         use crate::tui_core::app_event::AppEvent;
         let events = self.take_app_events();
         for event in events {
-            if let AppEvent::StartFileSearch(query) = event {
-                let matches = file_search(&query);
-                self.inner.on_file_search_result(query, matches);
+            match event {
+                AppEvent::StartFileSearch(query) => {
+                    let matches = file_search(&query);
+                    self.inner.on_file_search_result(query, matches);
+                }
+                AppEvent::InsertHistoryCell(cell) => {
+                    if let Some(msg) = Self::extract_cell_notice(cell.as_ref()) {
+                        self.pending_notices.push(msg);
+                    }
+                }
+                _ => {}
             }
-            // 在 stable TUI 路径中，其他 app 事件均为空操作。
         }
     }
 }
 
 /// 遵循 .gitignore 的模糊文件搜索。返回按分数排序的最多 50 条匹配结果。
 /// 用于填充 stable TUI 路径中的 @ 提及（mention）弹窗。
-fn file_search(query: &str) -> Vec<crate::file_search::FileMatch> {
-    use crate::file_search::{FileMatch, MatchType};
-    use crate::utils_fuzzy_match::fuzzy_match;
+fn file_search(query: &str) -> Vec<crate::crate_stubs::file_search::FileMatch> {
+    use crate::crate_stubs::file_search::{FileMatch, MatchType};
+    use crate::utils::fuzzy_match::fuzzy_match;
     use std::path::PathBuf;
 
     if query.is_empty() {

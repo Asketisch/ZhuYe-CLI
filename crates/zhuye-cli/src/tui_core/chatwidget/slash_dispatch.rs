@@ -1023,8 +1023,8 @@ impl ChatWidget {
                     QueueDrain::Continue
                 }
                 // chatwidget 路径的 find_slash_command 传了空插件列表(见上),
-                // 此臂实际不可达;保守按纯文本回提,交由 runtime 侧处理。
-                SlashCommandItem::Plugin(_) => {
+                // 并已与主 TUI 分发路径隔离；Registry/Plugin 保守按纯文本回提。
+                SlashCommandItem::Plugin(_) | SlashCommandItem::Registry(_) => {
                     self.submit_user_message(UserMessage {
                         text,
                         local_images,

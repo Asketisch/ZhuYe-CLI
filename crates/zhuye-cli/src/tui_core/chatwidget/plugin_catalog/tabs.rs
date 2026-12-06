@@ -75,7 +75,9 @@ pub(super) fn is_personal_marketplace_path(marketplace_path: &std::path::Path) -
         })
         .is_some_and(|personal_path| {
             personal_path
-                == crate::utils_absolute_path::AbsolutePathBuf::from(marketplace_path.to_path_buf())
+                == crate::utils::absolute_path::AbsolutePathBuf::from(
+                    marketplace_path.to_path_buf(),
+                )
         })
 }
 

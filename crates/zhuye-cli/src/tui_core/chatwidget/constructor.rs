@@ -1,7 +1,7 @@
 //! `ChatWidget` 的构造与初始装配。
 
 use super::*;
-use crate::random_range_compat::*;
+use crate::compat::random_range_compat::*;
 
 impl ChatWidget {
     pub(crate) fn new_with_app_event(common: ChatWidgetInit) -> Self {

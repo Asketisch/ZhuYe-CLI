@@ -13,21 +13,20 @@
 
 | 类别 | 含义 | 断言 |
 |---|---|---|
-| `wired` | 已接线,有真实行为 | 屏幕出现指定文本 |
+| `wired` | 已接线,有真实行为 | 屏幕出现指定文本(且不含占位提示) |
 | `placeholder` | 命令被识别,但本构建未接入 | 屏幕出现「尚未接入分发」等占位文案 |
-| `unrecognized` | 命令**未被识别**,提交被静默吞掉 | 原文留在输入框,且无任何 notice |
+| `unrecognized` | 命令**未被识别**,提交被拒收并给出提示 | 屏幕出现 `Unrecognized command` 且输入留在框内 |
 | `exit` | 退出 TUI | 进程退出码 0 |
 
-> ⚠️ `unrecognized` 这一类是**当前实现的已知行为**(见 COVERAGE.md §6 D-S1):
-> composer 的 `validate_submission` 只放行「枚举里可见的命令」与
-> `is_legacy_passthrough_slash` 白名单,其余命令的 Info cell
-> ("Unrecognized command '/x'")被 `ComposerInput::handle_app_events` 丢弃,
-> 用户只看到「输入还在框里、没发出去」。本组**锁定当前行为**,防止静默漂移。
+> ✅ D2 已修复:未知 slash 命令通过 `ComposerInput::take_notices` 将
+> `Unrecognized command '/<cmd>'` 正常输出到主历史 Notice,并保持草稿在输入框内。
+> Q2b 已收严:行首含空格（如 `" /clear"`）一律视作普通用户输入，不解析为斜杠命令。
 """
 
 from __future__ import annotations
 
 import re
+import sys
 import time
 
 import pytest
@@ -40,9 +39,8 @@ from tui_pty import text_reply
 MATRIX: list[tuple[str, str, str, str]] = [
     # ── wired:有真实行为 ──────────────────────────────────────────────
     ("model", "mock/gpt-4o", "wired", "switched to 'mock/gpt-4o'"),
-    # v1.5 接线:`/model` 无参 → 列出 provider 真实模型清单(mock provider
-    # 没有清单端点 → 如实报错,不能静默)。
-    ("model", "", "wired", "/model:"),
+    # Phase 3a 修复 `/model` 假绿:无参尝试拉取模型清单(mock 无端点→如实报错,绝非占位文案)。
+    ("model", "", "wired", "/model: 无法获取 provider"),
     ("vim", "", "wired", "Vim mode enabled"),
     ("status", "", "wired", "/status: model:"),
     ("usage", "", "wired", "/usage: input:"),
@@ -60,8 +58,8 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("side", "", "wired", "/side: 用法 /side <message>"),
     ("side", "hello", "wired", "旁路 agent"),
     ("btw", "hello", "wired", "旁路 agent"),
-    ("mcp", "", "wired", "MCP server"),
-    ("skills", "", "wired", "技能管理未接入当前构建"),
+    ("mcp", "", "panel", "MCP Server Status"),
+    ("skills", "", "panel", "Skills Hub"),
     ("hooks", "", "wired", "hooks 浏览未接入当前构建"),
     ("rewind", "", "wired", "no user prompts to rewind to yet"),
     ("clear", "", "wired", "Clear scrollback?"),
@@ -85,29 +83,29 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("split", "", "panel", "Subagent split view (SNAPSHOT"),
     ("exit", "", "exit", ""),
     ("quit", "", "exit", ""),
-    # ── placeholder:被识别但本构建未接入 ─────────────────────────────
-    ("ide", "", "placeholder", "尚未接入分发"),
-    ("keymap", "", "placeholder", "尚未接入分发"),
+    # ── Phase 3b 转正的 S6 命令行与弹层 ──────────────────────────────
+    ("ide", "", "wired", "/ide:"),
+    ("keymap", "", "panel", "Keymap"),
     ("experimental", "", "placeholder", "尚未接入分发"),
     ("approve", "", "placeholder", "尚未接入分发"),
     ("memories", "", "placeholder", "尚未接入分发"),
     ("import", "", "placeholder", "尚未接入分发"),
-    ("review", "", "placeholder", "尚未接入分发"),
-    ("new", "", "placeholder", "尚未接入分发"),
-    ("archive", "", "placeholder", "尚未接入分发"),
-    ("delete", "", "placeholder", "尚未接入分发"),
-    ("resume", "", "placeholder", "尚未接入分发"),
-    ("fork", "", "placeholder", "尚未接入分发"),
-    ("app", "", "placeholder", "尚未接入分发"),
-    ("init", "", "placeholder", "尚未接入分发"),
+    ("review", "", "wired", "Please review my current changes"),
+    ("new", "", "panel", "Sessions (Esc"),
+    ("archive", "", "wired", "Archive current session?"),
+    ("delete", "", "wired", "Permanently delete current session files"),
+    ("resume", "", "panel", "Sessions (Esc"),
+    ("fork", "", "panel", "no user prompts to fork from yet"),
+    ("app", "", "placeholder", "尚未接入分发") if sys.platform in ("darwin", "win32") else ("app", "", "unrecognized", ""),
+    ("init", "", "wired", "Create an AGENTS.md"),
     ("agent", "", "placeholder", "尚未接入分发"),
-    ("copy", "", "placeholder", "尚未接入分发"),
-    ("raw", "", "placeholder", "尚未接入分发"),
-    ("mention", "", "placeholder", "尚未接入分发"),
+    ("copy", "", "wired", "/copy: no agent reply yet."),
+    ("raw", "", "wired", "Raw output mode: ON"),
+    ("mention", "", "wired", "switch search modes"),
     ("debug-config", "", "placeholder", "尚未接入分发"),
     ("title", "", "placeholder", "尚未接入分发"),
-    ("statusline", "", "placeholder", "尚未接入分发"),
-    ("theme", "", "placeholder", "尚未接入分发"),
+    ("statusline", "", "panel", "Statusline"),
+    ("theme", "", "panel", "Theme"),
     ("pets", "", "placeholder", "尚未接入分发"),
     ("prompt", "", "panel", "ZhuYe 默认"),
     ("logout", "", "placeholder", "尚未接入分发"),
@@ -115,29 +113,30 @@ MATRIX: list[tuple[str, str, str, str]] = [
     ("ps", "", "wired", "/ps:"),
     ("stop", "", "wired", "/stop:"),
     ("clean", "", "wired", "/stop:"),
-    ("personality", "", "placeholder", "尚未接入分发"),
+    ("personality", "", "wired", "/personality: querying prompt layers"),
     ("debug-m-drop", "", "placeholder", "尚未接入分发"),
     ("debug-m-update", "", "placeholder", "尚未接入分发"),
-    ("rename", "some-name", "placeholder", "尚未接入分发"),
+    ("rename", "some-name", "wired", "renamed current session"),
     ("pet", "", "placeholder", "尚未接入分发"),
-    # ── unrecognized:命令未被识别,输入被静默吞掉 ─────────────────────
+    # ── feature/平台门控隐藏的未识别命令 ─────────────────────────────
     ("setup-default-sandbox", "", "unrecognized", ""),
     ("sandbox-add-read-dir", "/tmp", "unrecognized", ""),
     ("apps", "", "unrecognized", ""),
     ("rollout", "", "unrecognized", ""),
     ("test-approval", "", "unrecognized", ""),
-    ("version", "", "unrecognized", ""),
-    ("doctor", "", "unrecognized", ""),
-    ("history", "", "unrecognized", ""),
-    ("files", "", "unrecognized", ""),
-    ("branch", "", "unrecognized", ""),
-    ("image", "", "unrecognized", ""),
-    ("img", "", "unrecognized", ""),
-    ("checkpoint", "", "unrecognized", ""),
-    ("traces", "", "unrecognized", ""),
-    ("think", "", "unrecognized", ""),
-    ("thinking", "", "unrecognized", ""),
-    ("retry", "", "unrecognized", ""),
+    # ── D 类 10 条历史实现命令（Phase 3b 全部转正） ──────────────────
+    ("version", "", "wired", "/version: ZhuYe-CLI"),
+    ("doctor", "", "wired", "/doctor: ZhuYe-CLI environment check"),
+    ("history", "", "wired", "/history: 0 user messages"),
+    ("files", "", "wired", "/files:"),
+    ("branch", "", "wired", "/branch:"),
+    ("image", "", "panel", "Image Picker"),
+    ("img", "", "panel", "Image Picker"),
+    ("checkpoint", "", "panel", "Checkpoints"),
+    ("traces", "", "panel", "Traces"),
+    ("think", "", "wired", "Thinking blocks: hidden"),
+    ("thinking", "", "wired", "Thinking blocks: hidden"),
+    ("retry", "", "wired", "/retry: no previous user prompt"),
 ]
 
 
@@ -153,9 +152,12 @@ def _submit(s, command: str, args: str) -> None:
     MATRIX,
     ids=[f"{c} {a}".strip() for c, a, _k, _e in MATRIX],
 )
-def test_slash_command_outcome(tui, command: str, args: str, kind: str, expect: str) -> None:
+def test_slash_command_outcome(
+    tui, mock_script, command: str, args: str, kind: str, expect: str
+) -> None:
     """S1 每条 slash 命令的运行时结局符合矩阵。"""
-    with tui() as s:
+    script = mock_script([text_reply("ok")] * 6) if command in ("review", "init") else None
+    with tui(script=script) as s:
         s.wait_boot(timeout=30)
         _submit(s, command, args)
 
@@ -171,10 +173,8 @@ def test_slash_command_outcome(tui, command: str, args: str, kind: str, expect: 
             return
 
         if kind == "unrecognized":
-            # 未识别的命令:输入保留在 composer,且没有任何 notice。
-            time.sleep(2.0)
-            txt = s.normalized()
-            assert "⚠" not in txt, f"/{command} 未被识别时不应出现 notice:\n{txt[-400:]}"
+            # 未识别的命令(D2 已修复):主历史出现 Unrecognized command notice,且草稿留在 composer。
+            txt = s.wait_text(f"Unrecognized command '/{command}'", timeout=10)
             assert f"/{command}" in txt, (
                 f"/{command} 未被识别时应留在输入框:\n{txt[-400:]}"
             )
@@ -187,20 +187,21 @@ def test_slash_command_outcome(tui, command: str, args: str, kind: str, expect: 
             s.wait_text(expect, timeout=20)
         else:
             s.wait_text(expect, timeout=20)
+        if kind == "wired":
+            assert "尚未接入分发" not in s.normalized(), (
+                f"/{command} 标为 wired 不得落入占位提示"
+            )
         assert not s.has_panic(), f"/{command} 不应 panic:\n{s.raw_output()[-600:]}"
 
 
-def test_unknown_command_is_silently_rejected(tui) -> None:
-    """S2 完全不存在的命令:不报错、不提交,输入留在框里。"""
+def test_unknown_command_shows_notice_and_keeps_draft(tui) -> None:
+    """S2 完全不存在的命令:输出 Unrecognized command 提示,不提交,输入留在框里(D2 已修)。"""
     with tui() as s:
         s.wait_boot(timeout=30)
         _submit(s, "definitely-not-a-command", "")
-        time.sleep(2.0)
-        txt = s.normalized()
-        assert "definitely-not-a-command" in txt, "未知命令应留在输入框"
-        assert "Unrecognized" not in txt, (
-            f"当前实现丢弃了 Unrecognized 提示(已知行为 D-S1),不应出现在屏幕上:\n{txt[-400:]}"
-        )
+        txt = s.wait_text("Unrecognized command '/definitely-not-a-command'", timeout=10)
+        assert "/definitely-not-a-command" in txt, "未知命令应留在输入框"
+        assert not s.has_panic()
 
 
 def test_prompt_picker_can_select_and_save_default(tui) -> None:
@@ -283,23 +284,17 @@ def test_leading_space_allows_unknown_command(tui, mock_script) -> None:
         s.wait_text("▶ /not-a-real-command", timeout=30)
 
 
-def test_leading_space_still_parses_known_command(tui) -> None:
-    """S8 行首空格**不**阻止已知命令被解析(当前行为,见 COVERAGE.md §6 D-S3)。
-
-    `validate_submission` 的 `input_starts_with_space` 只影响「未知命令」
-    的拦截;legacy 通道的 `dispatch_slash` 入口做了 `text.trim()`,所以
-    `" /clear"` 仍会被解析成 `/clear` 并弹二次确认。本用例锁定这一现状,
-    避免静默漂移。
-    """
-    with tui() as s:
+def test_leading_space_disables_known_command_parsing(tui, mock_script) -> None:
+    """S8 Q2b 收严:行首含空格（`" /clear"`）一律按普通用户消息提交，不解析为命令。"""
+    script = mock_script([text_reply("ok")] * 6)
+    with tui(script=script) as s:
         s.wait_boot(timeout=30)
         s.type_text(" /clear")
         s.key("enter")
-        s.wait_text("Clear scrollback", timeout=15)
-        s.type_text("n")
-        s.key("enter")
-        # 确认提示是**历史项**,不会被移除;取消以新 notice 表明。
-        s.wait_text("Clear cancelled.", timeout=10)
+        txt = s.wait_text("▶ /clear", timeout=30)
+        assert "Clear scrollback" not in txt, (
+            f"Q2b 收严后行首空格不得触发 /clear 二次确认:\n{txt[-400:]}"
+        )
 
 
 def test_compact_with_instructions_shows_focus_notice(tui) -> None:

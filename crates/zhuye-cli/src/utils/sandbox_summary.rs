@@ -8,7 +8,7 @@
 
 use crate::protocol_compat::models::PermissionProfile;
 use crate::protocol_compat::permissions::NetworkSandboxPolicy;
-use crate::utils_absolute_path::AbsolutePathBuf;
+use crate::utils::absolute_path::AbsolutePathBuf;
 
 fn network_suffix(network: NetworkSandboxPolicy) -> &'static str {
     if network.is_enabled() {

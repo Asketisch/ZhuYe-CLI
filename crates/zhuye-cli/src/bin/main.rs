@@ -36,6 +36,10 @@ struct Cli {
     /// headless 模式下被忽略。
     #[command(flatten)]
     tui_args: TuiArgs,
+
+    /// 内部自审接口：向 stdout 输出权威 slash 注册表与 picker 标题 JSON 后退出。
+    #[arg(long = "dump-slash-registry", hide = true)]
+    dump_slash_registry: bool,
 }
 
 /// 顶层子命令。
@@ -212,6 +216,10 @@ enum TracesAction {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if cli.dump_slash_registry {
+        println!("{}", zhuye_cli::dump_slash_registry_json());
+        return Ok(());
+    }
     // 全局 `--cwd` / `-C`:最早应用,后续 `current_dir()` / 配置路径都基于此。
     if let Some(p) = &cli.cwd {
         std::env::set_current_dir(p).map_err(|e| anyhow::anyhow!("--cwd {}: {e}", p.display()))?;

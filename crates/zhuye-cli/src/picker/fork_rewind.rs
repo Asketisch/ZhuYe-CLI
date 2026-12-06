@@ -26,11 +26,16 @@ pub enum ForkRewindMode {
     Rewind,
 }
 
+/// Fork 弹层主标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = " Fork session — select user prompt as fork point ";
+/// Rewind 弹层标题常量。
+pub const REWIND_TITLE: &str = " Rewind — select user prompt to re-edit & re-send ";
+
 impl ForkRewindMode {
     pub fn title(&self) -> &'static str {
         match self {
-            Self::Fork => " Fork session — select user prompt as fork point ",
-            Self::Rewind => " Rewind — select user prompt to re-edit & re-send ",
+            Self::Fork => OVERLAY_TITLE,
+            Self::Rewind => REWIND_TITLE,
         }
     }
 

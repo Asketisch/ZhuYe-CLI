@@ -19,6 +19,9 @@ fn scope_str(scope: zhuye_plugin::PluginScope) -> &'static str {
     }
 }
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = "Installed Plugins";
+
 /// 生成插件 overlay 内容(供 TranscriptPager 使用)。
 ///
 /// `enabled_plugins` 是 config `[plugins].enabled_plugins`(或空切片)。
@@ -26,7 +29,7 @@ pub fn load_plugins(enabled_plugins: &[String]) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     lines.push(Line::from(Span::styled(
-        "Installed Plugins",
+        OVERLAY_TITLE,
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(ratatui::style::Modifier::BOLD),

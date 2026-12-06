@@ -37,6 +37,9 @@ pub enum CheckpointAction {
     Nop,
 }
 
+/// 弹层标题常量（render 与 `--dump-slash-registry` 清单共用）。
+pub const OVERLAY_TITLE: &str = "Checkpoints";
+
 /// 渲染 checkpoint overlay(居中覆盖层)。由 `tui/mod.rs::draw` 在主布局之上调用。
 pub fn draw(
     overlay: &CheckpointOverlayState,
@@ -47,11 +50,10 @@ pub fn draw(
 
     let total = overlay.entries.len();
     let title = if total == 0 {
-        " Checkpoints (none yet) — c create · q/Esc close ".to_string()
+        format!(" {OVERLAY_TITLE} (none yet) — c create · q/Esc close ")
     } else {
         format!(
-            " Checkpoints [{}] — c create · r/Enter rewind · y copy sha · R refresh · q/Esc close ",
-            total
+            " {OVERLAY_TITLE} [{total}] — c create · r/Enter rewind · y copy sha · R refresh · q/Esc close "
         )
     };
 

@@ -30,7 +30,7 @@ pub struct SkillMetadata {
     pub short_description: Option<String>,
     pub interface: Option<SkillInterface>,
     pub dependencies: Option<serde_json::Value>,
-    pub path: crate::utils_absolute_path::AbsolutePathBuf,
+    pub path: crate::utils::absolute_path::AbsolutePathBuf,
     pub scope: SkillScope,
     pub enabled: bool,
 }

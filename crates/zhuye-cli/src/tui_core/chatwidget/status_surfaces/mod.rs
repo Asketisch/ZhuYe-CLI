@@ -18,7 +18,7 @@ use crate::tui_core::chatwidget::limit_label_for_window;
 use crate::tui_core::chatwidget::rate_limits::get_limits_duration;
 use crate::tui_core::legacy_core::config::Config;
 use crate::tui_core::status::format_tokens_compact;
-use crate::utils_sandbox_summary::summarize_permission_profile;
+use crate::utils::sandbox_summary::summarize_permission_profile;
 
 use super::status_state::TerminalTitleStatusKind;
 

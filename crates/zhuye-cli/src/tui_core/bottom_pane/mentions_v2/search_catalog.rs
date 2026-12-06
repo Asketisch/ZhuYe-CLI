@@ -1,5 +1,5 @@
 use crate::app_server_protocol::SkillMetadata;
-use crate::plugin::PluginCapabilitySummary;
+use crate::crate_stubs::plugin::PluginCapabilitySummary;
 
 use crate::tui_core::skills_helpers::skill_description;
 use crate::tui_core::skills_helpers::skill_display_name;

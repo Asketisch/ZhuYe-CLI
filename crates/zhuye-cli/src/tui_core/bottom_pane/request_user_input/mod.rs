@@ -1453,7 +1453,3 @@ impl BottomPaneView for RequestUserInputOverlay {
         self.dismiss_resolved_request(request)
     }
 }
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;

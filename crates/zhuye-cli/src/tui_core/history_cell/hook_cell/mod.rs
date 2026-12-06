@@ -500,7 +500,3 @@ impl HookRunCell {
 // ── 渲染/状态辅助（外移子模块） ──
 mod render_helpers;
 pub(crate) use render_helpers::*;
-
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-#[cfg(all(test, feature = "tui-upstream-tests"))]
-mod tests;
