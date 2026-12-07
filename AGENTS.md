@@ -105,17 +105,34 @@ zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secr
 2. **ratatui/crossterm 是 nornagon fork**(根 `Cargo.toml` `[patch.crates-io]` 固定 rev),
    依赖官方版没有的 unstable feature(`scrolling-regions`、`unstable-backend-writer`、
    `rendered-line-info`、`WidgetRef`、`event-stream`、`bracketed-paste`)。不要改回 crates.io 官方版。
-3. **bootstrap 必须用 `current_thread` runtime**:fork 版 crossterm 的 `event::poll/read`
+3. **引擎实验性能力统一门控在 `[features] experimental`**:submodule 自 v0.1.19-18
+   (`7157b5d2`)起把 17 个 crate 的实验性能力模块门控在同名 feature
+   (postgres 会话后端 / SSE Redis / CoW 沙箱 / egress 白名单 / Windows 沙箱 FFI /
+   上下文治理 / LLM 审批评审器 / 长尾记忆 / 混合检索 / 特征位注册表 / 提示词
+   mentions+rules / code_mode / 任务图 / 流水线动态流 / 长程自治 / 外部 agent 编排 /
+   子代理治理 / `RoleBinding`+`CapabilitySlots` 等)。
+   本仓库要求「submodule 的所有功能都能在当前项目内使用」,故:
+   - 根 `[workspace.dependencies]` 对对应引擎 crate 统一带 `features = ["experimental"]`;
+   - `crates/zhuye-cli/Cargo.toml` 声明同名 feature 且 `default = ["experimental"]`;
+   - `crates/zhuye-cli/tests/experimental_surface.rs` 是这条要求的**可执行断言**
+     (逐条 `type_name::<…>()` + 纯函数行为断言,覆盖 17 crate / 26 个 experimental
+     模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块)。
+
+   **引擎新增实验性模块时,同步在本仓镜像打开 feature 并在该测试文件补一行断言**,
+   否则该能力在本仓不可用(且 `cargo check` 会因缺符号直接失败 —— 这是刻意的早期
+   失败信号)。变异验证已实测:摘掉任一 crate 的 `features = ["experimental"]` 即
+   `E0432` 编译失败。
+4. **bootstrap 必须用 `current_thread` runtime**:fork 版 crossterm 的 `event::poll/read`
    绑定调用线程内部锁,多线程 runtime 下 poll 会因锁竞争恒 false。见 `bootstrap.rs` 注释。
-4. `.cargo/config.toml` 设 `INSTA_WORKSPACE_ROOT=""` 是 insta 在嵌套 workspace 下的路径修复,勿删。
-5. `tui_core/` 为本仓库自包含的呈现原语,行为以本仓库代码为准;第三方来源与
+5. `.cargo/config.toml` 设 `INSTA_WORKSPACE_ROOT=""` 是 insta 在嵌套 workspace 下的路径修复,勿删。
+6. `tui_core/` 为本仓库自包含的呈现原语,行为以本仓库代码为准;第三方来源与
    许可证见 [NOTICE](NOTICE)。
-6. 历史 vendored 不可达测试门控(`tui-upstream-tests`)已在 Phase 0 清理:`textarea` / `notifications` / `markdown` / `motion` 等活跃原语纯单测已并入默认 `cargo test`,其余不可达上游测试面已移除(不再保留长期坏掉的隐藏编译面)。
-7. Plan mode 写盘:PlanWrite 工具把 plan markdown 写到 `<workspace>/.zhuye/plan/<name>.md`,
+7. 历史 vendored 不可达测试门控(`tui-upstream-tests`)已在 Phase 0 清理:`textarea` / `notifications` / `markdown` / `motion` 等活跃原语纯单测已并入默认 `cargo test`,其余不可达上游测试面已移除(不再保留长期坏掉的隐藏编译面)。
+8. Plan mode 写盘:PlanWrite 工具把 plan markdown 写到 `<workspace>/.zhuye/plan/<name>.md`,
    ExitPlanMode 读取;`PlanWriteTool` 必须与 Enter/ExitPlanMode 一起注册 —— 上游 8da90e5 起
    由单一事实源 `zhuye_tools::register_builtin_tools_with_gates` 保证,本仓 `bootstrap.rs`
    勿手工内联追加工具注册(见 `crates/zhuye-cli/AGENTS.md` 约束 7/8)。
-8. **slash 命令单一事实源架构**:所有 slash 命令声明、别名、可见性与状态统一定义在
+9. **slash 命令单一事实源架构**:所有 slash 命令声明、别名、可见性与状态统一定义在
    `crates/zhuye-cli/src/slash/registry.rs` 的 `SLASH_REGISTRY`,由
    `crate::slash::parse_slash` 唯一解析,并经 `tui/slash_exec.rs::execute_slash`
    单一穷举匹配分发(`history_render::dispatch_slash` legacy 通道与双轨行为漂移已清除)。
@@ -123,7 +140,7 @@ zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secr
    `make coverage-audit` 会构建 release 二进制执行 `--dump-slash-registry` 并与
    `MATRIX` AST 做双向差集与语义一致性校验,存在缺口即失败(全量矩阵见
    [tests/COVERAGE.md](tests/COVERAGE.md) §S 组)。
-9. **对话轮次落盘的 assistant 消息是最后一轮的回复**:引擎一次用户提交会
+10. **对话轮次落盘的 assistant 消息是最后一轮的回复**:引擎一次用户提交会
    多次调用模型(mock provider 每次调用消费脚本一行),流式中间态不入盘。
 
 ## 开发流程检查表(改任何代码前必读)

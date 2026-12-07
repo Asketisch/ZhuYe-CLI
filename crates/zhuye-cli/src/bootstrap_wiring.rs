@@ -423,7 +423,7 @@ pub(crate) fn build_m4(
     // 写侧与 pre_loop 注入读侧共用同一 store;agent_type 取活跃 agent 名;
     // session 检索经 rollout 会话库(`with_session`)。
     let memory_tool: Arc<dyn zhuye_tools::Tool> = Arc::new(
-        zhuye_exec::MemoryTool::with_editor(
+        zhuye_session::MemoryTool::with_editor(
             memory_stack.file.clone(),
             memory_stack.editor(),
             agent_name.to_string(),
@@ -447,7 +447,7 @@ pub(crate) fn build_m4(
     // 工具只能记 pending,模型不能自我确认(与 exec bootstrap_m4 同口径)。
     let preferences_path = data_dir.join("preferences.json");
     let preference_tool: Arc<dyn zhuye_tools::Tool> =
-        Arc::new(zhuye_exec::PreferenceTool::new(&preferences_path));
+        Arc::new(zhuye_session::PreferenceTool::new(&preferences_path));
     tools.register_runtime_tool(preference_tool);
 
     // post-compact 活跃文件恢复 + 已完成子代理调用注册表(防 LLM 重复 spawn)。
@@ -1171,17 +1171,17 @@ pub(crate) fn register_tui_m4_tools(
     agent_name: &str,
     thread_id: ThreadId,
 ) {
-    tools.register_runtime_tool(Arc::new(
-        zhuye_exec::MemoryTool::with_editor(
-            out.memory_stack.file.clone(),
-            out.memory_stack.editor(),
-            agent_name.to_string(),
-        )
-        .with_session(zhuye_rollout::path::default_base(), thread_id),
-    ));
-    tools.register_runtime_tool(Arc::new(zhuye_exec::PreferenceTool::new(
-        &out.preferences_path,
-    )));
+    // 共享装配层 `zhuye_session::register_session_m4_tools` 是唯一事实源
+    // （引擎侧 `zhuye-exec::bootstrap_m4` 与库门面 `ZhuyeBuilder` 同口径）：
+    // 注册 `MemoryTool` + `PreferenceTool`，并在 `rollout_base` 非空时
+    // 给记忆写入挂上会话 rollout 审计。
+    zhuye_session::register_session_m4_tools(
+        tools,
+        out,
+        agent_name,
+        thread_id,
+        Some(&zhuye_rollout::path::default_base()),
+    );
 }
 
 pub(crate) fn build_side_channel_factory(
@@ -1323,33 +1323,29 @@ fn tick_secs_from_env(var: &str, default: u64) -> u64 {
 }
 
 /// 注册内置 `cron` 工具并启动受取消令牌托管的 session cron 调度器。
+///
+/// 走引擎共享装配 `zhuye_session::wire_cron_scheduler`（`zhuye-exec` / `ZhuyeBuilder`
+/// 同口径）：注册 `CronTool` + 在 Tokio 运行时内起后台 tick 驱动；驱动随
+/// `thread.cancel_token()`（= TUI 的 `cancel` 令牌）取消而优雅退出。
+/// tick 间隔保留本仓的 `ZHUYE_CRON_TICK_SECS` env 覆盖。
 pub(crate) fn spawn_cron_driver(
     tools: &Arc<ToolRegistry>,
     thread: &Arc<zhuye_core::AgentThread>,
     thread_id: ThreadId,
-    cancel: CancellationToken,
 ) {
-    let scheduler = {
-        let mut s = zhuye_stream::CronScheduler::new(Some(thread.submission_sender()), thread_id);
-        if let Some(base) = zhuye_stream::default_cron_base() {
-            s = s.with_store(zhuye_stream::store_path_for(&base, &thread_id));
-        }
-        Arc::new(s)
-    };
-    tools.register_with_source(
-        ToolSource::Builtin,
-        Arc::new(zhuye_exec::CronTool::new(scheduler.clone())),
-    );
     let tick_secs = tick_secs_from_env("ZHUYE_CRON_TICK_SECS", 30);
-    let driver = (*scheduler).clone().start(tick_secs);
-    tokio::spawn(async move {
-        let _handle = driver;
-        cancel.cancelled().await;
-    });
+    let _cron_scheduler =
+        zhuye_session::wire_cron_scheduler(tools, thread, thread_id, tick_secs, true, false);
     tracing::info!(session_id = %thread_id, tick_secs, "cron scheduler started");
 }
 
 /// `goal-queue` 插件启用时注册 `goal` / `queue` 工具并启动队列调度 driver(默认关)。
+///
+/// 走引擎共享装配 `zhuye_session::wire_goal_queue_plugin`（`zhuye-exec` /
+/// `ZhuyeBuilder` 同口径）：`zhuye-stream::QueueScheduler` 只做持久化 FIFO +
+/// 原子认领/结清；目标多轮推进由 runtime 层 `zhuye_session::start_queue_driver`
+/// 事件驱动（`TurnComplete` 到达即读回合内已结算的目标状态），
+/// 不再有跨层 `GoalProbe` 150ms 轮询。
 pub(crate) fn wire_goal_queue_plugin(
     enabled: &[String],
     disabled: &[String],
@@ -1357,68 +1353,10 @@ pub(crate) fn wire_goal_queue_plugin(
     thread: &Arc<zhuye_core::AgentThread>,
     goal_slot: Arc<parking_lot::RwLock<Option<Arc<zhuye_goal::GoalController>>>>,
     thread_id: ThreadId,
-    cancel: CancellationToken,
 ) {
-    if !zhuye_plugin::bundled_plugin_enabled("goal-queue", enabled, disabled) {
-        return;
-    }
-    let goal_status_to_probe = |status: zhuye_goal::GoalStatus| match status {
-        zhuye_goal::GoalStatus::Active => zhuye_stream::GoalProbeStatus::Active,
-        zhuye_goal::GoalStatus::Paused => zhuye_stream::GoalProbeStatus::Paused,
-        zhuye_goal::GoalStatus::Blocked => zhuye_stream::GoalProbeStatus::Blocked,
-        zhuye_goal::GoalStatus::BudgetLimited => zhuye_stream::GoalProbeStatus::BudgetLimited,
-        zhuye_goal::GoalStatus::Complete => zhuye_stream::GoalProbeStatus::Complete,
-    };
-    let scheduler = {
-        let thread_for_queue = Arc::clone(thread);
-        let submitter: zhuye_stream::TurnSubmitter = Arc::new(move |sub| {
-            let t = Arc::clone(&thread_for_queue);
-            Box::pin(async move { Some(t.submit(sub).await.into_receiver()) })
-        });
-        let probe_slot = goal_slot.clone();
-        let probe: zhuye_stream::GoalProbe = Arc::new(move || {
-            let controller = probe_slot.read().clone();
-            match controller.as_ref().and_then(|c| c.snapshot()) {
-                Some(state) => zhuye_stream::GoalProbeSnapshot {
-                    status: goal_status_to_probe(state.status),
-                    turns: state.turn_count,
-                },
-                None => {
-                    let controller = controller.as_ref();
-                    zhuye_stream::GoalProbeSnapshot {
-                        status: controller
-                            .and_then(|c| c.outcome())
-                            .map_or(zhuye_stream::GoalProbeStatus::None, goal_status_to_probe),
-                        turns: 0,
-                    }
-                }
-            }
-        });
-        let mut s = zhuye_stream::QueueScheduler::new(Some(thread.submission_sender()), thread_id)
-            .with_turn_submitter(submitter)
-            .with_goal_probe(probe);
-        if let Some(base) = zhuye_stream::default_queue_base() {
-            s = s.with_store(zhuye_stream::queue_store_path_for(&base, &thread_id));
-        }
-        Arc::new(s)
-    };
-    tools.register_with_source(
-        ToolSource::Builtin,
-        Arc::new(zhuye_exec::QueueTool::new(scheduler.clone())),
+    zhuye_session::wire_goal_queue_plugin(
+        enabled, disabled, tools, thread, goal_slot, thread_id, true,
     );
-    let queue_driver = (*scheduler).clone().start(2);
-    tokio::spawn(async move {
-        let _handle = queue_driver;
-        cancel.cancelled().await;
-    });
-    tools.register_with_source(
-        ToolSource::Builtin,
-        Arc::new(zhuye_exec::GoalTool::new(
-            thread.submission_sender(),
-            goal_slot,
-        )),
-    );
-    tracing::info!(session_id = %thread_id, "goal-queue plugin wired (queue + goal tools)");
 }
 
 /// 后台定期记忆整理任务(Markdown 后端启用;Sqlite 或 interval=0 时跳过)。

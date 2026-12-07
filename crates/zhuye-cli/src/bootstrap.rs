@@ -324,6 +324,13 @@ pub(crate) fn resolve_sandbox_baseline(
 }
 
 /// 纯 helper：当恢复会话的 Prompt Snapshot 模型与当前一致时写入 `AgentConfig` 缓存槽。
+///
+/// 与引擎侧 `zhuye-exec` 的恢复路径同口径（`crates/runtime/zhuye-exec/src/headless.rs`）：
+/// - `mutable_memory` / `mutable_persona` 经共享 API
+///   `zhuye_core::ledger::extract_mutable_sections_from_system_json` 从快照正文还原，
+///   否则恢复后首轮必然判失效、跨重启前缀缓存打不中；
+/// - `permission_mode` / `tools_fingerprint` 置 `None` —— 快照来自磁盘旧版记录，
+///   引擎侧按 `## Active Mode` 段头做模式边界校验、工具指纹按通配处理。
 pub(crate) fn restore_prompt_snapshot_if_matching(
     c: &mut AgentConfig,
     model: &str,
@@ -332,14 +339,18 @@ pub(crate) fn restore_prompt_snapshot_if_matching(
     if let Some((snap_model, snap_system)) = prompt_snapshot
         && snap_model == model
     {
+        let (mutable_memory, mutable_persona) =
+            zhuye_core::ledger::extract_mutable_sections_from_system_json(snap_system);
         c.prompt_snapshot
             .write()
             .replace(zhuye_core::config::PromptSnapshotSlot {
                 model: snap_model.clone(),
                 system_json: snap_system.clone(),
                 generation: c.current_cache_generation(),
-                mutable_memory: String::new(),
-                mutable_persona: String::new(),
+                mutable_memory,
+                mutable_persona,
+                permission_mode: None,
+                tools_fingerprint: None,
             });
     }
 }
@@ -700,7 +711,7 @@ pub(crate) async fn assemble_runtime(
 
     zhuye_session::maybe_spawn_activity_logger(&thread, &zhuye_cfg);
 
-    spawn_cron_driver(&tools, &thread, session_id, cancel.clone());
+    spawn_cron_driver(&tools, &thread, session_id);
     spawn_autopilot_driver(&thread, cancel.clone());
 
     // 7. 内置 hooks（Plan / ReadBeforeEdit 委托 zhuye_session 共享装配）。
@@ -811,7 +822,6 @@ pub(crate) async fn assemble_runtime(
         &thread,
         goal_slot,
         session_id,
-        cancel.clone(),
     );
     spawn_memory_consolidation_task(&workspace, &agent_name, cancel.clone());
     apply_prompt_profile(&thread, args.prompt_profile.as_deref()).await?;

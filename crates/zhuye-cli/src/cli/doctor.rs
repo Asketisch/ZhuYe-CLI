@@ -118,7 +118,6 @@ fn check_lsp(cfg: &zhuye_config::ZhuyeConfig) {
 fn check_integration_stubs(cfg: &zhuye_config::ZhuyeConfig) {
     use zhuye_config::analytics_status_line;
     use zhuye_integration::notifications::WebhookNotifier;
-    use zhuye_stream::{PostgresSessionConfig, postgres_session};
 
     println!(
         "[stub]   notify    {}",
@@ -129,17 +128,28 @@ fn check_integration_stubs(cfg: &zhuye_config::ZhuyeConfig) {
         )
         .status_line()
     );
-    let pg = cfg.postgres_session.as_ref().and_then(|p| {
-        p.database_url.as_ref().map(|u| PostgresSessionConfig {
-            database_url: u.clone(),
-            table_prefix: p.table_prefix.clone(),
-            pool_size: 4,
-        })
-    });
-    println!(
-        "[stub]   postgres  {}",
-        postgres_session::status_line(pg.as_ref())
-    );
+    // 引擎侧把 postgres 会话后端门控在 `[features] experimental`。
+    // 本仓库已统一开启 experimental,但仍保留关闭分支以免镜像配置漂移时编译失败。
+    #[cfg(feature = "experimental")]
+    {
+        use zhuye_stream::{PostgresSessionConfig, postgres_session};
+        let pg = cfg.postgres_session.as_ref().and_then(|p| {
+            p.database_url.as_ref().map(|u| PostgresSessionConfig {
+                database_url: u.clone(),
+                table_prefix: p.table_prefix.clone(),
+                pool_size: 4,
+            })
+        });
+        println!(
+            "[stub]   postgres  {}",
+            postgres_session::status_line(pg.as_ref())
+        );
+    }
+    #[cfg(not(feature = "experimental"))]
+    {
+        let _ = &cfg.postgres_session;
+        println!("[stub]   postgres  experimental feature disabled");
+    }
     println!(
         "[v1.3]   analytics {}",
         analytics_status_line(cfg.analytics.as_ref())
