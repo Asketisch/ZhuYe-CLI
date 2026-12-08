@@ -83,6 +83,15 @@ pub fn approval_block(pending: &PendingApproval) -> Paragraph<'static> {
         .border_style(Style::default().fg(Color::Yellow));
 
     let mut lines = vec![title, content];
+    if let Some(source) = approval_source_label(pending) {
+        lines.insert(
+            1,
+            Line::from(Span::styled(
+                format!("  来源: {source}"),
+                Style::default().fg(Color::Cyan),
+            )),
+        );
+    }
     // Edit / Write 审批补 diff 预览:原实现只有一行 80 字符 JSON 摘要,
     // 用户看不到自己即将批准什么改动。
     lines.extend(approval_diff_preview(pending));
@@ -175,8 +184,22 @@ pub(crate) fn truncate_line(s: &str, max: usize) -> String {
 pub fn approval_block_height(pending: &PendingApproval) -> u16 {
     // 标题 + 内容 + 按键提示 = 3 行,加边框 2 行。
     let mut rows = 3u16 + 2;
+    if approval_source_label(pending).is_some() {
+        rows += 1;
+    }
     rows += approval_diff_preview(pending).len() as u16;
     rows
+}
+
+/// 子代理发起的审批来源行。主线程（两者皆无）不占行。
+fn approval_source_label(pending: &PendingApproval) -> Option<String> {
+    let short_id = |id: &str| -> String { id.chars().take(8).collect() };
+    match (&pending.source_role, &pending.source_session_id) {
+        (None, None) => None,
+        (Some(role), None) => Some(format!("子代理 {role}")),
+        (None, Some(id)) => Some(format!("子会话 {}", short_id(id))),
+        (Some(role), Some(id)) => Some(format!("子代理 {role} · {}", short_id(id))),
+    }
 }
 
 /// v1.x:问题面板高度(带边框) = 标题 + 题干 + 选项数 + 按键提示 + 边框 2。
@@ -566,6 +589,8 @@ mod tests {
                     "new_string": "let x = compute();",
                 }),
             },
+            source_role: None,
+            source_session_id: None,
         };
         let text = approval_block_text(&pending);
         assert!(text.contains("src/main.rs"), "应显示目标路径: {text}");
@@ -594,6 +619,8 @@ mod tests {
                     "content": long_cjk,
                 }),
             },
+            source_role: None,
+            source_session_id: None,
         };
         let text = approval_block_text(&pending);
         assert!(text.contains("说"), "路径应渲染: {text}");
@@ -617,8 +644,32 @@ mod tests {
                 tool_name: "read".into(),
                 args: serde_json::json!({ "path": "foo.txt" }),
             },
+            source_role: None,
+            source_session_id: None,
         };
         assert!(approval_diff_preview(&pending).is_empty());
         assert_eq!(approval_block_height(&pending), 5, "无预览时保持原 5 行");
+    }
+
+    #[test]
+    fn approval_block_shows_subagent_source() {
+        let pending = PendingApproval {
+            id: "r2".into(),
+            summary: "子代理 explorer: bash".into(),
+            kind: zhuye_protocol::ApprovalKind::Tool {
+                tool_name: "bash".into(),
+                args: serde_json::json!({ "cmd": "ls" }),
+            },
+            source_role: Some("explorer".into()),
+            source_session_id: Some("abcdef0123456789".into()),
+        };
+        let text = approval_block_text(&pending);
+        // 渲染缓冲按单元格拼接,CJK 双宽会在字形后插入占位空格,断言前先折叠空白。
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            compact.contains("来源:子代理explorer·abcdef01"),
+            "{compact}"
+        );
+        assert_eq!(approval_block_height(&pending), 6, "来源行应多占一行");
     }
 }

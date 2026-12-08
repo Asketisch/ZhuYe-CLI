@@ -1607,6 +1607,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::json!({}),
             },
+            source_role: None,
+            source_session_id: None,
         });
         let mut guard = MockTerminal::default();
 
@@ -1737,6 +1739,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::json!({ "command": "rm -rf /" }),
             },
+            source_role: None,
+            source_session_id: None,
         }
     }
 
@@ -1748,6 +1752,8 @@ mod tests {
                 tool_name: "web_fetch".into(),
                 args: serde_json::json!({ "url": "https://example.com" }),
             },
+            source_role: None,
+            source_session_id: None,
         }
     }
 

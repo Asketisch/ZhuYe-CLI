@@ -66,8 +66,8 @@ make release-check              # 发版前全量审查(编译面 + 能力覆盖
 make dist                       # ./scripts/build.sh --dist:构建+打包当前平台分发包到 dist/
 make dist-dry                   # 预览 dist 打包命令
 make install                    # 装到 /usr/local/bin(或 --local → ~/.local/bin)
-make gc                         # 清产物根下全部 profile 的 incremental 缓存(不触发重编)
-make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(下次构建接近冷构建)
+make gc                         # 清 incremental/llvm-cov/examples 与 >7 天过期构建单元(Cargo 1.100)
+make gc-deep                    # 深清理:再清 build/deps/.fingerprint(配合全局 sccache 可快速回填)
 
 # 全功能测试套件(入口语义与分层单点见 tests/AGENTS.md;make test-suite* 为其封装)
 ./tests/run_all.sh              # 离线全量:能力覆盖层 + Rust 编译面 + 覆盖自审

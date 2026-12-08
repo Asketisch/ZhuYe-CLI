@@ -146,6 +146,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::json!({ "cmd": cmd }),
             },
+            source_role: None,
+            source_session_id: None,
         }
     }
 
@@ -183,6 +185,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::json!({ "command": "rm -rf /" }),
             },
+            source_role: None,
+            source_session_id: None,
         };
         assert_eq!(
             derive_allow_scope(&p),
@@ -205,6 +209,8 @@ mod tests {
                 tool_name: "write".into(),
                 args: serde_json::json!({ "path": "foo.txt" }),
             },
+            source_role: None,
+            source_session_id: None,
         };
         assert_eq!(derive_allow_scope(&p), AllowScope::WholeTool);
         // 空命令 → 不收窄。

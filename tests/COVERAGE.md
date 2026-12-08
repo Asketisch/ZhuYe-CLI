@@ -20,7 +20,7 @@
 | **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 274 条(收集;270 通过,仅差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
 | CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 全量 23 组 headless 子命令与 TUI 启动参数的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 163 断言(98 + 65) |
-| 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清什么 / 保留什么;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 18 断言 |
+| 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清 incremental/examples/llvm-cov/tmp 与过期 build 单元,保留 deps/.fingerprint/未过期单元/release 二进制;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 24 断言 |
 | CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出与状态的**语义**(列结构、预览条数、统计口径、config/task/doctor/secrets/hooks/plugin CRUD) | ❌ | 21 条 |
 | **TUI 版本差分层** | `tests/functional/test_differential.py` | baseline/candidate 两个真二进制在同一 mock 场景下的**行为语义对比**(rollout / 副作用 / 屏幕标记 / panic);纯比较器自测始终运行,真实差分需 ZHUYE_DIFF=1 | ❌ | 自测 6 条 + 差分场景 3 条 + 跨版本恢复 1 条 |
 | Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`611b20c` 批新增 config_reload / tui_args / bootstrap / skills_hub / fork_rewind / slash_exec / conversion / layout / mcp_elicitation 与 `cli::*` 等单测 | — | 1628 条通过 / 19 条 ignored(共 1647 条 lib,另有 bin 1 + 集成 47) |
@@ -64,6 +64,7 @@
 | Background Watch 后台监控与残留对账收口(指针 d3a8be1:`BackgroundWatchPlugin` + `BackgroundTaskUpdated` + `Op::KillBackgroundTask` + `/ps`·`/stop`·`/clean`·`/tasks` Background 分区 + `with_approval_context` + resume `last_prompt_snapshot`/`recovered_tool_executions`/`unsettled_inputs` + `SideChannelDriver` & `/side`/`/btw`) | 功能层:S11(`/side` 旁路)、T17(`background-watch` 自动唤醒 + `/ps` + `/tasks`)、T18(`/stop` 终止)、T19(`disabled_plugins=["background-watch"]`)、T20(`background_wait`);Rust 单测 7 条 | — | — |
 | Submodule 全功能同步接线(指针 `611b20c`:`zhuye_session` 引导委托、`old.diff(new)` 热重载、23 组 headless 子命令、`TuiArgs` `--agent`/`--prompt-profile`/`-i`/`--plugin`、`/memories`/`/agent`/`/debug-config`/`/title`/`/hooks`/`/skills reload`/`/fork <name>`/`/rewind` `to_turn_id`/`/side ls\|cancel`、MCP elicitation `Link`/`Form` 交互与 TTL、`PermissionBubble`/`CollabMessage` Notice) | 功能层:B17–B18、S12、C17–C21、G1–G4(`plugins/plugin-demo`)；Rust 单测(`tui_args`/`bootstrap`/`skills_hub`/`fork_rewind`/`slash_exec`/`conversion`/`layout`/`mcp_elicitation`/`cli::*`) | cli_core(98 断言)+ cli_modules(65 断言) | ✅ 零差集门禁 |
 | 引擎实验性能力统一启用(指针 `7157b5d2`:引擎把 17 个 crate 的实验性模块门控在 `[features] experimental` —— postgres 会话后端 / SSE Redis / CoW 沙箱 / egress 白名单 / Windows 沙箱 FFI / 上下文治理 / LLM 审批评审器 / 长尾记忆 / 混合检索 / 特征位注册表 / 提示词 mentions+rules / code_mode / 任务图 / 流水线动态流 / 长程自治 / 外部 agent 编排 / 子代理治理 / `RoleBinding`+`CapabilitySlots`;本仓根镜像 16 crate 带 `features=["experimental"]` + `zhuye-cli` crate `default=["experimental"]`,保证「submodule 的所有功能都能在当前项目内使用」;同期目标多轮编排收敛到 `zhuye_session::start_queue_driver`(删 `zhuye_stream::GoalProbe*`)、cron/M4 装配收口 `zhuye_session` 共享层、`PromptSnapshotSlot` 补 `permission_mode`/`tools_fingerprint`) | 编译面门禁:任一 experimental 模块未开启 → `cargo check` 因缺符号**直接失败**(早期失败信号);Rust 单测:`bootstrap::tests::build_tool_registry_and_prompt_snapshot_helper_work`(快照恢复) | cli_core(doctor postgres 分支)+ cli_modules(65 断言) | ✅ `make check-mirror` 85 项镜像通过;`cargo check` / `clippy` 0 error |
+| 沙箱 `.git` 保护 / Goal 停机语义 / 子代理审批来源(指针 `e790f44c`:`[sandbox].protect_git` 三态、未设 token 预算不再套默认上限、连续无工具进展熔断、审批事件带 `source_role`/`source_session_id`;本批无新增 experimental 模块) | Rust 单测:`resolve_sandbox_baseline_reflects_configured_fields`、`side_channel_factory_isolates_tools_and_omits_recorder`、`approval_request_keeps_subagent_source`、`approval_block_shows_subagent_source`、`unset_budget_is_called_out_as_unlimited`、`no_progress_counter_is_shown` | build_tooling(gc 适配 Cargo 1.100:清 examples/llvm-cov/tmp 与过期 build 单元,保留 deps/.fingerprint/未过期单元) | — |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -405,7 +406,7 @@
 | Session note 工具 | `bootstrap_wiring.rs:371-373` | 工具行 |
 | Preference 工具 + Persona 注入(F19,指针 2eb2937) | `bootstrap_wiring.rs::build_m4`(`M4Deps` persona 三字段 + `zhuye_exec::PreferenceTool`)+ `cli/preference.rs`(审批门用户侧) | 工具行 + `preferences.json` 落盘 + 注入循环(T12/T13/W17/C13–C15) |
 | Memory 工具(指针 df4081d 批补缺口) | `build_m4` 经 `zhuye_memory::bootstrap_stack` + `zhuye_exec::MemoryTool::with_editor(...).with_session(...)` | 工具行 `✓ memory`;`/memory` slash 与模型读写同一 store(兼容 `ZHUYE_MEMORY_BACKEND=sqlite`) |
-| `[sandbox]` 执行面(指针 df4081d 批补缺口) | `bootstrap.rs` `OsSandbox::resolve` → `with_sandbox_default/writable/network` | `[sandbox]` 配置实际约束命令执行(此前只桥接 env 供 /status 展示);启动日志 `[sandbox] resolved` |
+| `[sandbox]` 执行面(指针 df4081d 批补缺口;e790f44c 补 `protect_git`) | `bootstrap.rs` `resolve_sandbox_baseline` → `with_sandbox_default/writable/network/protect_git`;旁路经 `SideChannelSecurity.sandbox_protect_git` | `[sandbox].protect_git` 三态进入 `AgentConfig`(仅该字段表态也会打开 os 沙箱开关);`.git` 写放行在 FullAccess / `protect_git=false` 时生效,`.agents`/`.aws`/`.zhuye` 仍硬拒 |
 | `[model].reasoning_effort` + `[routing.main.complexity]` 分级路由(df4081d 补缺口,e8b04b3 迁入 Plugin v2) | `bootstrap.rs` `with_initial_effort` + `ModelRoutingPlugin::from_zhuye_config`(`bootstrap_plugins_v2` / `reload_plugins_v2`) | 配置初始思考强度与 effort/complexity→模型分级生效;`/plugins` 可禁用(H9) |
 | Model Routing Plugin v2 + Smart Switch 钱包配额(指针 e8b04b3 批) | `zhuye-model-routing` + `bootstrap_wiring::build_quota_tracker`(9 类钱包 `QuotaSource`)+ `SmartSwitchController` 轮询 + `views/routing_status.rs` + `tui/conversion.rs` | HTTP 402 钱包耗尽触发 failover(H8);组耗尽 `GroupDrained` 告警且恢复后可重告警;钱包模式 `QuotaExhausted` 省略 `0/0 tokens`;`/status` 展示 `routing:` 状态行(S10) |
 | `AGENTS.md` / `CrossSessionRecall` / 自定义命令与后台驱动(指针 e8b04b3 批) | `bootstrap.rs` / `bootstrap_wiring.rs`(`AgentsMdHook` / `CrossSessionRecallHook` / `register_user_commands` / `CronTool` + `spawn_cron_driver` / `wire_goal_queue_plugin` / `ActivityLogger` `pump_events` / `spawn_memory_consolidation_task` / `spawn_autopilot_driver` / `TaskManager::with_hook_engine` / `.zhuye/permissions.toml` / `apply_active_tool_filter` / `.agents/skills` / `effective_context_window_overrides`) | `AGENTS.md` 注入与关闭(W18);`.zhuye/commands/*.md` 注册与热重载刷新(W19);`--full-auto` 进入 `[bubble]`(B16);`/compact <focus>` 传入指示(S9) |
@@ -421,6 +422,7 @@
 | Telemetry | `bootstrap_wiring.rs:75-129` | `~/.zhuye/traces/` 产物 + `traces spans` |
 | 压缩 | `bootstrap.rs` + `zhuye-compact` | `🗜 已压缩上下文:…` 通知 |
 | 权限模式 | `Op::CyclePermissionMode` | HUD `[prompt]` / `[plan]` 段 |
+| 子代理审批来源(指针 e790f44c) | `tui/conversion.rs` `ApprovalRequest` → `PendingApproval.source_role` / `source_session_id` + `views/interaction_widgets.rs` | 审批条「来源: 子代理 <role> · <会话前 8 位>」;通知摘要带「子代理 <role>:」 |
 | 工具参数流(`ToolCallArgsDelta`) | `tui/conversion.rs` + `adapter.rs` | 调用行参数摘要 `✓ glob (…) · *.rs` |
 | 会话恢复回放(任意日期 + 轮转副本 + 双 id) | `resume.rs::replay_all`(:32,`zhuye_rollout::reader::replay`) | 旧日期会话 `--resume` 历史回填 + 续写原文件(P8);按内部 session id 恢复(P9) |
 | 路由事件(failover / 冷却 / 跨模型降级) | `tui/conversion.rs` + `views/routing_status.rs` | `↻ 路由切换 · main: …` / `↘ 模型降级 · …` 通知行 |
@@ -431,7 +433,7 @@
 | LSP 诊断 | `zhuye_lsp::DiagnosticRegistry` | `/lsp` → `诊断文档: N · 诊断条数: M` |
 | Agent 待办清单 | `AgentConfig::todos_slot` | `/todo` → `N 项(✅ … 完成 · 🔄 … 进行中 · ⬜ … 待办)` |
 | MCP 精选目录 | `zhuye_mcp::curated_catalog` | `/mcp` overlay 的 `Curated catalog` 段 + 安装片段 |
-| 目标模式校验 / 预算 | `zhuye_goal` + `Op::EnterGoalMode` | `/goal <目标> --verify <cmd> --budget <n>` |
+| 目标模式校验 / 预算 | `zhuye_goal` + `Op::EnterGoalMode` + `apply_zhuye_config` 的 `[goal].max_turns` | `/goal <目标> --verify <cmd> --budget <n>`;无 `--budget` 时 `/goal` 显示「不设上限」(不再套 500_000 默认预算);连续无工具进展显示停滞计数;停机原因经 `EventMsg::Error`(`GOAL_BUDGET_EXCEEDED` / `GOAL_BLOCKED` / `GOAL_NO_PROGRESS`) |
 | OS 级沙箱状态 | `zhuye_sandbox::OsSandbox::status_line` | `/status` 的 `sandbox:` 段 |
 | 终端通知开关 / 通道 | `zhuye_config::TuiNotificationsSection` | `[notifications.tui]` 的 `enabled` / `on_*` / `channels` 真正生效 |
 | 挂起交互了结(InteractionResolved,v1.12) | `tui/conversion.rs` + `adapter.rs`(五类挂起态按 id 清理) | TTL 过期 / 取消 / 中断 → 弹条清理 + `⚠ <类别>已…` 通知行;用户应答(Answered)静默幂等 |
@@ -536,7 +538,7 @@
 | **能力覆盖层合计** | **274 条**(实跑 270 通过,仅 4 条差分跳过) |
 | `rust/cli_core.sh` | 98 断言(含退出码;含全 23 组顶层子命令与 TUI 启动参数互斥) |
 | `rust/cli_modules.sh` | 65 断言(含退出码) |
-| `rust/build_tooling.sh` | 18 断言(文件系统结果断言) |
+| `rust/build_tooling.sh` | 24 断言(文件系统结果断言;gc 适配 Cargo 1.100) |
 | `crates/zhuye-cli/tests/experimental_surface.rs` | 25 条(指针 `7157b5d2`:引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块的**可达性门禁**;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
 | 另有 `cargo test --workspace` / clippy / fmt / doc | `zhuye-cli` lib 1628 passed / 19 ignored + bin 1 + 集成 47 + experimental_surface 25 |
 

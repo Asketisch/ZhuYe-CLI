@@ -1154,6 +1154,8 @@ pub(crate) struct SideChannelSecurity {
     pub sandbox_default: Option<bool>,
     pub sandbox_writable: Vec<std::path::PathBuf>,
     pub sandbox_network: Option<bool>,
+    /// `[sandbox].protect_git` 三态，与主会话 `with_sandbox_protect_git` 同口径。
+    pub sandbox_protect_git: Option<bool>,
     pub prompt_guard: Option<Arc<zhuye_sanitize::prompt_guard::PromptGuard>>,
     pub guard_stats: Option<Arc<zhuye_sanitize::guard_stats::GuardStats>>,
     pub tool_defer_enabled: bool,
@@ -1240,7 +1242,8 @@ pub(crate) fn build_side_channel_factory(
             )
             .with_sandbox_default(security.sandbox_default)
             .with_sandbox_writable(security.sandbox_writable.clone())
-            .with_sandbox_network(security.sandbox_network);
+            .with_sandbox_network(security.sandbox_network)
+            .with_sandbox_protect_git(security.sandbox_protect_git);
             thread_cfg.inherited_approval_mode = Some(security.parent_mode.clone());
             thread_cfg.yolo_classifier = security.yolo_classifier.clone();
             thread_cfg.yolo_threshold = security.yolo_threshold;
@@ -1960,6 +1963,7 @@ mod tests {
                 sandbox_default: None,
                 sandbox_writable: Vec::new(),
                 sandbox_network: None,
+                sandbox_protect_git: Some(false),
                 prompt_guard: None,
                 guard_stats: None,
                 tool_defer_enabled: false,
@@ -1987,6 +1991,11 @@ mod tests {
         assert!(
             thread.config().inherited_approval_mode.is_some(),
             "side-channel 应继承主会话权限模式槽"
+        );
+        assert_eq!(
+            thread.config().sandbox_protect_git,
+            Some(false),
+            "side-channel 必须继承 [sandbox].protect_git，不能被后续 sandbox setter 丢掉"
         );
     }
 

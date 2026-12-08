@@ -179,6 +179,10 @@ pub enum UiEventKind {
         id: String,
         summary: String,
         kind: zhuye_protocol::ApprovalKind,
+        /// 发起方子代理角色（主线程为 `None`）。
+        source_role: Option<String>,
+        /// 发起方子代理会话 ID（主线程为 `None`）。
+        source_session_id: Option<String>,
     },
     /// v1.x:LLM 主动询问的结构化问题(`ask_user_question` 工具)。调用方
     /// 据此打开问题面板;用户作答/取消后回送
@@ -752,8 +756,20 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 .history
                 .push(UiHistoryItem::Notice(format!("[子代理 {role}] {text}")));
         }
-        UiEventKind::ApprovalNeeded { id, summary, kind } => {
-            state.pending.approval = Some(PendingApproval { id, summary, kind });
+        UiEventKind::ApprovalNeeded {
+            id,
+            summary,
+            kind,
+            source_role,
+            source_session_id,
+        } => {
+            state.pending.approval = Some(PendingApproval {
+                id,
+                summary,
+                kind,
+                source_role,
+                source_session_id,
+            });
         }
         UiEventKind::QuestionAsked {
             request_id,
@@ -1623,6 +1639,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::json!({"cmd": "ls"}),
             },
+            source_role: None,
+            source_session_id: None,
         });
         state.pending.question = Some(crate::events::QuestionPromptState::new(
             "req-b".into(),
@@ -2014,6 +2032,8 @@ fn turn_aborted_clears_all_pending_including_plan_and_emits_notice() {
             tool_name: "bash".into(),
             args: serde_json::json!({}),
         },
+        source_role: None,
+        source_session_id: None,
     });
     state.pending.plan_approval = Some(crate::events::PlanApprovalState::new(
         "plan-1".into(),
@@ -2086,6 +2106,8 @@ fn bg_wake_turn_preserves_pending_approval() {
             tool_name: "edit".into(),
             args: serde_json::json!({}),
         },
+        source_role: None,
+        source_session_id: None,
     });
     apply_event(
         &mut state,

@@ -130,6 +130,9 @@ pub fn format_goal_state(state: &GoalState) -> String {
             "\n  token 预算: {} / {}",
             state.tokens_used, budget
         ));
+    } else {
+        // 引擎自 e790f44c 起：未设预算不再套用 DEFAULT_TOKEN_BUDGET 误停。
+        out.push_str("\n  token 预算: 不设上限");
     }
     // 3-strike 计数:未达阈值时也要显示(让用户知道还差几次)。
     if state.consecutive_blocked_turns > 0 {
@@ -137,6 +140,13 @@ pub fn format_goal_state(state: &GoalState) -> String {
             "\n  阻塞: 连 {} 回合受阻(阈值 {})",
             state.consecutive_blocked_turns,
             zhuye_goal::BLOCKED_THRESHOLD
+        ));
+    }
+    if state.consecutive_no_progress_turns > 0 {
+        out.push_str(&format!(
+            "\n  停滞: 连 {} 回合无工具进展(阈值 {})",
+            state.consecutive_no_progress_turns,
+            zhuye_goal::NO_PROGRESS_THRESHOLD
         ));
     }
     // 最近一轮判定:给出「LM 认为还差什么」。
@@ -225,6 +235,24 @@ mod tests {
         let out = format_goal_state(&s);
         assert!(out.contains("连 2 回合受阻"));
         assert!(out.contains("阈值 3"));
+    }
+
+    #[test]
+    fn unset_budget_is_called_out_as_unlimited() {
+        let mut s = state();
+        s.token_budget = None;
+        let out = format_goal_state(&s);
+        assert!(out.contains("token 预算: 不设上限"), "{out}");
+        assert!(!out.contains("500000"), "未设预算不得套用默认上限: {out}");
+    }
+
+    #[test]
+    fn no_progress_counter_is_shown() {
+        let mut s = state();
+        s.consecutive_no_progress_turns = 2;
+        let out = format_goal_state(&s);
+        assert!(out.contains("连 2 回合无工具进展"), "{out}");
+        assert!(out.contains("阈值 3"), "{out}");
     }
 
     #[test]

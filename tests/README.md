@@ -43,7 +43,7 @@ make coverage-audit    # = 覆盖自审(有未覆盖命令即失败)
 | **能力覆盖层**(主) | `functional/` | **真二进制 + pty 上的行为**:渲染出的文字、按键路由、落盘的文件 | 250 条(收集;差分场景 4 条默认 SKIP) |
 | **覆盖自审层** | `tools/coverage_audit.py` | 「声明了什么」×「测了什么」的**机械差集** | 4 条门禁 |
 | **CLI 参数面** | `rust/*.sh` | 子命令的**参数矩阵**与输出契约(bash) | 130 断言 |
-| **构建工具面** | `rust/build_tooling.sh` | Makefile 清理目标的**语义**(清什么 / 不清什么) | 18 断言 |
+| **构建工具面** | `rust/build_tooling.sh` | Makefile 清理目标的**语义**(清什么 / 不清什么) | 24 断言 |
 | Rust 编译面 | `rust/workspace_tests.sh` | `cargo test` / `clippy -D warnings` / `fmt` / `doc` | 既有基线 |
 
 **判据**:

@@ -182,12 +182,24 @@ codegen-units = 16
 opt-level = 2
 incremental = true
 
+# ── dev / test profile ──────────────────────────────────────────────────
+# 关闭 incremental 避免磁盘无界膨胀并让全局 sccache 生效；默认仅保留自有 crate
+# 行号表（panic 精确到文件名与行号），需单步变量调试时临时传 CARGO_PROFILE_DEV_DEBUG=2。
 [profile.dev]
 incremental = false
+debug = "line-tables-only"
+
+# 外部依赖与 zhuye-agent submodule 路径 crate 开发期免生成 DWARF。
+[profile.dev.package."*"]
+debug = 0
 
 [profile.test]
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
+
+# 包级覆盖不会从 profile.dev 自动继承到 profile.test，需显式关闭。
+[profile.test.package."*"]
+debug = 0
 
 # TUI 专属 patch —— nornagon fork 暴露 ratatui/crossterm 的 unstable features
 # (WidgetRef / rendered-line-info / scrolling-regions / backend-writer),

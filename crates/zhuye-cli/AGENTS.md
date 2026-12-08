@@ -156,6 +156,15 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       `zhuye_core::ledger::extract_mutable_sections_from_system_json` 还原 `mutable_memory`/`mutable_persona`;
       ⑤ `cli/doctor.rs` 的 postgres 后端随引擎改 `#[cfg(feature = "experimental")]` 双分支。
       依赖面 `wasmtime`/`wasmtime-wasi` 36.0.22 → 36.0.24(对齐引擎 RustSec 批次)。
+    - **指针 `e790f44c` 沙箱 git 保护 + Goal 停机 + 审批来源**:`resolve_sandbox_baseline`
+      把 `[sandbox].protect_git` 三态一并返回,并在任一沙箱字段(含仅 `protect_git`)
+      表态时解析 os 沙箱开关,再 `with_sandbox_protect_git` 写进主会话与
+      `SideChannelSecurity`(否则 `with_sandbox_default(None)` 会盖掉
+      `apply_zhuye_config` 刚打开的开关)。`[goal].max_turns`、无预算不截断、
+      停滞熔断与子代理策略继承走 `apply_zhuye_config` / `set_parent_config`,
+      Goal 停机错误沿既有 `EventMsg::Error` 投影。审批弹窗与通知摘要展示
+      `ApprovalRequestEvent.source_role` / `source_session_id`;`/goal` 无参展示
+      「不设上限」与无进展计数。本批无新增 experimental 模块,feature 面不扩。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 

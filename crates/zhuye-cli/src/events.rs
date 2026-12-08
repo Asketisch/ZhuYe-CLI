@@ -22,6 +22,10 @@ pub struct PendingApproval {
     pub id: String,
     pub summary: String,
     pub kind: zhuye_protocol::ApprovalKind,
+    /// 发起方子代理角色；主线程审批为 `None`。
+    pub source_role: Option<String>,
+    /// 发起方子代理会话 ID；主线程审批为 `None`。
+    pub source_session_id: Option<String>,
 }
 
 /// v1.x Plan mode：agent 产出 plan markdown 后请求用户审批。
