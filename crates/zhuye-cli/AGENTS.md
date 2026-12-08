@@ -165,6 +165,9 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       Goal 停机错误沿既有 `EventMsg::Error` 投影。审批弹窗与通知摘要展示
       `ApprovalRequestEvent.source_role` / `source_session_id`;`/goal` 无参展示
       「不设上限」与无进展计数。本批无新增 experimental 模块,feature 面不扩。
+    - **指针 `038b4e47`**:上游仅给 `untrusted_force_sandbox_preserves_allow_git_write`
+      补 `SANDBOX_ENV_LOCK`(macOS CI flaky,改动全在 `mod tests`)。公开面零变化,
+      沿用 `e790f44c` 接线,无新装配点。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 
