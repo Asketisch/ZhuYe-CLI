@@ -300,6 +300,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::json!({"cmd": "rm -rf /"}),
             },
+            source_role: None,
+            source_session_id: None,
         });
         assert_eq!(
             t2.message().as_deref(),
@@ -341,6 +343,8 @@ mod tests {
                 tool_name: "bash".into(),
                 args: serde_json::Value::Null,
             },
+            source_role: None,
+            source_session_id: None,
         });
         assert_eq!(
             t.message().as_deref(),
@@ -366,6 +370,8 @@ mod tests {
                 tool_name: "x".into(),
                 args: serde_json::Value::Null,
             },
+            source_role: None,
+            source_session_id: None,
         });
         t.observe(&UiEventKind::Error("fatal".into()));
         assert_eq!(t.message().as_deref(), Some("ZhuYe error: fatal"));
@@ -382,6 +388,8 @@ mod tests {
                 tool_name: "y".into(),
                 args: serde_json::Value::Null,
             },
+            source_role: None,
+            source_session_id: None,
         });
         assert_eq!(t.message().as_deref(), Some("ZhuYe needs approval: y"));
     }

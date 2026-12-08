@@ -41,15 +41,15 @@ manual_div_ceil    = { level = "allow", priority = 10 }
 zhuye-protocol = { path = "zhuye-agent/crates/protocol/zhuye-protocol" }
 
 # abilities 层
-zhuye-llm        = { path = "zhuye-agent/crates/abilities/zhuye-llm" }
-zhuye-tools      = { path = "zhuye-agent/crates/abilities/zhuye-tools" }
-zhuye-hooks      = { path = "zhuye-agent/crates/abilities/zhuye-hooks" }
+zhuye-llm        = { path = "zhuye-agent/crates/abilities/zhuye-llm", features = ["experimental"] }
+zhuye-tools      = { path = "zhuye-agent/crates/abilities/zhuye-tools", features = ["experimental"] }
+zhuye-hooks      = { path = "zhuye-agent/crates/abilities/zhuye-hooks", features = ["experimental"] }
 zhuye-skills     = { path = "zhuye-agent/crates/abilities/zhuye-skills" }
 zhuye-bm25       = { path = "zhuye-agent/crates/abilities/zhuye-bm25" }
-zhuye-memory     = { path = "zhuye-agent/crates/abilities/zhuye-memory" }
+zhuye-memory     = { path = "zhuye-agent/crates/abilities/zhuye-memory", features = ["experimental"] }
 zhuye-agent-def  = { path = "zhuye-agent/crates/abilities/zhuye-agent-def" }
-zhuye-prompt     = { path = "zhuye-agent/crates/abilities/zhuye-prompt" }
-zhuye-compact    = { path = "zhuye-agent/crates/abilities/zhuye-compact" }
+zhuye-prompt     = { path = "zhuye-agent/crates/abilities/zhuye-prompt", features = ["experimental"] }
+zhuye-compact    = { path = "zhuye-agent/crates/abilities/zhuye-compact", features = ["experimental"] }
 zhuye-recovery   = { path = "zhuye-agent/crates/abilities/zhuye-recovery" }
 zhuye-notes      = { path = "zhuye-agent/crates/abilities/zhuye-notes" }
 zhuye-sanitize   = { path = "zhuye-agent/crates/abilities/zhuye-sanitize" }
@@ -63,12 +63,12 @@ zhuye-kms        = { path = "zhuye-agent/crates/integrations/zhuye-kms" }
 # 必须在此镜像声明(见 AGENTS.md 关键约束 1)。
 zhuye-fs          = { path = "zhuye-agent/crates/resources/zhuye-fs" }
 zhuye-git         = { path = "zhuye-agent/crates/resources/zhuye-git" }
-zhuye-config      = { path = "zhuye-agent/crates/resources/zhuye-config" }
-zhuye-permissions = { path = "zhuye-agent/crates/resources/zhuye-permissions" }
+zhuye-config      = { path = "zhuye-agent/crates/resources/zhuye-config", features = ["experimental"] }
+zhuye-permissions = { path = "zhuye-agent/crates/resources/zhuye-permissions", features = ["experimental"] }
 zhuye-plugin      = { path = "zhuye-agent/crates/resources/zhuye-plugin" }
-zhuye-rollout     = { path = "zhuye-agent/crates/resources/zhuye-rollout" }
+zhuye-rollout     = { path = "zhuye-agent/crates/resources/zhuye-rollout", features = ["experimental"] }
 zhuye-telemetry   = { path = "zhuye-agent/crates/resources/zhuye-telemetry" }
-zhuye-sandbox     = { path = "zhuye-agent/crates/resources/zhuye-sandbox" }
+zhuye-sandbox     = { path = "zhuye-agent/crates/resources/zhuye-sandbox", features = ["experimental"] }
 zhuye-ast         = { path = "zhuye-agent/crates/resources/zhuye-ast" }
 zhuye-audit       = { path = "zhuye-agent/crates/resources/zhuye-audit" }
 zhuye-secrets     = { path = "zhuye-agent/crates/resources/zhuye-secrets" }
@@ -77,7 +77,7 @@ zhuye-wasm        = { path = "zhuye-agent/crates/resources/zhuye-wasm" }
 # integrations 层
 zhuye-mcp           = { path = "zhuye-agent/crates/integrations/zhuye-mcp" }
 zhuye-lsp           = { path = "zhuye-agent/crates/integrations/zhuye-lsp" }
-zhuye-stream        = { path = "zhuye-agent/crates/integrations/zhuye-stream" }
+zhuye-stream        = { path = "zhuye-agent/crates/integrations/zhuye-stream", features = ["experimental"] }
 zhuye-integration   = { path = "zhuye-agent/crates/integrations/zhuye-integration" }
 zhuye-model-routing = { path = "zhuye-agent/crates/integrations/zhuye-model-routing" }
 
@@ -86,15 +86,15 @@ zhuye-model-routing = { path = "zhuye-agent/crates/integrations/zhuye-model-rout
 # zhuye-task/subagent 被 TUI 直接依赖。v1.x 起 submodule 的 facade/CLI crate
 # (zhuye/zhuye-exec)以 workspace 继承方式引用 discussion/pipeline,
 # 因此镜像必须列全,否则外层解析继承时缺表报错。
-zhuye-task        = { path = "zhuye-agent/crates/orchestration/zhuye-task" }
-zhuye-subagent    = { path = "zhuye-agent/crates/orchestration/zhuye-subagent" }
-zhuye-goal        = { path = "zhuye-agent/crates/orchestration/zhuye-goal" }
+zhuye-task        = { path = "zhuye-agent/crates/orchestration/zhuye-task", features = ["experimental"] }
+zhuye-subagent    = { path = "zhuye-agent/crates/orchestration/zhuye-subagent", features = ["experimental"] }
+zhuye-goal        = { path = "zhuye-agent/crates/orchestration/zhuye-goal", features = ["experimental"] }
 zhuye-discussion  = { path = "zhuye-agent/crates/orchestration/zhuye-discussion" }
-zhuye-pipeline    = { path = "zhuye-agent/crates/orchestration/zhuye-pipeline" }
+zhuye-pipeline    = { path = "zhuye-agent/crates/orchestration/zhuye-pipeline", features = ["experimental"] }
 
 # runtime 层(核心引擎)
 # 注:develop 起 submodule 移除了 zhuye crate(顶层二进制由 zhuye/zhuye-cli facade 取代)。
-zhuye-core    = { path = "zhuye-agent/crates/runtime/zhuye-core" }
+zhuye-core    = { path = "zhuye-agent/crates/runtime/zhuye-core", features = ["experimental"] }
 zhuye-session = { path = "zhuye-agent/crates/runtime/zhuye-session" }
 zhuye         = { path = "zhuye-agent/crates/runtime/zhuye" }
 zhuye-exec    = { path = "zhuye-agent/crates/runtime/zhuye-exec" }
@@ -146,12 +146,11 @@ filetime    = "0.2"
 sha2     = "0.11"
 aes-gcm  = "0.11"
 hkdf     = "0.13"
-# 36.0.22:RUSTSEC-2026-0569/0566/0571/0587(wasmtime Caller panic /
-# wasi 内存增长 / http h2 堆用量 / Windows 沙箱逃逸)的修复版本。
-# 36.0.24:RUSTSEC-2026-0633/0634/0637/0638/0639/0640/0642/0646/0648
-# (Cranelift spillslot 溢出与跳转偏移溢出、bulk memory 缺 Spectre 护栏、
-# 组件自实例化 panic、非导出模块实例化内存破坏、跨线程重入栈限失效等)
-# 的修复版本。
+# 36.0.24:RUSTSEC-2026-0569/0566/0571/0587(36.0.22 批次:Caller panic /
+# wasi 内存增长 / http h2 堆用量 / Windows 沙箱逃逸)+ RUSTSEC-2026-0633/0634/
+# 0637/0638/0639/0640/0642/0646/0648(Cranelift spillslot 溢出与跳转偏移溢出、
+# bulk memory 缺 Spectre 护栏、组件自实例化 panic、非导出模块实例化内存破坏、
+# 跨线程重入栈限失效等)的修复版本。
 wasmtime     = { version = "=36.0.24", default-features = false, features = [
     "async",
     "cranelift",
@@ -185,12 +184,24 @@ codegen-units = 16
 opt-level = 2
 incremental = true
 
+# ── dev / test profile ──────────────────────────────────────────────────
+# 关闭 incremental 避免磁盘无界膨胀并让全局 sccache 生效；默认仅保留自有 crate
+# 行号表（panic 精确到文件名与行号），需单步变量调试时临时传 CARGO_PROFILE_DEV_DEBUG=2。
 [profile.dev]
 incremental = false
+debug = "line-tables-only"
+
+# 外部依赖与 zhuye-agent submodule 路径 crate 开发期免生成 DWARF。
+[profile.dev.package."*"]
+debug = 0
 
 [profile.test]
-debug = 1
+debug = "line-tables-only"
 codegen-units = 256
+
+# 包级覆盖不会从 profile.dev 自动继承到 profile.test，需显式关闭。
+[profile.test.package."*"]
+debug = 0
 
 # TUI 专属 patch —— nornagon fork 暴露 ratatui/crossterm 的 unstable features
 # (WidgetRef / rendered-line-info / scrolling-regions / backend-writer),

@@ -2,9 +2,10 @@
 # tests/rust/build_tooling.sh —— 构建工具面(Makefile 清理目标)的语义断言。
 #
 # 覆盖:
-#   make gc         —— 清理面覆盖产物根下全部 profile 的 incremental 目录,
-#                      且**不**误伤 .fingerprint / deps / examples / release 二进制
-#   make gc-deep    —— 深清理:在 gc 之外再清 deps / .fingerprint / examples
+#   make gc         —— 清全部 profile 的 incremental、examples、llvm-cov-target、tmp,
+#                      以及超过 GC_DAYS(默认 7)天的 build/<crate>/<hash> 单元;
+#                      **不**误伤 .fingerprint / deps / 未过期 build 单元 / release 二进制
+#   make gc-deep    —— 深清理:在 gc 之外再清 build / deps / .fingerprint
 #   产物根覆盖      —— TARGET_DIR 可覆盖(默认跟随 CARGO_TARGET_DIR)
 #
 # 断言方式:在临时产物根上跑真实 make,再检查文件系统结果 ——
@@ -45,6 +46,8 @@ ok() {
 #   <triple>/<profile>/incremental/   —— 交叉编译(scripts/build.sh --target=<triple>)
 #   <profile>/.fingerprint/            —— cargo 的新鲜度凭据
 #   <profile>/deps/ + examples/        —— 已编译依赖与示例产物
+#   <profile>/build/<crate>/<hash>/    —— Cargo 1.100 构建单元(过期才清)
+#   llvm-cov-target/ + tmp/            —— 覆盖与临时产物
 #   <profile>/<bin>                    —— release 二进制(测试套件依赖它)
 seed_fake_target() {
     rm -rf "$FAKE_TARGET"
@@ -53,10 +56,25 @@ seed_fake_target() {
     mkdir -p "$FAKE_TARGET/x86_64-unknown-linux-gnu/debug/incremental/session-c"
     mkdir -p "$FAKE_TARGET/debug/.fingerprint/lib-foo"
     mkdir -p "$FAKE_TARGET/debug/deps" "$FAKE_TARGET/debug/examples"
+    mkdir -p "$FAKE_TARGET/debug/build/some-crate/oldhash"
+    mkdir -p "$FAKE_TARGET/debug/build/some-crate/newhash"
+    mkdir -p "$FAKE_TARGET/llvm-cov-target" "$FAKE_TARGET/tmp"
     mkdir -p "$FAKE_TARGET/release"
     : > "$FAKE_TARGET/debug/deps/libfoo.rlib"
     : > "$FAKE_TARGET/debug/examples/foo-example"
+    : > "$FAKE_TARGET/debug/build/some-crate/oldhash/out"
+    : > "$FAKE_TARGET/debug/build/some-crate/newhash/out"
+    : > "$FAKE_TARGET/llvm-cov-target/marker"
+    : > "$FAKE_TARGET/tmp/marker"
     : > "$FAKE_TARGET/release/zhuye-cli"
+    # find -mtime +N 按整天计;GC_DAYS 默认 7,回拨 8 天确保落在清理面内。
+    if date -v-8d +%Y%m%d%H%M >/dev/null 2>&1; then
+        stamp="$(date -v-8d +%Y%m%d%H%M)"
+    else
+        stamp="$(date -d '8 days ago' +%Y%m%d%H%M)"
+    fi
+    touch -t "$stamp" "$FAKE_TARGET/debug/build/some-crate/oldhash"
+    touch -t "$stamp" "$FAKE_TARGET/debug/build/some-crate/oldhash/out"
 }
 
 # ── 1. make gc:清增量目录,不误伤已编译产物 ─────────────────────────────
@@ -81,8 +99,16 @@ ok "make gc 保留 .fingerprint(删它会导致下次全量重编)" \
     "$([ -e "$FAKE_TARGET/debug/.fingerprint/lib-foo" ] && echo 0 || echo 1)"
 ok "make gc 保留 deps 里已编译的 rlib" \
     "$([ -e "$FAKE_TARGET/debug/deps/libfoo.rlib" ] && echo 0 || echo 1)"
-ok "make gc 保留 examples 产物" \
-    "$([ -e "$FAKE_TARGET/debug/examples/foo-example" ] && echo 0 || echo 1)"
+ok "make gc 清掉 examples 产物" \
+    "$([ ! -e "$FAKE_TARGET/debug/examples" ] && echo 0 || echo 1)"
+ok "make gc 清掉 llvm-cov-target" \
+    "$([ ! -e "$FAKE_TARGET/llvm-cov-target" ] && echo 0 || echo 1)"
+ok "make gc 清掉 tmp" \
+    "$([ ! -e "$FAKE_TARGET/tmp" ] && echo 0 || echo 1)"
+ok "make gc 清掉超过 7 天的 build 单元" \
+    "$([ ! -e "$FAKE_TARGET/debug/build/some-crate/oldhash" ] && echo 0 || echo 1)"
+ok "make gc 保留未过期的 build 单元" \
+    "$([ -e "$FAKE_TARGET/debug/build/some-crate/newhash/out" ] && echo 0 || echo 1)"
 ok "make gc 保留 release 二进制(测试套件依赖它)" \
     "$([ -e "$FAKE_TARGET/release/zhuye-cli" ] && echo 0 || echo 1)"
 
@@ -110,7 +136,7 @@ ok "make gc 跟随 CARGO_TARGET_DIR 时同样保留 .fingerprint" \
 make gc TARGET_DIR="$TMP/does-not-exist" > "$TMP/gc-empty.log" 2>&1
 assert_exit "make gc 在产物根不存在时退出码仍为 0" 0 "$?"
 
-# ── 4. make gc-deep:深清理 deps / .fingerprint / examples ───────────────
+# ── 4. make gc-deep:深清理 build / deps / .fingerprint ───────────────────
 
 make gc-deep TARGET_DIR="$FAKE_TARGET" > "$TMP/gc-deep.log" 2>&1
 assert_exit "make gc-deep 退出码为 0" 0 "$?"
@@ -119,8 +145,12 @@ ok "make gc-deep 清掉 deps" \
     "$([ ! -e "$FAKE_TARGET/debug/deps" ] && echo 0 || echo 1)"
 ok "make gc-deep 清掉 .fingerprint" \
     "$([ ! -e "$FAKE_TARGET/debug/.fingerprint" ] && echo 0 || echo 1)"
+ok "make gc-deep 清掉 build" \
+    "$([ ! -e "$FAKE_TARGET/debug/build" ] && echo 0 || echo 1)"
 ok "make gc-deep 清掉 examples" \
     "$([ ! -e "$FAKE_TARGET/debug/examples" ] && echo 0 || echo 1)"
+ok "make gc-deep 保留 release 二进制" \
+    "$([ -e "$FAKE_TARGET/release/zhuye-cli" ] && echo 0 || echo 1)"
 
 # ── 5. help 与目标同步 ─────────────────────────────────────────────────
 

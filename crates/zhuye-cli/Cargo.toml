@@ -13,7 +13,13 @@ categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [features]
-default = []
+# `experimental` 与引擎侧同名 feature 对齐:引擎把若干实验性能力模块
+# (postgres 会话后端 / CoW 沙箱 / egress 白名单 / Windows 沙箱 FFI /
+# 上下文治理 / LLM 审批评审器 / 长尾记忆 / 任务图 / 流水线动态流 …)统一门控在
+# 该 feature 后。需求是「submodule 的所有功能都能在当前项目内使用」,
+# 故默认开启;根 `Cargo.toml` 的 `[workspace.dependencies]` 镜像同步强制开启。
+default = ["experimental"]
+experimental = []
 
 [lib]
 name = "zhuye_cli"

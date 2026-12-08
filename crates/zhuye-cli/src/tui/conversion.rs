@@ -126,15 +126,22 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
             to: pmce.to,
         },
         ApprovalRequest(ar) => {
-            let name = match &ar.kind {
+            let mut name = match &ar.kind {
                 zhuye_protocol::ApprovalKind::Tool { tool_name, .. } => tool_name.clone(),
                 zhuye_protocol::ApprovalKind::Hook { hook_name, .. } => hook_name.clone(),
                 zhuye_protocol::ApprovalKind::Plan { summary, .. } => summary.clone(),
             };
+            // 子代理审批主动广播到父通道时带来源角色。通知只有 summary
+            // 一栏，这里把角色写进摘要；弹窗另有来源行（含会话号）。
+            if let Some(role) = &ar.source_role {
+                name = format!("子代理 {role}: {name}");
+            }
             UiEventKind::ApprovalNeeded {
                 id: ar.request_id,
                 summary: name,
                 kind: ar.kind,
+                source_role: ar.source_role,
+                source_session_id: ar.source_session_id,
             }
         }
         // v1.x:结构化问题不再是 Notice 一行了事 —— agent 阻塞等待回执,
@@ -763,6 +770,42 @@ mod tests {
         };
         assert!(text.contains("余额/额度不足"), "{text}");
         assert!(!text.contains("0/0"), "{text}");
+    }
+
+    #[test]
+    fn approval_request_keeps_subagent_source() {
+        let ev = zhuye_protocol::Event::new(
+            "t",
+            zhuye_protocol::event_msg::EventMsg::ApprovalRequest(
+                zhuye_protocol::ApprovalRequestEvent {
+                    request_id: "req-1".into(),
+                    kind: zhuye_protocol::ApprovalKind::Tool {
+                        tool_name: "bash".into(),
+                        args: serde_json::json!({"cmd": "ls"}),
+                    },
+                    risk: zhuye_protocol::RiskLevel::Medium,
+                    source_role: Some("explorer".into()),
+                    source_session_id: Some("abcdef012345".into()),
+                },
+            ),
+        );
+        let out = convert_event(ev).expect("应转换为 UiEvent");
+        match out.kind {
+            UiEventKind::ApprovalNeeded {
+                summary,
+                source_role,
+                source_session_id,
+                ..
+            } => {
+                assert!(
+                    summary.contains("子代理 explorer"),
+                    "通知摘要应带来源角色: {summary}"
+                );
+                assert_eq!(source_role.as_deref(), Some("explorer"));
+                assert_eq!(source_session_id.as_deref(), Some("abcdef012345"));
+            }
+            other => panic!("期望 ApprovalNeeded,得到 {other:?}"),
+        }
     }
 
     #[test]

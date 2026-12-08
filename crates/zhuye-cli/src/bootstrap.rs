@@ -301,29 +301,45 @@ pub(crate) fn build_tool_env(
     tool_env
 }
 
-/// 纯 helper：从 `[sandbox]` 段推导 AgentConfig 沙箱基线元组。
+/// 纯 helper：从 `[sandbox]` 段推导 AgentConfig 沙箱基线。
+///
+/// 返回 `(os 沙箱开关, 额外可写目录, 网络开关, protect_git)`。
+/// `protect_git` 原样透传三态：`None` 默认保护（`FullAccess` 回合放开），
+/// `Some(true)` 始终只读，`Some(false)` 允许写工作区 `.git`。
+/// 任一字段显式配置（含仅 `protect_git`）即解析 os 沙箱开关，与
+/// `zhuye_session::apply_sandbox_config` 同口径 —— 否则后面的
+/// `with_sandbox_default` 会把共享层刚打开的开关盖回 `None`。
 pub(crate) fn resolve_sandbox_baseline(
     sandbox_cfg: &zhuye_config::SandboxSection,
-) -> (Option<bool>, Vec<PathBuf>, Option<bool>) {
-    let sandbox_default = (sandbox_cfg.os_level.is_some()
+) -> (Option<bool>, Vec<PathBuf>, Option<bool>, Option<bool>) {
+    let configured = sandbox_cfg.os_level.is_some()
         || !sandbox_cfg.writable_dirs.is_empty()
-        || sandbox_cfg.allow_network)
-        .then(|| {
-            zhuye_sandbox::OsSandbox::resolve(
-                sandbox_cfg.os_level,
-                sandbox_cfg.writable_dirs.clone(),
-                sandbox_cfg.allow_network,
-            )
-            .enabled
-        });
+        || sandbox_cfg.allow_network
+        || sandbox_cfg.protect_git.is_some();
+    let sandbox_default = configured.then(|| {
+        zhuye_sandbox::OsSandbox::resolve(
+            sandbox_cfg.os_level,
+            sandbox_cfg.writable_dirs.clone(),
+            sandbox_cfg.allow_network,
+        )
+        .enabled
+    });
     (
         sandbox_default,
         sandbox_cfg.writable_dirs.clone(),
         sandbox_cfg.allow_network.then_some(true),
+        sandbox_cfg.protect_git,
     )
 }
 
 /// 纯 helper：当恢复会话的 Prompt Snapshot 模型与当前一致时写入 `AgentConfig` 缓存槽。
+///
+/// 与引擎侧 `zhuye-exec` 的恢复路径同口径（`crates/runtime/zhuye-exec/src/headless.rs`）：
+/// - `mutable_memory` / `mutable_persona` 经共享 API
+///   `zhuye_core::ledger::extract_mutable_sections_from_system_json` 从快照正文还原，
+///   否则恢复后首轮必然判失效、跨重启前缀缓存打不中；
+/// - `permission_mode` / `tools_fingerprint` 置 `None` —— 快照来自磁盘旧版记录，
+///   引擎侧按 `## Active Mode` 段头做模式边界校验、工具指纹按通配处理。
 pub(crate) fn restore_prompt_snapshot_if_matching(
     c: &mut AgentConfig,
     model: &str,
@@ -332,14 +348,18 @@ pub(crate) fn restore_prompt_snapshot_if_matching(
     if let Some((snap_model, snap_system)) = prompt_snapshot
         && snap_model == model
     {
+        let (mutable_memory, mutable_persona) =
+            zhuye_core::ledger::extract_mutable_sections_from_system_json(snap_system);
         c.prompt_snapshot
             .write()
             .replace(zhuye_core::config::PromptSnapshotSlot {
                 model: snap_model.clone(),
                 system_json: snap_system.clone(),
                 generation: c.current_cache_generation(),
-                mutable_memory: String::new(),
-                mutable_persona: String::new(),
+                mutable_memory,
+                mutable_persona,
+                permission_mode: None,
+                tools_fingerprint: None,
             });
     }
 }
@@ -611,13 +631,14 @@ pub(crate) async fn assemble_runtime(
         })
     });
     let tool_env = build_tool_env(&zhuye_cfg);
-    let (sandbox_default, sandbox_writable, sandbox_network) =
+    let (sandbox_default, sandbox_writable, sandbox_network, sandbox_protect_git) =
         resolve_sandbox_baseline(&zhuye_cfg.sandbox);
-    if let Some(on) = sandbox_default {
+    if sandbox_default.is_some() || sandbox_protect_git.is_some() {
         tracing::info!(
-            enabled = on,
+            enabled = sandbox_default.unwrap_or(false),
             writable_dirs = sandbox_writable.len(),
             allow_network = sandbox_network.unwrap_or(false),
+            protect_git = ?sandbox_protect_git,
             "[sandbox] resolved → AgentConfig.sandbox_default (env 优先)"
         );
     }
@@ -651,6 +672,7 @@ pub(crate) async fn assemble_runtime(
         .with_sandbox_default(sandbox_default)
         .with_sandbox_writable(sandbox_writable.clone())
         .with_sandbox_network(sandbox_network)
+        .with_sandbox_protect_git(sandbox_protect_git)
         .with_tool_env(tool_env);
         if !prior_messages.is_empty() {
             c = c.with_preload_messages(prior_messages.clone());
@@ -679,6 +701,7 @@ pub(crate) async fn assemble_runtime(
                     sandbox_default,
                     sandbox_writable: sandbox_writable.clone(),
                     sandbox_network,
+                    sandbox_protect_git,
                     prompt_guard: prompt_guard.clone(),
                     guard_stats: guard_stats.clone(),
                     tool_defer_enabled: gates.tool_defer,
@@ -700,7 +723,7 @@ pub(crate) async fn assemble_runtime(
 
     zhuye_session::maybe_spawn_activity_logger(&thread, &zhuye_cfg);
 
-    spawn_cron_driver(&tools, &thread, session_id, cancel.clone());
+    spawn_cron_driver(&tools, &thread, session_id);
     spawn_autopilot_driver(&thread, cancel.clone());
 
     // 7. 内置 hooks（Plan / ReadBeforeEdit 委托 zhuye_session 共享装配）。
@@ -811,7 +834,6 @@ pub(crate) async fn assemble_runtime(
         &thread,
         goal_slot,
         session_id,
-        cancel.clone(),
     );
     spawn_memory_consolidation_task(&workspace, &agent_name, cancel.clone());
     apply_prompt_profile(&thread, args.prompt_profile.as_deref()).await?;
@@ -933,14 +955,34 @@ mod tests {
     #[test]
     fn resolve_sandbox_baseline_reflects_configured_fields() {
         let mut sec = zhuye_config::SandboxSection::default();
-        assert_eq!(resolve_sandbox_baseline(&sec), (None, Vec::new(), None));
+        assert_eq!(
+            resolve_sandbox_baseline(&sec),
+            (None, Vec::new(), None, None)
+        );
 
         sec.writable_dirs = vec![PathBuf::from("/tmp/w")];
         sec.allow_network = true;
-        let (enabled, dirs, net) = resolve_sandbox_baseline(&sec);
+        let (enabled, dirs, net, protect) = resolve_sandbox_baseline(&sec);
         assert!(enabled.is_some());
         assert_eq!(dirs, vec![PathBuf::from("/tmp/w")]);
         assert_eq!(net, Some(true));
+        assert_eq!(protect, None);
+
+        // 只表态 protect_git 也必须解析 os 沙箱开关，否则
+        // with_sandbox_default(None) 会盖掉 apply_zhuye_config 刚打开的开关。
+        let only_git = zhuye_config::SandboxSection {
+            protect_git: Some(true),
+            ..zhuye_config::SandboxSection::default()
+        };
+        let (enabled, dirs, net, protect) = resolve_sandbox_baseline(&only_git);
+        assert!(enabled.is_some(), "仅 protect_git 也应解析 os 沙箱开关");
+        assert!(dirs.is_empty());
+        assert_eq!(net, None);
+        assert_eq!(protect, Some(true));
+
+        sec.protect_git = Some(false);
+        let (_, _, _, protect) = resolve_sandbox_baseline(&sec);
+        assert_eq!(protect, Some(false));
     }
 
     #[test]

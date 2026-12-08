@@ -37,8 +37,14 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 2. **`[patch.crates-io]` 固定 nornagon fork rev**(根 `Cargo.toml` `[patch.crates-io]`,crossterm
    `87db8bfa…` / ratatui `9b2ad12…`):fork 暴露官方版没有的 unstable features,
    `tui_core/custom_terminal.rs` 与 `insert_history.rs` 深度依赖,不得改回 crates.io 官方版。
-3. **feature 面默认为空**(`Cargo.toml` `[features]` 仅含 `default = []`):
-   原 `tui-upstream-tests` 门控测试因缺失 `test_support`/149 份快照及死桩失配已裁撤,
+3. **feature 面**(`Cargo.toml` `[features]`):`default = ["experimental"]` + `experimental = []`。
+   `experimental` 与引擎侧同名 feature 对齐 —— 引擎自 v0.1.19-18(`7157b5d2`)起把
+   17 个 crate 的实验性能力模块门控在同名 feature,本仓默认开启以满足
+   「submodule 的所有功能都能在当前项目内使用」(根篇关键约束 3)。
+   引擎新增实验性模块时,同步在本仓与根镜像打开 feature,并在
+   `tests/experimental_surface.rs` 补一行可达性断言(该文件是「全功能可用」这条
+   硬要求的可执行门禁;变异验证:摘掉任一 crate 的 experimental 即 `E0432` 编译失败)。
+   另:`tui-upstream-tests` 门控测试因缺失 `test_support`/149 份快照及死桩失配已裁撤,
    `textarea` / `notifications` / `markdown` / `motion` 等活跃原语单测已迁入默认 `cargo test`。
 4. **`.cargo/config.toml` 的 `INSTA_WORKSPACE_ROOT` 修复勿删**:insta 在嵌套 workspace
    下会误算 snapshot 路径(产生双层 `zhuye-agent/zhuye-agent/...`);快照资产分布见 tui_core 篇。
@@ -140,6 +146,28 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       `bootstrap` / `bootstrap_wiring` 将遥测、脱敏、M4/coordinator 装配、配额跟踪、`apply_zhuye_config`、活动日志与 plan/edit hook 收口委托 `zhuye_session`,保留 TUI 共享 `FilePermissionStore`、`resolve_sandbox_baseline`、`build_tool_env`、`AgentsMdHook`、`CrossSessionRecallHook`、`MemoryTool`/`PreferenceTool`;
       `TuiArgs` 补齐 `--agent`/`--prompt-profile`/`-i|--image`/`--plugin` 并保留 `--plan-mode` 与 `--full-auto`/`--fullscreen`、`-c`/`-r`/`--resume` 互斥;
       `config_reload` 收口使用 `old.diff(new).affects_model_registry()` 与 `section_names()`。
+    - **指针 `7157b5d2` 引擎架构深化 + experimental 门控**:① 根镜像与本 crate feature 面统一开启
+      引擎 `experimental`(17 个 crate 的实验性能力模块),保证「submodule 的所有功能都能在当前项目内使用」;
+      ② 目标多轮编排收敛到 runtime 层 `zhuye_session::start_queue_driver`(引擎删除 `zhuye_stream::GoalProbe*`),
+      `wire_goal_queue_plugin` 改委托 `zhuye_session::wire_goal_queue_plugin`;
+      ③ `spawn_cron_driver` → `zhuye_session::wire_cron_scheduler`、`register_tui_m4_tools` →
+      `zhuye_session::register_session_m4_tools`(装配单一事实源),五件会话工具改用 `zhuye_session::*`;
+      ④ `PromptSnapshotSlot` 补 `permission_mode`/`tools_fingerprint`,并用共享 API
+      `zhuye_core::ledger::extract_mutable_sections_from_system_json` 还原 `mutable_memory`/`mutable_persona`;
+      ⑤ `cli/doctor.rs` 的 postgres 后端随引擎改 `#[cfg(feature = "experimental")]` 双分支。
+      依赖面 `wasmtime`/`wasmtime-wasi` 36.0.22 → 36.0.24(对齐引擎 RustSec 批次)。
+    - **指针 `e790f44c` 沙箱 git 保护 + Goal 停机 + 审批来源**:`resolve_sandbox_baseline`
+      把 `[sandbox].protect_git` 三态一并返回,并在任一沙箱字段(含仅 `protect_git`)
+      表态时解析 os 沙箱开关,再 `with_sandbox_protect_git` 写进主会话与
+      `SideChannelSecurity`(否则 `with_sandbox_default(None)` 会盖掉
+      `apply_zhuye_config` 刚打开的开关)。`[goal].max_turns`、无预算不截断、
+      停滞熔断与子代理策略继承走 `apply_zhuye_config` / `set_parent_config`,
+      Goal 停机错误沿既有 `EventMsg::Error` 投影。审批弹窗与通知摘要展示
+      `ApprovalRequestEvent.source_role` / `source_session_id`;`/goal` 无参展示
+      「不设上限」与无进展计数。本批无新增 experimental 模块,feature 面不扩。
+    - **指针 `038b4e47`**:上游仅给 `untrusted_force_sandbox_preserves_allow_git_write`
+      补 `SANDBOX_ENV_LOCK`(macOS CI flaky,改动全在 `mod tests`)。公开面零变化,
+      沿用 `e790f44c` 接线,无新装配点。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 

@@ -170,6 +170,8 @@ mod tests {
                     "new_string": "x\ny\nz",
                 }),
             },
+            source_role: None,
+            source_session_id: None,
         });
 
         let stack = BottomStackLayout::compute(&state, 80, 34, 0);
