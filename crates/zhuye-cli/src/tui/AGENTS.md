@@ -84,7 +84,9 @@
    `plugin_commands` 同步刷新 `composer.set_plugin_commands`;
    `BackgroundTaskUpdated` upsert `state.bg_tasks` 并推送进度/终态 Notice(`Pending` 静默),
    同时 `TurnStarted` 通过 `event.id.starts_with("bg-wake-")` 标出后台自动唤醒回合以免污染
-   `state.user_prompt_turns`。
+   `state.user_prompt_turns`;`WorkspaceChanges`(v0.1.20 `deliverables` 内建插件回合收尾
+   工作区变更 + 显式交付物聚合)→ 「📦 回合交付物」Notice(文件 > 8 个折叠计数、
+   `★` 标注 `presented_files`、空摘要丢弃),T 组 T21 以真实 git 工作区锚定上屏。
    各臂均有 conversion / routing_status / adapter 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
 
 ## 禁止事项

@@ -1140,6 +1140,8 @@ pub(crate) fn apply_feature_sections(
             max_inline_bytes: resolved.max_inline_bytes,
             preview_chars: resolved.preview_chars,
             persist: resolved.persist,
+            // S3:超限落盘后生成线程隔离的 SpillLocator 元数据(配置段新字段)。
+            emit_locator: resolved.emit_locator,
         }));
     }
 }
@@ -1751,6 +1753,9 @@ mod tests {
                 max_tokens: 1000,
                 check_via: None,
             }),
+            // OAuth 模式与附加头是 additive 新字段,quota 测试用静态 Key 缺省。
+            auth_mode: None,
+            extra_headers: Default::default(),
         }
     }
 
@@ -1876,6 +1881,9 @@ mod tests {
                         max_tokens: 0,
                         check_via: Some(*src),
                     }),
+                    // OAuth 模式与附加头是 additive 新字段,配额查询测试用缺省。
+                    auth_mode: None,
+                    extra_headers: Default::default(),
                 }],
                 ..Default::default()
             })

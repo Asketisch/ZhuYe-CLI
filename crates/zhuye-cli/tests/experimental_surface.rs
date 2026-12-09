@@ -339,3 +339,51 @@ fn zhuye_core_new_modules_are_reachable() {
         "已包裹的提醒不得二次嵌套"
     );
 }
+
+/// v0.1.20(2e903947)Stage 2 新稳定面(非 experimental,但本仓 bootstrap
+/// 直接消费)——默认内建插件套件单一事实源(`zhuye_session::default_runtime_plugins`
+/// / `thread_plugin_sinks`)、插件宿主新内置插件、S3 SpillLocator 溢出定位、
+/// pipeline `flow_runner` 检查点执行、记忆租约溯源与 `zhuye_prompt::sections`。
+/// 同批升级把 `code_mode` / pipeline `durable`+`flow` / sandbox 段的
+/// experimental 门控移除(提升为稳定),上方既有断言保持不变。
+#[test]
+fn zhuye_stage2_default_plugin_suite_is_reachable() {
+    // zhuye-session:默认运行时插件清单单一事实源(bootstrap.rs 9.5 段消费)。
+    let _ = type_name::<zhuye_session::DefaultRuntimePluginContext<'_>>();
+    let _ = type_name::<zhuye_session::bundled_plugins::DeliverablesPlugin>();
+    let _ = type_name::<zhuye_session::bundled_plugins::ArenaPlugin>();
+    let _ = type_name::<zhuye_session::bundled_plugins::BtwPlugin>();
+    let _ = type_name::<zhuye_session::bundled_plugins::MemoryCuratorPlugin>();
+    let _ = type_name::<zhuye_session::bundled_plugins::WorkflowDagPlugin>();
+    // zhuye-plugin:Stage 2 内置插件宿主面(随默认清单挂载)。
+    let _ = type_name::<zhuye_plugin::PrivacyMaskingPlugin>();
+    let _ = type_name::<zhuye_plugin::SpillLocatorPlugin>();
+    let _ = type_name::<zhuye_plugin::SkillCuratorPlugin>();
+    let _ = type_name::<zhuye_plugin::TurnMeterPlugin>();
+    let _ = type_name::<zhuye_plugin::HarnessProfilePlugin>();
+    let _ = type_name::<zhuye_plugin::CodeModePlugin>();
+    // S3 溢出定位:结果预算超限落盘的线程隔离句柄(本仓 [tool_results]
+    // 段 `emit_locator` 透传,见 bootstrap_wiring::apply_feature_sections)。
+    let _ = type_name::<zhuye_tools::SpillLocator>();
+    // pipeline `flow_runner`:DAG 统一执行 + JSON checkpoint 断点恢复。
+    let _ = type_name::<zhuye_pipeline::FlowCheckpointState>();
+    let _ = type_name::<zhuye_pipeline::FlowRunReport>();
+    // 记忆租约溯源(S3):并发巩固的租约守卫与信息句柄。
+    let _ = type_name::<zhuye_memory::ClaimLeaseGuard>();
+    let _ = type_name::<zhuye_memory::ClaimLeaseInfo>();
+    // prompt `sections`:插件提示词段贡献者契约与 FrozenHeader 指纹
+    // (PromptSnapshotSlot.frozen_sections_fingerprint 的计算源)。
+    // 指纹只承诺「内容敏感 + 稳定」:同输入同值、增删段变值(不锚定具体数值)。
+    let _ = type_name::<dyn zhuye_prompt::sections::PromptSectionContributor>();
+    let empty_fp = zhuye_prompt::sections::compute_sections_fingerprint(&[]);
+    let one_fp = zhuye_prompt::sections::compute_sections_fingerprint(&[(
+        "seg".to_string(),
+        "正文".to_string(),
+    )]);
+    assert_eq!(
+        empty_fp,
+        zhuye_prompt::sections::compute_sections_fingerprint(&[]),
+        "同输入指纹必须稳定"
+    );
+    assert_ne!(empty_fp, one_fp, "段列表变化必须改变指纹");
+}

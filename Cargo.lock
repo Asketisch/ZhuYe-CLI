@@ -6875,6 +6875,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zhuye-audit"
+version = "0.1.5"
+dependencies = [
+ "chrono",
+ "fs2",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "zhuye-sanitize",
+]
+
+[[package]]
 name = "zhuye-bm25"
 version = "0.1.5"
 dependencies = [
@@ -7009,6 +7024,8 @@ dependencies = [
 name = "zhuye-config"
 version = "0.1.5"
 dependencies = [
+ "async-trait",
+ "chrono",
  "dirs 5.0.1",
  "fs2",
  "notify",
@@ -7016,6 +7033,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "parking_lot",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
@@ -7027,11 +7045,13 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "url",
  "wiremock",
  "zhuye-fs",
  "zhuye-llm",
  "zhuye-permissions",
  "zhuye-protocol",
+ "zhuye-secrets",
 ]
 
 [[package]]
@@ -7054,6 +7074,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zhuye-agent-def",
+ "zhuye-audit",
  "zhuye-compact",
  "zhuye-config",
  "zhuye-fs",
@@ -7248,6 +7269,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -7292,6 +7314,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -7300,6 +7323,7 @@ dependencies = [
  "uuid",
  "zhuye-config",
  "zhuye-protocol",
+ "zhuye-secrets",
  "zhuye-tools",
 ]
 
@@ -7433,7 +7457,9 @@ dependencies = [
  "zhuye-hooks",
  "zhuye-llm",
  "zhuye-mcp",
+ "zhuye-prompt",
  "zhuye-protocol",
+ "zhuye-sanitize",
  "zhuye-skills",
  "zhuye-subagent",
  "zhuye-tools",
@@ -7529,10 +7555,12 @@ name = "zhuye-sanitize"
 version = "0.1.5"
 dependencies = [
  "once_cell",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -7566,9 +7594,11 @@ dependencies = [
  "uuid",
  "zhuye-agent-def",
  "zhuye-ast",
+ "zhuye-audit",
  "zhuye-compact",
  "zhuye-config",
  "zhuye-core",
+ "zhuye-git",
  "zhuye-goal",
  "zhuye-hooks",
  "zhuye-llm",
@@ -7576,6 +7606,7 @@ dependencies = [
  "zhuye-model-routing",
  "zhuye-notes",
  "zhuye-permissions",
+ "zhuye-pipeline",
  "zhuye-plugin",
  "zhuye-prompt",
  "zhuye-protocol",
@@ -7583,6 +7614,7 @@ dependencies = [
  "zhuye-rollout",
  "zhuye-sandbox",
  "zhuye-sanitize",
+ "zhuye-secrets",
  "zhuye-skills",
  "zhuye-stream",
  "zhuye-subagent",
@@ -7596,6 +7628,7 @@ name = "zhuye-skills"
 version = "0.1.5"
 dependencies = [
  "async-trait",
+ "chrono",
  "flate2",
  "globset",
  "parking_lot",
@@ -7603,11 +7636,13 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tar",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "zhuye-fs",
  "zhuye-llm",
  "zhuye-protocol",
  "zhuye-tools",
@@ -7736,6 +7771,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zhuye-audit",
  "zhuye-bm25",
  "zhuye-fs",
  "zhuye-git",

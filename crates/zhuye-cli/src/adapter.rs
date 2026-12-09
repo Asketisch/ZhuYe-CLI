@@ -382,6 +382,17 @@ pub fn agent_replies_in_order(history: &[UiHistoryItem]) -> Vec<String> {
 /// (`/resume` 与 CLI `session show` 可读),所以内存里只需保留一个够用的窗口。
 pub const MAX_HISTORY_ENTRIES: usize = 5_000;
 
+/// 未提交流式文本(live 区)的字节上限。
+///
+/// 流式提交以换行为边界：不含换行的长行(单行超长回复、模型把多段正文挤成
+/// 一行)会一直留在 live 区，直到回合收尾才被 flush。回合中途堆积会让 live 区
+/// 高度突增 → 底部锚定视口突增 → 视口上滚把刚插入 scrollback 的用户消息行
+/// 卷出可见区（表现为「用户消息没上屏」）。
+///
+/// 超过该上限时补一个软换行，让稳定行能被及时提交。取值远大于常见单行长度，
+/// 只为兜住「一整轮正文挤成一行」的极端情形。
+pub const MAX_UNCOMMITTED_LIVE_BYTES: usize = 256;
+
 /// 把 `state.history` 钳到 [`MAX_HISTORY_ENTRIES`],丢弃最旧的条目。
 ///
 /// `history_tail` 是主循环的「已刷进 scrollback 的游标」,按 `history` 下标
@@ -493,6 +504,21 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 // 这样文字边到边显示在滚屏，而非整段堆在 live 区；live 区只剩可变 tail。
                 extra.extend(stream.drain_committed_to_lines(state.last_stream_width));
                 state.committed_live_len = stream.committed_source_len();
+                // ── 长单行兜底：流式提交以换行为边界，不含换行的长行会一直留在
+                // live 区，直到回合收尾才被 flush。回合中途堆积会让 live 区高度
+                // 突增 → 底部锚定视口突增 → 上滚把刚插入 scrollback 的用户消息行
+                // 卷出可见区（表现为「用户消息没上屏」）。超过阈值时补一个软换行：
+                // 终端本来就会把长行按宽度折行显示，补的软换行不改可见内容，
+                // 只是让稳定行能被及时提交。
+                // `state.live` 与流收集器缓冲的是同一串文本，必须**同步**补，
+                // 否则 `committed_live_len` 与 `state.live` 的字节偏移会错位。
+                let uncommitted = state.live.len().saturating_sub(state.committed_live_len);
+                if uncommitted > MAX_UNCOMMITTED_LIVE_BYTES {
+                    state.live.push('\n');
+                    let _ = stream.push("\n");
+                    extra.extend(stream.drain_committed_to_lines(state.last_stream_width));
+                    state.committed_live_len = stream.committed_source_len();
+                }
             }
         }
         UiEventKind::AgentMessage(text) => {
@@ -1250,6 +1276,37 @@ pub fn flush_stream_lines<B: Backend + Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.1.20 回归:长单行(无换行)回复不应一直留在 live 区。
+    ///
+    /// 流式提交以换行为边界,不含换行的长行会堆在 live 区直到回合收尾。
+    /// 回合中途堆积 → live 区高度突增 → 底部锚定视口突增 → 上滚把刚插入
+    /// scrollback 的用户消息行卷出可见区(功能层表现为「用户消息没上屏」)。
+    /// 超过 `MAX_UNCOMMITTED_LIVE_BYTES` 时补软换行让稳定行及时提交。
+    #[test]
+    fn long_single_line_delta_is_committed_instead_of_piling_up_in_live_region() {
+        let mut state = UiState::default();
+        state.last_stream_width = 80;
+        // 一条 4KB 的单行回复(分多次 delta 到达,与真实流式一致)。
+        let chunk = "x".repeat(512);
+        for _ in 0..8 {
+            let _ = apply_event(
+                &mut state,
+                UiEvent {
+                    kind: UiEventKind::AgentDelta(chunk.clone()),
+                },
+            );
+        }
+        let uncommitted = state.live.len().saturating_sub(state.committed_live_len);
+        assert!(
+            uncommitted <= MAX_UNCOMMITTED_LIVE_BYTES,
+            "未提交的 live 尾巴应被上限约束,实际 {uncommitted} 字节"
+        );
+        assert!(
+            state.committed_live_len > 0,
+            "长单行应被切成稳定行提交进 scrollback"
+        );
+    }
 
     #[test]
     fn trim_history_keeps_tail_cursor_consistent() {

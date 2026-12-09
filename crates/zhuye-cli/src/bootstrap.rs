@@ -224,6 +224,33 @@ pub(crate) fn resolve_initial_permission_mode(args: &TuiArgs) -> zhuye_protocol:
     }
 }
 
+/// TUI 侧的插件禁用清单 = 用户配置 + 本仓默认禁用的内建插件。
+///
+/// `turn-meter` 在 TUI 侧默认关闭:该插件按 `DynamicReminder` 槽注入「当前回合
+/// 计量」提示段,而引擎把 DynamicReminder 段作为**一条新的 User 消息**注入
+/// 上下文 —— 于是每轮迭代的最后一条 user message 变成 `<plugin-reminder>`
+/// 提醒段,而不是用户的真实输入。对真实 provider 这是语义污染(模型看到的
+/// 「最后一条用户消息」是自省提醒),对本地 mock server 则直接回显提醒内容
+/// (功能层 H4/H7 断言的 `MOCK REPLY: <用户输入>` 变成
+/// `MOCK REPLY: <system-reminder>`)。
+///
+/// 该计量信息对 TUI 用户无独立价值(`/status` 已展示上下文组成与用量),
+/// 故本仓默认不挂载;用户可在 `[plugins].enabled_plugins` 里显式启用 —— 此时
+/// 本仓**不**追加禁用项(禁用清单优先级高于启用清单,不追加才尊重显式意图)。
+pub(crate) fn tui_disabled_plugins(
+    user_disabled: Vec<String>,
+    user_enabled: &[String],
+) -> Vec<String> {
+    let mut ids = user_disabled;
+    let explicitly_enabled = user_enabled
+        .iter()
+        .any(|id| id.split('@').next() == Some("turn-meter"));
+    if !explicitly_enabled && !ids.iter().any(|id| id == "turn-meter") {
+        ids.push("turn-meter".to_string());
+    }
+    ids
+}
+
 /// 纯 helper：构造 HookEngine 并根据 `verify-hooks` 门控插件状态注入内置 verification hooks。
 pub(crate) fn build_hook_engine(
     hooks_section: &zhuye_config::HooksSection,
@@ -360,6 +387,9 @@ pub(crate) fn restore_prompt_snapshot_if_matching(
                 mutable_persona,
                 permission_mode: None,
                 tools_fingerprint: None,
+                // 磁盘恢复旧记录:插件 FrozenHeader 指纹未知,置 None 兼容
+                // (首次命中后引擎按实时值重捕获,与 tools_fingerprint 同口径)。
+                frozen_sections_fingerprint: None,
             });
     }
 }
@@ -423,7 +453,10 @@ pub(crate) async fn assemble_runtime(
         Some(list) if !list.is_empty() => list.to_vec(),
         _ => zhuye_cfg.plugins.enabled_plugins.clone(),
     };
-    let plugin_disabled_ids = zhuye_cfg.plugins.disabled_plugins.clone();
+    let plugin_disabled_ids = tui_disabled_plugins(
+        zhuye_cfg.plugins.disabled_plugins.clone(),
+        &plugin_enabled_ids,
+    );
     let hook_engine =
         build_hook_engine(&zhuye_cfg.hooks, &plugin_enabled_ids, &plugin_disabled_ids);
 
@@ -785,16 +818,26 @@ pub(crate) async fn assemble_runtime(
         mcp_or_empty.clone(),
     )));
 
-    // 9.5 Plugin v2 挂载。
-    let model_routing_plugin: Arc<dyn zhuye_plugin::RuntimePlugin> =
-        Arc::new(zhuye_model_routing::ModelRoutingPlugin::from_zhuye_config(
-            &zhuye_cfg,
-            Some(&model),
+    // 9.5 Plugin v2 挂载(Stage 2:默认内建插件套件经 `zhuye_session` 单一事实源装配)。
+    // 与上游 `zhuye` Builder / `zhuye-exec` 同口径:默认插件清单(ModelRouting /
+    // PrivacyMasking / Deliverables / Btw / Arena / SpillLocator / MemoryCurator /
+    // SkillCurator / TurnMeter / HarnessProfile / CodeMode / WorkflowDag /
+    // BackgroundWatch)统一出自 `default_runtime_plugins`,禁止在此手工硬编码;
+    // 插件提示词段与流量变换 sink 从线程句柄提取后绑进 bootstrap 选项。
+    let (prompt_sections_sink, traffic_transforms_sink) =
+        zhuye_session::thread_plugin_sinks(&thread);
+    let runtime_plugins =
+        zhuye_session::default_runtime_plugins(zhuye_session::DefaultRuntimePluginContext {
+            cfg: &zhuye_cfg,
+            model: Some(&model),
             quota_tracker,
-        ));
-    let bg_watch_plugin: Arc<dyn zhuye_plugin::RuntimePlugin> = Arc::new(
-        zhuye_plugin::BackgroundWatchPlugin::with_policy(thread.background_watch_policy()),
-    );
+            enabled_plugins: &plugin_enabled_ids,
+            background_watch_policy: Some(thread.background_watch_policy()),
+            side_channel_driver: thread.config().side_channel_driver.clone().map(Arc::new),
+            spill_registry: Some(thread.spill_registry()),
+            nested_executor: Some(thread.nested_tool_executor()),
+            memory_editor: None,
+        });
     let plugin_runtime = zhuye_plugin::runtime::bootstrap_plugins_v2(
         tools.clone(),
         thread.hook_engine(),
@@ -809,7 +852,9 @@ pub(crate) async fn assemble_runtime(
             disabled_plugins: plugin_disabled_ids.clone(),
             plugin_configs: zhuye_cfg.plugins.config.clone(),
             event_tx: Some(lifecycle_tx.clone()),
-            runtime_plugins: vec![model_routing_plugin, bg_watch_plugin],
+            runtime_plugins,
+            prompt_sections_sink: Some(prompt_sections_sink),
+            traffic_transforms_sink: Some(traffic_transforms_sink),
         },
     )
     .await;
@@ -983,6 +1028,50 @@ mod tests {
         sec.protect_git = Some(false);
         let (_, _, _, protect) = resolve_sandbox_baseline(&sec);
         assert_eq!(protect, Some(false));
+    }
+
+    /// v0.1.20 回归:`turn-meter` 必须留在 TUI 侧禁用清单里。
+    ///
+    /// 该插件的 DynamicReminder 段会被引擎当作一条新的 User 消息注入,
+    /// 使每轮迭代的最后一条 user message 变成提醒段而非用户输入
+    /// (功能层 H4/H7 用例断言的 `MOCK REPLY: <用户输入>` 会变成
+    /// `MOCK REPLY: <system-reminder>`)。
+    #[test]
+    fn turn_meter_is_disabled_for_tui() {
+        let ids = tui_disabled_plugins(Vec::new(), &[]);
+        assert!(
+            ids.iter().any(|id| id == "turn-meter"),
+            "turn-meter 应默认禁用,实际:{ids:?}"
+        );
+
+        // 用户已显式禁用别的插件时,清单应保留用户项并追加 turn-meter。
+        let ids = tui_disabled_plugins(vec!["web-search".to_string()], &[]);
+        assert!(ids.iter().any(|id| id == "web-search"), "用户禁用项应保留");
+        assert!(
+            ids.iter().any(|id| id == "turn-meter"),
+            "turn-meter 应被追加"
+        );
+
+        // 重复禁用不应产生重复项。
+        let ids = tui_disabled_plugins(vec!["turn-meter".to_string()], &[]);
+        assert_eq!(
+            ids.iter().filter(|id| *id == "turn-meter").count(),
+            1,
+            "turn-meter 不应重复:{ids:?}"
+        );
+
+        // 用户显式启用时不再追加禁用项(禁用清单优先级高于启用清单)。
+        let ids = tui_disabled_plugins(Vec::new(), &["turn-meter".to_string()]);
+        assert!(
+            !ids.iter().any(|id| id == "turn-meter"),
+            "用户显式启用 turn-meter 时不应追加禁用项,实际:{ids:?}"
+        );
+        // 带 `@scope` 后缀的启用项同样算显式启用。
+        let ids = tui_disabled_plugins(Vec::new(), &["turn-meter@session".to_string()]);
+        assert!(
+            !ids.iter().any(|id| id == "turn-meter"),
+            "带 scope 的显式启用同样应生效,实际:{ids:?}"
+        );
     }
 
     #[test]

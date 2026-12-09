@@ -168,6 +168,47 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
     - **指针 `038b4e47`**:上游仅给 `untrusted_force_sandbox_preserves_allow_git_write`
       补 `SANDBOX_ENV_LOCK`(macOS CI flaky,改动全在 `mod tests`)。公开面零变化,
       沿用 `e790f44c` 接线,无新装配点。
+    - **指针 `2e903947`(v0.1.20)Stage 2 默认插件套件**:bootstrap.rs 9.5 段的
+      插件挂载从手工硬编码(`ModelRoutingPlugin` + `BackgroundWatchPlugin` 两件)
+      收口到引擎单一事实源 `zhuye_session::default_runtime_plugins`
+      (13 件内置:ModelRouting / PrivacyMasking / Deliverables / Btw / Arena /
+      SpillLocator / MemoryCurator / TurnMeter / HarnessProfile / CodeMode /
+      WorkflowDag / BackgroundWatch),sink 绑定
+      `zhuye_session::thread_plugin_sinks(&thread)` → `PluginBootstrapOptions`
+      的 `prompt_sections_sink` / `traffic_transforms_sink`;
+      `[tool_results]` 段透传新字段 `emit_locator`(S3 SpillLocator 溢出定位);
+      `PromptSnapshotSlot` 补 `frozen_sections_fingerprint`(磁盘恢复置 `None`
+      兼容,与 `tools_fingerprint` 同口径);`CredentialConfig` additive 新字段
+      `auth_mode` / `extra_headers`(TUI 侧暂不消费,serde 缺省即可);
+      协议 additive 变体 `EventMsg::WorkspaceChanges`(conversion 投影「📦 回合交付物」
+      Notice,T 组 T21 锚定)与 `ReviewDecision::ApproveEdited`(key_router 审批标签
+      穷尽分支,TUI 暂无参数编辑入口)。本批引擎**移除**部分 experimental 门控
+      (`code_mode` / pipeline `durable`+`flow` / sandbox 段提升为稳定),feature 面不扩,
+      `experimental_surface.rs` 补 `zhuye_stage2_default_plugin_suite_is_reachable`
+      断言新稳定消费面。
+    - **指针 `2e903947` 连带修复三处 TUI 侧问题**(接 Stage 2 套件后暴露,
+      均由功能层回归暴露,根因与修法如下):
+      ① **滚动区兼容实现**(`term/viewport.rs`):ratatui 的 `scroll_region_up/down`
+      发的是 `CSI S` / `CSI T`,而 **pyte 完全不支持这两个序列**(其 CSI 分派表
+      无 `SU`/`SD`,也没有任何 scroll 方法)—— 同一串字节在真实终端会滚、在 pyte
+      里被静默忽略,屏幕状态从此分叉:视口增高时本仓先上滚腾空间,pyte 下这一步
+      消失,后续清屏就把刚插入 scrollback 的**用户消息行**清掉(功能层表现为
+      「用户消息没上屏」,一度 16 例回归)。改用 `CSI M`(DL)+ `CSI L`(IL)组合
+      实现等效滚动语义 —— pyte 支持且遵守 margins,真实终端同样支持,两边一致。
+      ② **live 区未提交上限**(`adapter.rs` `MAX_UNCOMMITTED_LIVE_BYTES`):
+      流式提交以换行为边界,不含换行的长行会一直留在 live 区;回合中途堆积让
+      live 区高度突增 → 视口突增 → 同样把用户消息行卷走。超限时补一个软换行
+      让稳定行及时提交(`state.live` 与流收集器**同步**补,否则
+      `committed_live_len` 与 `state.live` 字节偏移错位 → 切片 panic)。
+      ③ **`turn-meter` 默认禁用**(`bootstrap.rs` `tui_disabled_plugins`):该插件
+      按 `DynamicReminder` 槽注入「当前回合计量」段,而引擎把 DynamicReminder
+      段作为**一条新的 User 消息**注入上下文 —— 每轮迭代的最后一条 user message
+      变成 `<plugin-reminder>` 提醒段而非用户输入(对真实 provider 是语义污染,
+      对本地 mock server 直接回显提醒,H4/H7 用例的 `MOCK REPLY: <用户输入>`
+      变成 `MOCK REPLY: <system-reminder>`)。该计量信息 TUI 侧无独立消费面
+      (`/status` 已展示),故本仓默认不挂载(`tui_disabled_plugins` 追加禁用项);
+      用户经 `[plugins].enabled_plugins` 显式启用时不再追加禁用项(禁用清单
+      优先级高于启用清单,不追加才尊重显式意图)。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 

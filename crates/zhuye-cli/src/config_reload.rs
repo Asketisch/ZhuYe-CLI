@@ -464,6 +464,9 @@ mod tests {
                 plugin_configs: old_cfg.plugins.config.clone(),
                 event_tx: Some(lifecycle_tx.clone()),
                 runtime_plugins: vec![routing_plugin],
+                // 测试装配不涉及插件提示词段与流量变换,sink 置 None。
+                prompt_sections_sink: None,
+                traffic_transforms_sink: None,
             },
         )
         .await;

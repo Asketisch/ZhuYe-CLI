@@ -715,6 +715,9 @@ pub(crate) fn handle_key<T: TerminalOps>(
                 matches!(decision, zhuye_protocol::ReviewDecision::ApproveForSession);
             let label = match decision {
                 zhuye_protocol::ReviewDecision::Approve => "Approved",
+                // S4 修订后批准:TUI 审批弹条暂无参数编辑入口(桌面端专用),
+                // 该决策按构造不会从本通道产生;分支仅为穷尽匹配 + 兜底文案。
+                zhuye_protocol::ReviewDecision::ApproveEdited { .. } => "Approved (edited)",
                 zhuye_protocol::ReviewDecision::Deny { .. } => "Denied",
                 zhuye_protocol::ReviewDecision::ApproveForSession => "Always allow",
                 zhuye_protocol::ReviewDecision::RejectForSession { .. } => "Never ask again",

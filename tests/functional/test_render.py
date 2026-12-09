@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import json
+
 from tui_pty import text_reply
 
 
@@ -141,3 +143,28 @@ def test_tiny_window_does_not_crash(tui) -> None:
         s._pump(settle=1.5, max_wait=2.5)
         assert s.alive(), "极小窗口下交互不应崩死进程"
         assert not s.has_panic()
+
+
+def test_long_single_line_reply_keeps_user_message_visible(tui, mock_script) -> None:
+    """V10 v0.1.20 回归:超长单行回复不得把用户消息行顶出可见区。
+
+    流式提交以换行为边界,不含换行的长行会堆在 live 区;回合中途堆积让
+    live 区高度突增 → 底部锚定视口突增 → 视口上滚把刚插入 scrollback 的
+    用户消息行卷走(表现为「用户消息没上屏」)。
+
+    锚点:`▶ ` 用户消息前缀 + 回复正文。
+    """
+    # 长度略超 `MAX_UNCOMMITTED_LIVE_BYTES`(256):足以触发长单行的软换行切分,
+    # 又不会长到把用户消息行挤出视口(真实终端里超长回复会把用户消息推入
+    # scrollback,那是正常行为,不是本用例要锚的回归)。
+    long_reply = ("x" * 300) + " LONG_REPLY_MARKER"
+    script = mock_script([json.dumps({"type": "text", "text": long_reply})])
+    with tui(cols=110, rows=34, script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("V10_USER_PROBE")
+        s.key("enter")
+        txt = s.wait_text("LONG_REPLY_MARKER", timeout=30)
+        assert "V10_USER_PROBE" in txt, (
+            f"长单行回复不应把用户消息行顶出可见区:\n{txt[-500:]}"
+        )
+        assert not s.has_panic(), f"不应 panic:\n{s.raw_output()[-500:]}"

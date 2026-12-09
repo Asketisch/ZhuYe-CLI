@@ -8,6 +8,7 @@
   - HUD metrics `✓ bash ×2 │`  statusline.rs:284
   - 流式未提交尾部 `○ `        tui/mod.rs:3661
   - 中断提示「已发送中断请求」   tui/mod.rs:767-769
+  - 回合交付物摘要 `📦 回合交付物` conversion.rs(WorkspaceChanges 投影)
 """
 
 from __future__ import annotations
@@ -474,3 +475,41 @@ def test_background_wait_tool_is_mounted_by_plugin(tui, mock_script) -> None:
         s.wait_text("✓ background_wait", timeout=30)
         txt = s.wait_text("WAIT_TOOL_DONE", timeout=30)
         assert not s.has_panic(), f"background_wait 执行不应 panic:\n{txt[-600:]}"
+
+
+def test_turn_end_workspace_changes_notice(tui, sandbox, mock_script) -> None:
+    """T21 v0.1.20 `deliverables` 内建插件:回合收尾的工作区变更聚合摘要上屏。
+
+    前置:工作区是 git 仓库且有未提交变更 —— 插件在 TurnSettled 跑
+    `git status --porcelain`,无变更不发 `WorkspaceChanges`。锚点
+    `回合交付物` 来自 `tui/conversion.rs` 的 Notice 投影。
+    """
+    import subprocess
+
+    cwd = sandbox.cwd
+    env = {
+        "GIT_CONFIG_GLOBAL": str(cwd / ".gitconfig"),
+        "GIT_CONFIG_SYSTEM": str(cwd / ".gitconfig-system"),
+    }
+    subprocess.run(["git", "init", "-q"], cwd=cwd, env=env, check=True)
+    (cwd / "base.txt").write_text("baseline\n")
+    subprocess.run(["git", "add", "."], cwd=cwd, env=env, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+         "commit", "-qm", "init"],
+        cwd=cwd, env=env, check=True,
+    )
+    # 制造回合内未提交变更:新文件(Added)是 porcelain 无歧义类别。
+    (cwd / "changed.txt").write_text("fresh deliverable\n")
+
+    script = mock_script([text_reply("T_WC_REPLY")])
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("summarize changes")
+        s.key("enter")
+        s.wait_text("T_WC_REPLY", timeout=30)
+        # WorkspaceChanges 在 TurnSettled 后异步聚合(git 子进程),晚于
+        # 回合正文上屏,独立 wait_text 等待。
+        txt = s.wait_text("回合交付物", timeout=30)
+        assert "changed.txt" in txt, f"摘要应列出变更文件:\n{txt[-600:]}"
+        assert not s.has_panic(), f"不应 panic:\n{s.raw_output()[-600:]}"

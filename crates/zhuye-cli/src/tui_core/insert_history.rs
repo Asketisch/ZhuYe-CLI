@@ -366,6 +366,49 @@ impl Command for ResetScrollRegion {
     }
 }
 
+/// `CSI nM` —— 在当前滚动区内删除光标所在行的 n 行(下方内容上移)。
+///
+/// 用于 `term/viewport.rs` 的滚动区兼容实现:pyte 不支持 `CSI S` / `CSI T`,
+/// 只能用删行 + 插行组合出等效的滚动语义(见该文件的说明)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteLines(pub u16);
+
+impl Command for DeleteLines {
+    fn write_ansi(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(f, "\x1b[{}M", self.0)
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> std::io::Result<()> {
+        panic!("tried to execute DeleteLines command using WinAPI, use ANSI instead");
+    }
+
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        true
+    }
+}
+
+/// `CSI nL` —— 在当前滚动区内于光标所在行插入 n 行(下方内容下移)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertLines(pub u16);
+
+impl Command for InsertLines {
+    fn write_ansi(&self, f: &mut impl fmt::Write) -> fmt::Result {
+        write!(f, "\x1b[{}L", self.0)
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> std::io::Result<()> {
+        panic!("tried to execute InsertLines command using WinAPI, use ANSI instead");
+    }
+
+    #[cfg(windows)]
+    fn is_ansi_code_supported(&self) -> bool {
+        true
+    }
+}
+
 struct ModifierDiff {
     pub from: Modifier,
     pub to: Modifier,

@@ -48,7 +48,7 @@
 | 启动 / 渲染锚点 / 退出生命周期 / 全屏模式 / model 解析 / 启动参数齐备 | B1–B18 | cli_core(`--help`/`--version`/TUI 参数互斥) | — |
 | slash 命令面(87 条命令) | S1–S12 | — | ✅ 全覆盖门禁 |
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
-| 对话轮次 / 流式 / 工具 / 统计 / 后台任务 | T1–T20(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`) | — | — |
+| 对话轮次 / 流式 / 工具 / 统计 / 后台任务 / 回合交付物 | T1–T21(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`;T21 `WorkspaceChanges` 回合交付物摘要,指针 2e903947) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
 | headless CLI 语义 | C1–C21(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin) | cli_core + cli_modules(23 组子命令参数面) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
@@ -65,6 +65,8 @@
 | Submodule 全功能同步接线(指针 `611b20c`:`zhuye_session` 引导委托、`old.diff(new)` 热重载、23 组 headless 子命令、`TuiArgs` `--agent`/`--prompt-profile`/`-i`/`--plugin`、`/memories`/`/agent`/`/debug-config`/`/title`/`/hooks`/`/skills reload`/`/fork <name>`/`/rewind` `to_turn_id`/`/side ls\|cancel`、MCP elicitation `Link`/`Form` 交互与 TTL、`PermissionBubble`/`CollabMessage` Notice) | 功能层:B17–B18、S12、C17–C21、G1–G4(`plugins/plugin-demo`)；Rust 单测(`tui_args`/`bootstrap`/`skills_hub`/`fork_rewind`/`slash_exec`/`conversion`/`layout`/`mcp_elicitation`/`cli::*`) | cli_core(98 断言)+ cli_modules(65 断言) | ✅ 零差集门禁 |
 | 引擎实验性能力统一启用(指针 `7157b5d2`:引擎把 17 个 crate 的实验性模块门控在 `[features] experimental` —— postgres 会话后端 / SSE Redis / CoW 沙箱 / egress 白名单 / Windows 沙箱 FFI / 上下文治理 / LLM 审批评审器 / 长尾记忆 / 混合检索 / 特征位注册表 / 提示词 mentions+rules / code_mode / 任务图 / 流水线动态流 / 长程自治 / 外部 agent 编排 / 子代理治理 / `RoleBinding`+`CapabilitySlots`;本仓根镜像 16 crate 带 `features=["experimental"]` + `zhuye-cli` crate `default=["experimental"]`,保证「submodule 的所有功能都能在当前项目内使用」;同期目标多轮编排收敛到 `zhuye_session::start_queue_driver`(删 `zhuye_stream::GoalProbe*`)、cron/M4 装配收口 `zhuye_session` 共享层、`PromptSnapshotSlot` 补 `permission_mode`/`tools_fingerprint`) | 编译面门禁:任一 experimental 模块未开启 → `cargo check` 因缺符号**直接失败**(早期失败信号);Rust 单测:`bootstrap::tests::build_tool_registry_and_prompt_snapshot_helper_work`(快照恢复) | cli_core(doctor postgres 分支)+ cli_modules(65 断言) | ✅ `make check-mirror` 85 项镜像通过;`cargo check` / `clippy` 0 error |
 | 沙箱 `.git` 保护 / Goal 停机语义 / 子代理审批来源(指针 `e790f44c`:`[sandbox].protect_git` 三态、未设 token 预算不再套默认上限、连续无工具进展熔断、审批事件带 `source_role`/`source_session_id`;本批无新增 experimental 模块) | Rust 单测:`resolve_sandbox_baseline_reflects_configured_fields`、`side_channel_factory_isolates_tools_and_omits_recorder`、`approval_request_keeps_subagent_source`、`approval_block_shows_subagent_source`、`unset_budget_is_called_out_as_unlimited`、`no_progress_counter_is_shown` | build_tooling(gc 适配 Cargo 1.100:清 examples/llvm-cov/tmp 与过期 build 单元,保留 deps/.fingerprint/未过期单元) | — |
+| Stage 2 默认内建插件套件 + 回合交付物摘要(指针 `2e903947` / v0.1.20:bootstrap 9.5 段挂载收口 `zhuye_session::default_runtime_plugins` 13 件内置插件(ModelRouting / PrivacyMasking / Deliverables / Btw / Arena / SpillLocator / MemoryCurator / SkillCurator / TurnMeter / HarnessProfile / CodeMode / WorkflowDag / BackgroundWatch)+ `thread_plugin_sinks` 双 sink 绑定;`[tool_results].emit_locator` 透传 S3 SpillLocator;`PromptSnapshotSlot.frozen_sections_fingerprint`;协议 additive `EventMsg::WorkspaceChanges` / `ReviewDecision::ApproveEdited`;引擎移除 `code_mode` / pipeline `durable`+`flow` / sandbox 段 experimental 门控提升为稳定,feature 面不扩) | 功能层:T21(git 工作区回合收尾 `📦 回合交付物` Notice)、V10(长单行回复不顶掉用户消息行)、H4/H7(mock server 收到真实用户输入);Rust 单测:`workspace_changes_renders_summary_notice` / `workspace_changes_empty_is_dropped`(conversion)、`long_single_line_delta_is_committed_instead_of_piling_up_in_live_region`(adapter live 上限)、`turn_meter_is_disabled_for_tui`(bootstrap)、`experimental_surface::zhuye_stage2_default_plugin_suite_is_reachable`(26 项断言) | — | ✅ `make check-mirror` 86 项镜像通过 |
+| TUI 滚动区兼容 + live 区上限 + turn-meter 禁用(指针 `2e903947` 连带修复):① ratatui `scroll_region_up/down` 发 `CSI S`/`CSI T`,**pyte 不支持**(其 CSI 分派表无 `SU`/`SD`)→ 同一串字节两终端行为分叉 → 视口增高时清屏把已插入 scrollback 的用户消息行清掉(「用户消息没上屏」,一度 16 例回归);改用 `CSI M`+`CSI L` 等效实现(`term/viewport.rs`);② 流式提交以换行为边界,长单行堆在 live 区 → 视口突增 → 同样顶掉用户行,超 `MAX_UNCOMMITTED_LIVE_BYTES`(256)补软换行强制提交(`adapter.rs`);③ `turn-meter` 的 DynamicReminder 段被引擎当作一条新 User 消息注入,每轮最后一条 user message 变成提醒段而非用户输入(H4/H7 断言 `MOCK REPLY: <用户输入>` 变 `MOCK REPLY: <system-reminder>`)→ TUI 侧默认禁用该内建插件(`bootstrap.rs` `tui_disabled_plugins`;用户经 `[plugins].enabled_plugins` 显式启用时不追加禁用项) | 功能层:V10 / H4 / H7(上述三处的行为锚点);Rust 单测:见上一行 | — | — |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -187,6 +189,7 @@
 | T18 | `/stop` 终止后台任务(指针 d3a8be1) | 长时间后台任务运行中执行 `/stop` → 发送 `Op::KillBackgroundTask`,屏幕现 `/stop: stopping` 与 `后台任务已终止` |
 | T19 | `background-watch` 插件禁用门控(指针 d3a8be1) | `disabled_plugins = ["background-watch"]` → `/status` 现 `background: watch=off`,后台完成不再含 `将自动唤醒` 也不触发自动唤醒 |
 | T20 | `background_wait` 内置工具挂载(指针 d3a8be1) | 模型调用 `background_wait(wait_all=true)` → 阻塞至后台 bash 完结并上屏 `✓ background_wait` |
+| T21 | 回合交付物摘要(指针 2e903947,`deliverables` 内建插件) | git 工作区留未提交变更后跑一轮 → TurnSettled 异步聚合 `WorkspaceChanges` → 上屏「📦 回合交付物 · N 个文件 · +A/-D · A changed.txt」Notice |
 
 > **mock provider 的语义(测试必须知道)**:
 > `ZHUYE_MOCK_SCRIPT` 是 JSONL,**每次模型调用消费一行**
@@ -279,6 +282,7 @@
 | V7 | `ZHUYE_TUI_THEME=light` 分支 | 首屏锚点齐全 |
 | V8 | resize 布局锚点 | 80x24 → 120x40 → 80x24,HUD 模型名 + composer 占位符始终可见(升级 B9) |
 | V9 | 极小窗口 40x10 | 存活 + 有渲染输出 + 交互不崩 |
+| V10 | 长单行回复不顶掉用户消息行(指针 `2e903947`) | 300 字符单行回复(超 live 区上限)上屏后,`V10_USER_PROBE` 用户消息行仍在可见区 |
 
 ### W 组 工作流与容错(`test_flow.py`)
 
@@ -525,10 +529,10 @@
 | `functional/test_overlay.py` | 23 条(10 条可达弹层 + 11 条 Phase 3b 转正弹层 + 1 条 `/fork` 历史选择器 + 1 条鼠标反向门禁) |
 | `functional/test_boot.py` | 19 条(含 2 条全屏模式 + 3 条 model 解析 + B16 `--full-auto` + B17 `--agent`/`--prompt-profile` + B18 `-i`/`--plugin`) |
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
-| `functional/test_turn.py` | 19 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`) |
+| `functional/test_turn.py` | 20 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`;T21 为 2e903947 回合交付物摘要) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
 | `functional/test_cli.py` | 21 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin) |
-| `functional/test_render.py` | 9 条(渲染与视觉) |
+| `functional/test_render.py` | 10 条(渲染与视觉;V10 为 2e903947 长单行回复回归) |
 | `functional/test_pty_helpers.py` | 11 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18) |
 | `functional/test_session.py` | 9 条 |
 | `functional/test_plugin.py` | 6 条(G1–G4 通过本仓 `zhuye-cli` 安装 `plugins/plugin-demo`,G5/G6 门控插件,全 6 条恒跑) |

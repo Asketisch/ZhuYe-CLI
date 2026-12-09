@@ -11,6 +11,10 @@
 //!    （保持输入框贴底，避免后续 `insert_history` 因未贴底而整块下推造成「整屏上滚」）。
 
 use crate::tui_core::custom_terminal::Terminal as ZhuyeTerminal;
+use crate::tui_core::insert_history::{
+    DeleteLines, InsertLines, ResetScrollRegion, SetScrollRegion,
+};
+use crossterm::cursor::MoveTo;
 use ratatui::backend::Backend;
 use ratatui::layout::{Position, Rect};
 use std::io::{self, Write};
@@ -20,6 +24,80 @@ fn rect_origin(area: Rect) -> Position {
         x: area.x,
         y: area.y,
     }
+}
+
+/// 在滚动区 `[first, last]` 内把内容上滚 `count` 行(等效 `CSI S`)。
+///
+/// **为什么不用 `Backend::scroll_region_up`**:它发的是 `CSI S`(crossterm 的
+/// `ScrollUpInRegion`),而 pyte **不支持 `CSI S` / `CSI T`** —— pyte 的 CSI
+/// 分派表里没有这两个序列,收到后被静默忽略。于是同一串字节在真实终端里会
+/// 上滚、在 pyte 里不会,两者的屏幕状态从此分叉:视口增高时本仓会先上滚腾空间,
+/// 而 pyte 下这一步消失,后续清屏就把刚插入 scrollback 的用户消息行清掉
+/// (功能层表现为「用户消息没上屏」)。
+///
+/// 这里用 `CSI M`(DL,删行)+ `CSI L`(IL,插行)实现等效语义:上滚 = 删掉区域
+/// 顶部的 count 行 + 在区域底部补 count 行空行。pyte 与 vt100 两个终端模拟器
+/// 对 DL/IL 的语义一致(标准语义),真实终端同样支持,三者行为对齐。
+fn scroll_region_up_compat<B>(
+    terminal: &mut ZhuyeTerminal<B>,
+    region: std::ops::Range<u16>,
+    count: u16,
+) -> io::Result<()>
+where
+    B: Backend + Write,
+{
+    if count == 0 || region.is_empty() {
+        return Ok(());
+    }
+    let first = region.start;
+    let last = region.end.saturating_sub(1);
+    if first >= last {
+        return Ok(());
+    }
+    let writer = terminal.backend_mut();
+    crossterm::queue!(
+        writer,
+        SetScrollRegion(first + 1..last + 1),
+        MoveTo(0, first),
+        DeleteLines(count),
+        MoveTo(0, last),
+        InsertLines(count),
+        ResetScrollRegion,
+    )?;
+    std::io::Write::flush(writer)
+}
+
+/// 在滚动区 `[first, last]` 内把内容下滚 `count` 行(等效 `CSI T`)。
+///
+/// 与 [`scroll_region_up_compat`] 同理,避开 pyte 不支持的 `CSI T`。
+fn scroll_region_down_compat<B>(
+    terminal: &mut ZhuyeTerminal<B>,
+    region: std::ops::Range<u16>,
+    count: u16,
+) -> io::Result<()>
+where
+    B: Backend + Write,
+{
+    if count == 0 || region.is_empty() {
+        return Ok(());
+    }
+    let first = region.start;
+    let last = region.end.saturating_sub(1);
+    if first >= last {
+        return Ok(());
+    }
+    let writer = terminal.backend_mut();
+    crossterm::queue!(
+        writer,
+        SetScrollRegion(first + 1..last + 1),
+        // 下滚 = 在区域顶部插 count 行空行 + 删掉区域底部的 count 行。
+        MoveTo(0, first),
+        InsertLines(count),
+        MoveTo(0, last),
+        DeleteLines(count),
+        ResetScrollRegion,
+    )?;
+    std::io::Write::flush(writer)
 }
 
 /// 视口区域变化时，从旧/新区域顶部起清到屏幕末尾，防止残留 cell 进入 scrollback 可见区。
@@ -51,10 +129,7 @@ where
     if gap == 0 || screen_height == 0 || old_top >= screen_height {
         return Ok(());
     }
-    let _ = terminal
-        .backend_mut()
-        .scroll_region_up(old_top..screen_height, gap);
-    Ok(())
+    scroll_region_up_compat(terminal, old_top..screen_height, gap)
 }
 
 /// 删行后内容在 `old_top`、下方留空；整屏下推 `gap` 行以贴回屏底。
@@ -73,10 +148,7 @@ where
         return Ok(());
     }
     // 整屏下推：屏底原空洞滚出，历史 + composer 下移贴底，顶部补等量空行。
-    let _ = terminal
-        .backend_mut()
-        .scroll_region_down(0..screen_height, gap);
-    Ok(())
+    scroll_region_down_compat(terminal, 0..screen_height, gap)
 }
 
 /// 按 ZhuYe `Tui::draw` 语义准备底部锚定 viewport，返回最终区域。
@@ -113,7 +185,7 @@ where
                 let scroll_by = area.bottom() - screen_height;
                 let top = area.top();
                 if top > 0 && scroll_by > 0 {
-                    let _ = terminal.backend_mut().scroll_region_up(0..top, scroll_by);
+                    scroll_region_up_compat(terminal, 0..top, scroll_by)?;
                 }
             }
             area.y = screen_height.saturating_sub(height);

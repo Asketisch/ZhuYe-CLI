@@ -116,7 +116,9 @@ zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secr
    - `crates/zhuye-cli/Cargo.toml` 声明同名 feature 且 `default = ["experimental"]`;
    - `crates/zhuye-cli/tests/experimental_surface.rs` 是这条要求的**可执行断言**
      (逐条 `type_name::<…>()` + 纯函数行为断言,覆盖 17 crate / 26 个 experimental
-     模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块)。
+     模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块;指针 `2e903947`
+     起 `code_mode` / pipeline `durable`+`flow` / sandbox 段门控已随上游提升为
+     稳定,断言保留不撤,并新增 Stage 2 默认内建插件套件消费面断言)。
 
    **引擎新增实验性模块时,同步在本仓镜像打开 feature 并在该测试文件补一行断言**,
    否则该能力在本仓不可用(且 `cargo check` 会因缺符号直接失败 —— 这是刻意的早期

@@ -557,6 +557,43 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
             output_preview: bg.output_preview,
             auto_wake: bg.auto_wake,
         },
+        // v0.1.20 `deliverables` 内建插件:回合收尾的工作区变更 + 显式交付物
+        // 聚合摘要。这是用户判断「这一回合实际改了什么」的唯一结构化来源,
+        // 必须可见 —— 渲染为一行 Notice;逐文件 diff 预览不在 TUI 展开
+        // (巨型文件场景会刷屏),/diff 全屏视图继续走 ToolCallEnd 的 Diff 块旁路。
+        WorkspaceChanges(wc) => {
+            if wc.files.is_empty() && wc.presented_files.is_empty() {
+                return None;
+            }
+            fn symbol(k: zhuye_protocol::event_msg::WorkspaceChangeKind) -> &'static str {
+                use zhuye_protocol::event_msg::WorkspaceChangeKind as K;
+                match k {
+                    K::Added => "A",
+                    K::Modified => "M",
+                    K::Deleted => "D",
+                    K::Renamed => "R",
+                }
+            }
+            // 单行 Notice 由历史渲染侧自动换行;文件列表超 8 个后折叠计数,
+            // 避免一次大改造把对话流顶走。
+            const MAX_LISTED: usize = 8;
+            let mut line = format!(
+                "📦 回合交付物 · {} 个文件 · +{}/-{}",
+                wc.files.len(),
+                wc.total_added,
+                wc.total_deleted,
+            );
+            for f in wc.files.iter().take(MAX_LISTED) {
+                line.push_str(&format!(" · {} {}", symbol(f.kind), f.path));
+            }
+            if wc.files.len() > MAX_LISTED {
+                line.push_str(&format!(" · …等 {} 个", wc.files.len() - MAX_LISTED));
+            }
+            if !wc.presented_files.is_empty() {
+                line.push_str(&format!(" · ★ {}", wc.presented_files.join(", ")));
+            }
+            UiEventKind::Notice(line)
+        }
     };
     Some(UiEvent { kind })
 }
@@ -1654,6 +1691,78 @@ mod tests {
                 other => panic!("期望 BackgroundTaskUpdated, 得到 {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn workspace_changes_renders_summary_notice() {
+        // v0.1.20 deliverables:回合收尾工作区变更摘要必须可见 ——
+        // 含文件数 / 行数统计 / 逐文件状态符号 / 超 8 个折叠 / 显式交付物标注。
+        use zhuye_protocol::event_msg::{
+            EventMsg, WorkspaceChangeFile, WorkspaceChangeKind, WorkspaceChangesEvent,
+        };
+        let files: Vec<WorkspaceChangeFile> = (0..10)
+            .map(|i| WorkspaceChangeFile {
+                path: format!("src/file{i}.rs"),
+                kind: if i % 2 == 0 {
+                    WorkspaceChangeKind::Added
+                } else {
+                    WorkspaceChangeKind::Modified
+                },
+                added_lines: 3,
+                deleted_lines: 1,
+                presented: i == 0,
+                diff_preview: None,
+            })
+            .collect();
+        let ev = zhuye_protocol::Event::new(
+            "t",
+            EventMsg::WorkspaceChanges(WorkspaceChangesEvent {
+                turn_id: zhuye_protocol::TurnId::new(),
+                workspace: "/tmp/ws".into(),
+                files,
+                total_added: 30,
+                total_deleted: 10,
+                presented_files: vec!["src/file0.rs".into()],
+            }),
+        );
+        let out = convert_event(ev).expect("WorkspaceChanges 不应被丢弃");
+        let text = match &out.kind {
+            UiEventKind::Notice(t) => t.clone(),
+            other => panic!("期望 Notice,得到 {other:?}"),
+        };
+        assert!(text.contains("回合交付物"), "{text}");
+        assert!(text.contains("10 个文件"), "{text}");
+        assert!(text.contains("+30"), "{text}");
+        assert!(text.contains("-10"), "{text}");
+        assert!(text.contains("A src/file0.rs"), "{text}");
+        assert!(
+            text.contains("M src/file7.rs"),
+            "最后一个列出项(第 8 个):{text}"
+        );
+        assert!(
+            !text.contains("src/file8.rs"),
+            "超出上限的文件应折叠不列出:{text}"
+        );
+        assert!(text.contains("…等 2 个"), "超过 8 个文件后折叠计数:{text}");
+        assert!(text.contains("★ src/file0.rs"), "显式交付物应标注:{text}");
+    }
+
+    #[test]
+    fn workspace_changes_empty_is_dropped() {
+        // 无变更且无显式交付物时,插件聚合的空摘要不应进对话流刷屏。
+        use zhuye_protocol::event_msg::{EventMsg, WorkspaceChangesEvent};
+        let ev = zhuye_protocol::Event::new(
+            "t",
+            EventMsg::WorkspaceChanges(WorkspaceChangesEvent {
+                turn_id: zhuye_protocol::TurnId::new(),
+                workspace: "/tmp/ws".into(),
+                files: Vec::new(),
+                total_added: 0,
+                total_deleted: 0,
+                presented_files: Vec::new(),
+            }),
+        );
+        assert!(convert_event(ev).is_none(), "空摘要应被丢弃");
     }
 
     #[test]

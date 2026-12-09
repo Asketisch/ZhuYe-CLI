@@ -331,6 +331,9 @@ mod tests {
                 weight: 1,
                 quota: None,
                 cooldown_override_secs: None,
+                // OAuth 模式与附加头是 additive 新字段,脱敏测试用缺省。
+                auth_mode: None,
+                extra_headers: Default::default(),
             }],
             ..Default::default()
         });
