@@ -109,6 +109,10 @@ assert_contains "traces 列出 spans" "spans" "$TMP/traces_help.txt"
 run_cli "$TMP/workspace_help.txt" workspace --help
 assert_contains "workspace 列出 clone" "clone" "$TMP/workspace_help.txt"
 
+# C23:裸名 = 按平台从 GitHub Release 下载安装(cli/plugin/release.rs)。
+run_cli "$TMP/plugin_install_help.txt" plugin install --help
+assert_contains "plugin install help 提及 GitHub Release 下载" "GitHub Release" "$TMP/plugin_install_help.txt"
+
 run_cli "$TMP/workspace_clone_help.txt" workspace clone --help
 assert_contains "workspace clone 列出 --dest" "--dest" "$TMP/workspace_clone_help.txt"
 assert_contains "workspace clone 列出 --branch" "--branch" "$TMP/workspace_clone_help.txt"

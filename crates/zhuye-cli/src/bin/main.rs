@@ -303,7 +303,7 @@ impl From<CliPluginScope> for PluginScope {
 
 #[derive(Debug, Subcommand)]
 enum PluginAction {
-    /// 从本地目录或 `<plugin>@<marketplace>` 安装插件。
+    /// 从本地目录、.tar.gz 归档、`<plugin>@<marketplace>` 或插件名（按平台自动从 GitHub Release 下载安装）安装插件。
     Install {
         path: PathBuf,
         #[arg(long, value_enum, default_value_t = CliPluginScope::User)]

@@ -7,7 +7,7 @@
 # `tests/functional/` 使用进程内 `ZHUYE_MODEL=mock/mock-1`，绕过 HTTP 传输、
 # SSE 解析、缓存分段与 429 路由降级；本套件为 `tests/live/cli_e2e.sh` 接上
 # 本地假 provider（`tests/live/tui_gateway.py` 只读复用 submodule `ScriptedGateway`），
-# 运行全部 8 组 20 个全链路场景，走完整真实的 HTTP/SSE 路径，同时保持零 token、零外网、100% 确定性。
+# 运行全部 8 组 21 个全链路场景，走完整真实的 HTTP/SSE 路径，同时保持零 token、零外网、100% 确定性。
 #
 # 用法：
 #   ./tests/run_all.sh e2e-gateway

@@ -12,8 +12,13 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from tui_pty import KEY_SEQS, Sandbox, normalize, text_reply, tool_call
 
@@ -232,3 +237,163 @@ def test_tui_driver_turn_requires_settle_confirmation() -> None:
     result = drv.turn("你好，帮我做个任务", timeout=30.0, auto_approve=False)
     assert "final answer" in result, f"缺帧画面不得判收尾,实际返回:{result!r}"
     assert "mid-turn" not in result, "不得把回合中段缺帧画面当作收尾屏幕返回"
+
+
+# ── tests/lib.sh 的 coordinator scratchpad 清扫助手(真跑 bash 的行为级用例)──────
+#
+# 回归背景:引擎 coordinator 模式启用时在 /tmp/zhuye-<pid>/… 建便笺目录且只建不删,
+# 网关门禁每跑一次就在 /tmp 留孤儿。清扫是带删除的动作,这里逐分支钉死取舍:只删
+# 「快照之后新增 + 属主进程已退出 + 归当前用户 + 纯数字 pid 目录」,其余一律不碰;
+# 拿不到快照(路径不可读 / 为空)时一个都不删。
+
+
+_LIB_SH = Path(__file__).resolve().parents[1] / "lib.sh"
+_TMP = Path("/tmp")
+
+
+def _require_posix_bash() -> None:
+    """清扫助手依赖 POSIX 的 /tmp 与 bash;其余平台整组跳过。"""
+    if os.name != "posix" or not shutil.which("bash") or not _TMP.is_dir():
+        pytest.skip("scratchpad 清扫助手依赖 POSIX /tmp 与 bash")
+
+
+def _sh(fn: str, *args: str) -> "subprocess.CompletedProcess[str]":
+    """在独立 bash 里 source tests/lib.sh 并调用指定助手,返回其输出。"""
+    return subprocess.run(
+        ["bash", "-c", 'source "$1"; shift; "$@"', "_", str(_LIB_SH), fn, *args],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+
+
+def _dead_pid() -> int:
+    """取一个保证不属于任何存活进程的 pid:远超各平台 pid 上限(macOS 99998 / Linux 4194304)。"""
+    while True:
+        pid = 90_000_000 + random.randrange(90_000_000)
+        if not (_TMP / f"zhuye-{pid}").exists():
+            return pid
+
+
+class _FakeScratchpads:
+    """在真实 /tmp 下造 scratchpad 根目录条目;cleanup 只删本次造出的那些。"""
+
+    def __init__(self) -> None:
+        self.paths: list[Path] = []
+
+    def root(self, name: object, *, note: bool = True) -> Path:
+        path = _TMP / f"zhuye-{name}"
+        if note:
+            (path / "x" / "y" / "scratchpad").mkdir(parents=True)
+            (path / "x" / "y" / "scratchpad" / "plan.md").write_text("note\n")
+        else:
+            path.mkdir(parents=True)
+        self.paths.append(path)
+        return path
+
+    def cleanup(self) -> None:
+        for path in self.paths:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
+
+def test_scratchpad_list_only_matches_pid_named_dirs(tmp_path: Path) -> None:
+    """U10 `list_scratchpad_dirs` 只认 `/tmp/zhuye-<纯数字>` 目录,其余命名与普通文件不进快照。"""
+    _require_posix_bash()
+    fx = _FakeScratchpads()
+    try:
+        with_note = fx.root(_dead_pid())                   # 带便笺的完整目录树
+        bare = fx.root(_dead_pid(), note=False)            # 只有根目录(建了没人写)
+        fx.root(f"notapid.{random.randrange(10**8)}")      # 无数字前缀
+        fx.root(f"12ab{random.randrange(10**6)}")          # 数字开头但不是纯数字
+        plain = _TMP / f"zhuye-{_dead_pid()}"              # 同名普通文件
+        plain.write_text("")
+        fx.paths.append(plain)
+        out = _sh("list_scratchpad_dirs")
+        assert out.returncode == 0, f"list_scratchpad_dirs 退出码应为 0:{out.stderr}"
+        lines = out.stdout.splitlines()
+        for wanted in (with_note, bare):
+            assert wanted.as_posix() in lines, f"pid 命名的目录应被列出:{wanted}"
+        for other in fx.paths[2:]:
+            assert other.as_posix() not in lines, f"非 pid 命名目录 / 普通文件不应进快照:{other}"
+    finally:
+        fx.cleanup()
+
+
+def _live_scratchpad(fx: "_FakeScratchpads") -> "subprocess.Popen[bytes]":
+    """起一个存活进程并造它的 scratchpad 根;pid 撞上历史残留目录时换一个进程。"""
+    while True:
+        proc = subprocess.Popen(["sleep", "120"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not (_TMP / f"zhuye-{proc.pid}").exists():
+            fx.root(proc.pid)
+            return proc
+        proc.kill()
+        proc.wait()
+
+
+def test_scratchpad_stale_selection_keeps_existing_and_live(tmp_path: Path) -> None:
+    """U11 只把「快照之后新增 + 属主已退出」判为可删:存量、存活进程的目录都不算。"""
+    _require_posix_bash()
+    fx = _FakeScratchpads()
+    sleeper = None
+    try:
+        existing = fx.root(_dead_pid())                     # 进快照的存量
+        snapshot = tmp_path / "snapshot.txt"
+        snapshot.write_text(_sh("list_scratchpad_dirs").stdout)
+        stale = fx.root(_dead_pid())                        # 快照后新增,属主已退出
+        sleeper = _live_scratchpad(fx)                      # 属主进程仍存活
+        live = _TMP / f"zhuye-{sleeper.pid}"
+        out = _sh("stale_scratchpad_dirs_since", str(snapshot))
+        assert out.returncode == 0, f"助手退出码应为 0:{out.stderr}"
+        assert out.stdout.splitlines() == [stale.as_posix()], (
+            f"可删清单应恰好是新出现的孤儿目录,实际:{out.stdout.splitlines()!r}"
+        )
+        for kept in (existing, live):
+            assert kept.is_dir(), f"不该动的目录被删了:{kept}"
+    finally:
+        if sleeper is not None:
+            sleeper.kill()
+            sleeper.wait()
+        fx.cleanup()
+
+
+def test_scratchpad_gc_removes_only_stale_and_fails_closed(tmp_path: Path) -> None:
+    """U12 `gc_scratchpads_since` 连同整棵便笺树删除孤儿并报告个数;快照不可读时一个不删。"""
+    _require_posix_bash()
+    fx = _FakeScratchpads()
+    sleeper = None
+    try:
+        existing = fx.root(_dead_pid())
+        snapshot = tmp_path / "snapshot.txt"
+        snapshot.write_text(_sh("list_scratchpad_dirs").stdout)
+        stale = [_dead_pid(), _dead_pid()]
+        for pid in stale:
+            fx.root(pid)
+        sleeper = _live_scratchpad(fx)
+        live = _TMP / f"zhuye-{sleeper.pid}"
+
+        # 拿不到基线就不删:路径不存在 / 路径为空时孤儿目录必须原样保留。
+        for bad_snapshot in (str(tmp_path / "missing.txt"), ""):
+            out = _sh("stale_scratchpad_dirs_since", bad_snapshot)
+            assert out.returncode == 0 and out.stdout == "", (
+                f"快照不可读({bad_snapshot!r})时不应输出任何目录:{out.stdout!r}"
+            )
+        assert all((_TMP / f"zhuye-{pid}").is_dir() for pid in stale), "无快照时孤儿目录不得被删"
+
+        out = _sh("gc_scratchpads_since", str(snapshot))
+        assert out.returncode == 0, f"清扫退出码应为 0:{out.stderr}"
+        assert str(len(stale)) in out.stdout, f"应报告清理个数,实际输出:{out.stdout!r}"
+        for pid in stale:
+            assert not (_TMP / f"zhuye-{pid}").exists(), f"孤儿目录应被整棵删除:{pid}"
+        for kept in (existing, live):
+            assert kept.is_dir() and any(kept.rglob("plan.md")), (
+                f"存量 / 存活进程的目录连同便笺必须原样保留:{kept}"
+            )
+        assert _sh("no_stale_scratchpads_since", str(snapshot)).returncode == 0, "清扫后不应再有残留"
+        again = _sh("gc_scratchpads_since", str(snapshot))
+        assert again.returncode == 0 and again.stdout == "", f"重复清扫应是无操作:{again.stdout!r}"
+    finally:
+        if sleeper is not None:
+            sleeper.kill()
+            sleeper.wait()
+        fx.cleanup()

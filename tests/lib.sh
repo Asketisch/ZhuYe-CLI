@@ -6,6 +6,7 @@
 #   - mock provider 环境(ZHUYE_MODEL=mock/mock-1,离线、免 API key);
 #   - 断言助手(assert_contains / assert_not_contains / assert_matches);
 #   - 便携超时(macOS 无 timeout/gtimeout,用后台 pid + kill 模拟);
+#   - coordinator scratchpad 清扫(引擎只建不删的 /tmp/zhuye-<pid>,套件收尾兜底);
 #   - 用例统计与失败汇总(tcase / tfinish 汇总退出码)。
 #
 # 约定:注释一律中文;脚本自身可独立执行,退出码 0 = 全部通过。
@@ -221,6 +222,67 @@ EOF
 cleanup_isolated_env() {
     [ -n "${ISO_HOME:-}" ] && rm -rf "$ISO_HOME"
     [ -n "${ISO_CWD:-}" ] && rm -rf "$ISO_CWD"
+}
+
+# ── coordinator scratchpad 清扫 ────────────────────────────────────────────
+# 引擎 coordinator 模式(`[coordinator] enabled = true`)启用时会在
+# `/tmp/zhuye-<pid>/<sanitized-cwd>/<session_id>/scratchpad` 建便笺目录(前缀写死
+# /tmp,不随 TMPDIR 走),且只建不删 —— 进程退出后即成孤儿。读取方永远按「当前
+# 进程 pid」拼路径(`build_scratchpad_path`),属主进程一退出这份目录就再无人能
+# 访问,清掉不丢任何可用数据。根因在引擎(`ensure_scratchpad` 无对称清理),
+# 本仓只在套件收尾兜底:只清**快照之后新增**且属主进程已退出的目录;既有存量、
+# 属主仍存活、非 pid 命名(/tmp/zhuye-cli-*.XXXXXX 等)的条目一律不动。
+
+# list_scratchpad_dirs:列出当前存在的 scratchpad 根目录(进套件前收快照用)。
+# 只认名字为纯数字 pid 的目录:通配 `zhuye-[0-9]*` 也会命中 `zhuye-12ab…` 这类
+# 数字开头的非 pid 命名,这里再过一遍,保证快照与后续判定用的是同一口径。
+list_scratchpad_dirs() {
+    local d
+    for d in /tmp/zhuye-[0-9]*; do
+        case "${d##*/zhuye-}" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        [ -d "$d" ] && printf '%s\n' "$d"
+    done
+    return 0
+}
+
+# stale_scratchpad_dirs_since <快照文件>:打印快照之后新出现、且可以安全删除的
+# scratchpad 根目录 —— 须同时满足:归当前用户所有(/tmp 是 sticky 目录,异主目录
+# rm 不掉,提前过滤避免误报残留)、名字是纯数字 pid、属主进程已退出(kill -0 失败)。
+# pid 已被别的进程复用时 kill -0 成功,按「存活」保守跳过(宁漏勿错)。
+# 快照不可读时什么都不输出:拿不到基线就不删,防止误清存量。
+# 输入恒来自 list_scratchpad_dirs(已过滤纯数字 pid),此处不再重复校验名字。
+stale_scratchpad_dirs_since() {
+    local snapshot="$1" d pid
+    [ -r "$snapshot" ] || return 0
+    list_scratchpad_dirs | sort | while IFS= read -r d; do
+        grep -qxF -- "$d" "$snapshot" && continue
+        [ -O "$d" ] || continue
+        pid="${d##*/zhuye-}"
+        kill -0 "$pid" 2>/dev/null && continue
+        printf '%s\n' "$d"
+    done
+}
+
+# gc_scratchpads_since <快照文件>:删除 stale_scratchpad_dirs_since 列出的目录,
+# 报告清理个数。退出码恒 0 —— 清扫是兜底动作,清不掉只告警,不盖掉套件自身结果。
+gc_scratchpads_since() {
+    local snapshot="$1" d removed=0
+    for d in $(stale_scratchpad_dirs_since "$snapshot"); do
+        if rm -rf -- "$d"; then
+            removed=$((removed + 1))
+        else
+            echo "  [warn] 孤儿 coordinator scratchpad 清理失败:$d" >&2
+        fi
+    done
+    [ "$removed" -eq 0 ] || echo "  [gc] 清理孤儿 coordinator scratchpad ${removed} 个"
+    return 0
+}
+
+# no_stale_scratchpads_since <快照文件>:清扫后不再有可删的残留(供 tcase 调用)。
+no_stale_scratchpads_since() {
+    [ -z "$(stale_scratchpad_dirs_since "$1")" ]
 }
 
 # ── mock provider 环境 ────────────────────────────────────────────────────

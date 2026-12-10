@@ -1,4 +1,4 @@
-"""cli_e2e 场景注册表（ZhuYe-CLI 双轨全链路端到端演练，8 组 20 场景）。
+"""cli_e2e 场景注册表（ZhuYe-CLI 双轨全链路端到端演练，8 组 21 场景）。
 
 每个场景模块导出若干 `lib.Scenario`，在此统一汇总成 `SCENARIOS` 注册表。
 `cli_e2e.sh` 直接消费本注册表发现全部场景。
@@ -58,6 +58,7 @@ _ALL = (
     sc_orchestration.GOAL_LIFECYCLE,
     sc_orchestration.LOOP_SCHEDULE,
     sc_orchestration.SUBAGENT_LINEAGE,
+    sc_orchestration.COORDINATOR_SCRATCHPAD,
     # 7. 个性化与热重载
     sc_persona_reload.PERSONA_PREFERENCE_LOOP,
     sc_persona_reload.CONFIG_HOT_RELOAD,

@@ -27,7 +27,7 @@
 #   ZHUYE_E2E_TOML      —— 模型配置路径（网关模式默认读 cli_e2e.example.toml；
 #                          真模型模式依次找 cli_e2e.toml → zhuye-agent/tests/live/cli_e2e.toml）
 #   ZHUYE_E2E_BIN       —— zhuye-cli 二进制（默认走 ensure_release_binary 对齐源码）
-#   ZHUYE_E2E_SCENARIOS —— 空格分隔的场景过滤列表（默认跑全量 8 组 20 场景）
+#   ZHUYE_E2E_SCENARIOS —— 空格分隔的场景过滤列表（默认跑全量 8 组 21 场景）
 #   ZHUYE_E2E_KEEP=1    —— 保留临时目录（运行日志 / 会话落盘 / result.json）供排障
 #   ZHUYE_E2E_TIMEOUT   —— 单场景墙钟超时秒数（网关默认 180，真模型默认 1500）
 
@@ -125,12 +125,19 @@ echo "  场景：$SCENARIOS"
 
 # ── 5. 逐场景执行（一场景一进程：崩溃 / 超时互不牵连）────────────────────────
 SUITE_WORK="$(mktemp -d "${TMPDIR:-/tmp}/zhuye-cli-e2e-suite.XXXXXX")"
+# coordinator 场景以 [coordinator] enabled = true 起进程,场景进程退出后会在 /tmp 留下
+# 孤儿 scratchpad(引擎只建不删,详见 lib.sh「coordinator scratchpad 清扫」)。进套件前
+# 先快照既有目录,收尾只清本次新增且属主已退出的;KEEP=1 时便笺随排障现场一并保留。
+SCRATCH_SNAPSHOT="$(mktemp "${TMPDIR:-/tmp}/zhuye-cli-e2e-scratch.XXXXXX")"
+list_scratchpad_dirs > "$SCRATCH_SNAPSHOT"
 cleanup() {
-    if [ "$KEEP" = "1" ]; then
-        echo "  [keep] 临时目录保留：$SUITE_WORK"
-    else
+    if [ "$KEEP" != "1" ]; then
         rm -rf "$SUITE_WORK"
+        gc_scratchpads_since "$SCRATCH_SNAPSHOT"
+    else
+        echo "  [keep] 临时目录保留：$SUITE_WORK"
     fi
+    rm -f "$SCRATCH_SNAPSHOT"
 }
 trap cleanup EXIT
 
@@ -194,4 +201,16 @@ done
 
 echo
 echo "  结果 JSON 目录：$SUITE_WORK"
+
+# ── 6. 收尾清扫:不让门禁每跑一次就在 /tmp 留孤儿 scratchpad ─────────────────
+# coordinator 场景的每个场景进程退出后都会留一份 /tmp/zhuye-<pid>(引擎只建不删)。
+# 先清后验:清掉本次新增且属主已退出的目录,再把「清完无残留」折成一条 tcase 进
+# 门禁 —— 清扫助手失效会在这里响,而不是悄悄堆垃圾。异常中途退出由 trap 兜底清。
+if [ "$KEEP" = "1" ]; then
+    echo "  [skip] coordinator scratchpad 清扫 —— ZHUYE_E2E_KEEP=1,便笺随排障现场一并保留"
+else
+    gc_scratchpads_since "$SCRATCH_SNAPSHOT"
+    tcase "coordinator scratchpad 无残留(本次新增且属主进程已退出的目录已清)" \
+        no_stale_scratchpads_since "$SCRATCH_SNAPSHOT"
+fi
 tfinish

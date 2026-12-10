@@ -8,7 +8,11 @@
   出现原配置回执且不再继续触发；
 - `subagent_lineage`：主会话调用 `call_explorer` 派发子代理 → 审批放行并回流
   结果 → 隔离 `sessions/` 产生带 `parent_session_id` 的独立子会话 JSONL 与父
-  `fork` 血缘记录 → `/tasks` 面板打开验证分区后 Esc 关闭。
+  `fork` 血缘记录 → `/tasks` 面板打开验证分区后 Esc 关闭；
+- `coordinator_scratchpad`：`[coordinator] enabled = true` 注入 WriteNote /
+  ReadNotes 工具 → 写读闭环；TUI 进程退出后会在 `/tmp/zhuye-<pid>` 留下孤儿
+  便笺目录（引擎只建不删），由 `cli_e2e.sh` 收尾的清扫钩子兜底
+  （见 tests/lib.sh「coordinator scratchpad 清扫」）。
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from tui_gateway import is_goal_verifier_request, make_aux_intercept
 GOAL_FILE = "goal_done.txt"
 SUBAGENT_CHILD_MARKER = "E2E_SUBAGENT_CHILD_OK"
 SUBAGENT_PARENT_MARKER = "E2E_SUBAGENT_PARENT_DONE"
+COORD_NOTE_MARKER = "E2E_COORD_NOTE_OK"
 
 
 # ── 1) goal_lifecycle ───────────────────────────────────────────────────────
@@ -286,4 +291,61 @@ SUBAGENT_LINEAGE = lib.Scenario(
     effort="low",
     defaults={"prompt": ""},
     gateway_script=_gw_subagent_lineage,
+)
+
+
+# ── 4) coordinator_scratchpad:协调器便笺注入 + 写读闭环 ───────────────────────
+
+
+def _gw_coordinator_scratchpad(_params: dict) -> list[dict]:
+    """网关轨脚本:先写便笺,再读回,最后收口(校验断言读 TUI 屏与工具落盘)。"""
+    return [
+        {"type": "tool_call", "name": "WriteNote", "args": {"name": "coord-plan", "body": f"{COORD_NOTE_MARKER} 协调阶段记录\n"}},
+        {"type": "tool_call", "name": "ReadNotes", "args": {"name": "coord-plan"}},
+        {"type": "text", "text": "协调器便笺写读完成。"},
+    ]
+
+
+def run_coordinator_scratchpad(cx: lib.Ctx) -> None:
+    """`[coordinator] enabled = true` 注入 WriteNote / ReadNotes → 写读闭环。
+
+    不派发 worker(避免 worktree 依赖与多进程时长);场景进程退出后引擎留下的
+    `/tmp/zhuye-<pid>` 孤儿便笺由套件收尾的清扫钩子负责,此处只验工具面。
+    """
+    coord_toml = (
+        "[coordinator]\n"
+        "enabled = true\n\n"
+        '[[subagents]]\n'
+        'name = "Worker"\n'
+        'role = "worker"\n'
+        'system_prompt = "在隔离 worktree 内工作"\n'
+        'allowed_tools = ["bash"]\n'
+    )
+    env = cx.env(extra_toml=coord_toml)
+    with cx.tui(env) as driver:
+        screen = driver.turn(
+            cx.p("prompt")
+            or "请先用 WriteNote 工具写一条名为 coord-plan 的便笺,再用 ReadNotes 读回它。",
+            timeout=cx.timeout(),
+        )
+        if not cx.gateway and "WriteNote" not in screen:
+            lib.skip_all(cx, ["协调器便笺写读闭环"], "真模型未按提示调用协调器工具")
+            return
+        cx.checks.add(
+            "协调器模式注入 WriteNote / ReadNotes 且写读闭环",
+            "✓ WriteNote" in screen and "✓ ReadNotes" in screen,
+            f"屏面缺 WriteNote / ReadNotes 成功行:{screen[-400:]}",
+        )
+        cx.checks.add("便笺内容回流(协调阶段记录可见)", COORD_NOTE_MARKER in screen or "协调阶段记录" in screen)
+        cx.checks.add("无 panic 痕迹", not driver.s.has_panic(),
+                      driver.s.raw_output()[-800:] if driver.s.has_panic() else "")
+
+
+COORDINATOR_SCRATCHPAD = lib.Scenario(
+    "coordinator_scratchpad",
+    "协调器:[coordinator] 注入 WriteNote/ReadNotes 并写读闭环(便笺孤儿由套件清扫)",
+    run_coordinator_scratchpad,
+    effort="low",
+    defaults={"prompt": ""},
+    gateway_script=_gw_coordinator_scratchpad,
 )

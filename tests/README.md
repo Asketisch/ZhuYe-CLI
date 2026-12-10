@@ -15,7 +15,7 @@ headless CLI,以及 Rust 编译面。
 ./tests/run_all.sh functional   # 能力覆盖层(CI 用):pty 行为断言 + CLI 参数矩阵
 ./tests/run_all.sh rust         # Rust 侧(cargo test/clippy/fmt/doc + CLI 参数矩阵)
 ./tests/run_all.sh audit        # 覆盖自审(slash 命令 × 测试矩阵的差集核对)
-./tests/run_all.sh e2e-gateway  # 真实 HTTP/SSE 全链路网关门禁(本地假 provider,8 组 20 场景,零 token)
+./tests/run_all.sh e2e-gateway  # 真实 HTTP/SSE 全链路网关门禁(本地假 provider,8 组 21 场景,零 token)
 ./tests/run_all.sh live         # live 端到端(需真实 LLM,默认 SKIP)
 ```
 
@@ -80,7 +80,7 @@ make coverage-audit    # = 覆盖自审(有未覆盖命令即失败)
 | `tools/coverage_audit.py` | 覆盖自审工具(可独立运行,出报告) |
 | `tools/probe_slash_commands.py` | slash 命令运行时行为**探针**(产出真值表,不判定) |
 | `e2e_gateway/run.sh` | 真实 HTTP/SSE 全链路网关门禁入口(调 `ZHUYE_E2E_GATEWAY=1 bash tests/live/cli_e2e.sh`) |
-| `live/` | live 端到端(真实 LLM 演练)与双轨场景化全链路套件(`cli_e2e.sh` 8 组 20 场景) |
+| `live/` | live 端到端(真实 LLM 演练)与双轨场景化全链路套件(`cli_e2e.sh` 8 组 21 场景) |
 
 ## 设计要点
 
