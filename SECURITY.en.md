@@ -33,8 +33,13 @@ timeline with you before the fix lands.
 
 ## Security-Relevant Design Notes (for auditors)
 
-- **Sandbox**: the bash tool supports macOS Seatbelt / Linux Landlock
-  (`[sandbox].os_level = true` or `ZHUYE_SANDBOX_OS_LEVEL=1`).
+- **Sandbox**: the bash tool runs inside the OS-level sandbox
+  (macOS Seatbelt / Linux Landlock), **on by default** with no configuration
+  needed; turning it off requires an explicit `[sandbox].os_level = false` or
+  `ZHUYE_SANDBOX_OS_LEVEL=0` (the environment variable wins). When the sandbox
+  backend is unavailable (e.g. a Linux kernel without Landlock ABI v3) it
+  refuses to run by default instead of executing unsandboxed (on Linux this
+  cannot be relaxed).
 - **Permission chain**: `~/.zhuye/config.toml [permissions]` (read-only,
   flattened) + `~/.zhuye/permissions.toml` (runtime always-allow persistence)
   → resolved as a chain; tools originating from MCP / plugin / runtime sources

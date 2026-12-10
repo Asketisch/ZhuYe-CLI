@@ -65,7 +65,9 @@ zhuye-cli --cwd /path/to/project           # 指定工作目录
 | `ZHUYE_MODEL` | 覆盖模型规格;`=mock/mock-1` 为内置 mock provider,离线零网络 |
 | `ZHUYE_HOME` | 数据目录,默认 `~/.zhuye` |
 | `ZHUYE_CLI_FULLSCREEN` | `=1` 时启用全屏备用屏模式(等价 `--fullscreen`) |
-| `ZHUYE_SANDBOX_OS_LEVEL` | `=1` 时启用 OS 级沙箱(macOS Seatbelt / Linux Landlock) |
+| `ZHUYE_SANDBOX_OS_LEVEL` | OS 级沙箱开关(macOS Seatbelt / Linux Landlock)。优先级:本变量 > `[sandbox].os_level` > 基线;**默认开启**,只有显式设为 `0` / `false` / `no` / `off`(含空串)才关闭,其余取值一律开启 |
+| `ZHUYE_PLUGIN_RELEASE_API` | `plugin install <插件名>`(按平台从 Release 下载)所查询的 release 清单端点;设为非空值即整体覆盖默认的 GitHub Releases API 地址(离线测试 / 镜像用) |
+| `ZHUYE_GITHUB_TOKEN` | 可选 Bearer,提升 GitHub API 匿名配额;用于裸名安装插件时的 release 查询,以及插件市场 / skills 市场的 GitHub 清单请求 |
 | `ZHUYE_MCP_ELICITATION_TTL_SECS` | MCP elicitation 交互挂起超时阈值(秒,默认 `300`,超时自动 `cancel` 回执) |
 | `RUST_LOG` | 日志过滤,默认 `warn,zhuye=info` |
 
@@ -106,7 +108,7 @@ max_attempts = 10                   # 单次模型调用总尝试上限(含自�
 | 节 | 作用 |
 |------|------|
 | `[permissions]` | 只读权限规则(与 `permissions.toml` 链式解析;MCP / plugin 来源工具强制 `Prompt` 下限) |
-| `[sandbox]` | `os_level` 开关 OS 级沙箱 |
+| `[sandbox]` | OS 级沙箱:`os_level`(未设 = 默认开启,`false` 显式关闭;env `ZHUYE_SANDBOX_OS_LEVEL` 优先)、`writable_dirs` / `allow_network` / `protect_git` 等 |
 | `[sanitize]` | 落盘脱敏(10 类密钥 pattern 可扩展) |
 | `[notifications.tui]` | 终端通知开关与通道 |
 | `[telemetry]` | `redact` / `max_bytes` / `record_tool_schemas` 等 |

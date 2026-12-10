@@ -31,8 +31,10 @@
 
 ## 安全设计要点（供审计参考）
 
-- **沙箱**：bash 工具支持 macOS Seatbelt / Linux Landlock
-  （`[sandbox].os_level = true` 或 `ZHUYE_SANDBOX_OS_LEVEL=1`）。
+- **沙箱**：bash 工具默认在 OS 级沙箱中执行（macOS Seatbelt / Linux Landlock），
+  **默认开启**，无需配置；要关闭必须显式设 `[sandbox].os_level = false` 或
+  `ZHUYE_SANDBOX_OS_LEVEL=0`（环境变量优先）。沙箱后端不可用（Linux 内核不支持
+  Landlock ABI v3 等）时默认拒绝执行而不是无沙箱裸跑（Linux 上不可放宽）。
 - **权限链**：`~/.zhuye/config.toml [permissions]`（只读展平）+
   `~/.zhuye/permissions.toml`（运行期 always-allow 落盘）→ 链式解析；
   MCP / plugin / runtime 来源的工具强制 `Prompt` 安全下限，防静态放行。

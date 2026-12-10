@@ -16,7 +16,7 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 | `functional`(默认之一) | 能力覆盖层 + CLI 参数面:真二进制 + pty 行为断言(pytest)与参数矩阵脚本 | `functional/run.sh`(pytest + 直调 `rust/cli_core.sh` / `cli_modules.sh` / `build_tooling.sh`,不含 cargo 编译面) |
 | `rust`(默认之一) | cargo test / clippy / fmt / doc 四件套 + CLI 参数矩阵 | `rust/run.sh` |
 | `audit`(默认之一) | 覆盖自审:slash 命令 × 矩阵差集 | `tools/coverage_audit.py --strict` |
-| `e2e-gateway` | 真实 HTTP/SSE 全链路网关门禁(本地假 provider,8 组 20 场景,零 token,进 CI) | `e2e_gateway/run.sh` → `live/cli_e2e.sh` |
+| `e2e-gateway` | 真实 HTTP/SSE 全链路网关门禁(本地假 provider,8 组 21 场景,零 token,进 CI) | `e2e_gateway/run.sh` → `live/cli_e2e.sh` |
 | `live` | 真实 LLM 端到端(走 `live/run.sh`;若含 `cli_e2e.toml` 或设 `ZHUYE_LIVE_WITH_E2E=1` 串联 `cli_e2e.sh`,默认 SKIP) | `live/run.sh` (+ `live/cli_e2e.sh`) |
 | `live-e2e` / `live-full` / `live-practice` | 场景化全链路真模型演练 / 全功能实战 / 免费模型横向对比 | `live/cli_e2e.sh` / `live/run.sh` / `live/practice.py` |
 
@@ -53,15 +53,21 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 | W | `test_flow.py` | 审批 / AskUser / loop / 恢复边界 / 信号 |
 | G | `test_plugin.py` | 插件面(slash 注入 / plugin overlay / 门控插件 disabled_plugins) |
 | H | `test_http_mock.py` | 真实 HTTP 链路(进程内 mock Anthropic SSE) |
-| U | `test_pty_helpers.py` | 测试设施自检 |
+| U | `test_pty_helpers.py` | 测试设施自检(含 U10–U12 `lib.sh` scratchpad 清扫助手的真跑 bash 行为级用例) |
 | D | `test_differential.py` | TUI 版本差分(需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,经 `run_differential.sh` 显式启用) |
 | L / F | `live/test_workflow_live.py`、`live/test_full_feature_live.py` | live 层(不在默认套件) |
-| — | `live/cli_e2e.sh` + `live/cli_e2e_scenarios/` + `e2e_gateway/run.sh` | 双轨全链路端到端演练(8 组 20 场景:网关轨 `ZHUYE_E2E_GATEWAY=1` 经 `e2e-gateway` 进 CI 门禁;真模型轨 `ZHUYE_LIVE=1` 本地/夜间演练) |
+| — | `live/cli_e2e.sh` + `live/cli_e2e_scenarios/` + `e2e_gateway/run.sh` | 双轨全链路端到端演练(8 组 21 场景:网关轨 `ZHUYE_E2E_GATEWAY=1` 经 `e2e-gateway` 进 CI 门禁;真模型轨 `ZHUYE_LIVE=1` 本地/夜间演练) |
 
 公共设施:`tui_pty.py`(pty 会话)、`conftest.py`、`mock_anthropic_server.py`、
 `assert_differential_report.py`。根级还有统一调度器 `runner.py`(三仓接口,
 `list` / `run --suite pr/smoke`,注册表 `test_registry.py`)与专项
 `performance.py` / `soak.py` / `release.py` / `conpty.py` / `verification/`。
+`lib.sh` 另提供 **coordinator scratchpad 清扫**(U10–U12):引擎
+`[coordinator]` 便笺目录 `/tmp/zhuye-<pid>` 只建不删(根因在引擎
+`ensure_scratchpad` 无对称清理),双轨套件(`cli_e2e.sh`)进套件前收快照、
+收尾只删「快照之后新增 + 属主进程已退出 + 归当前用户 + 纯数字 pid」的孤儿
+目录(存活 / 存量 / 非 pid 命名一律不碰;快照不可读时不删任何东西),并把
+「清完无残留」折成一条 tcase 进门禁。
 
 ## 覆盖自审机制(`tools/coverage_audit.py`,全仓唯一落点)
 
@@ -101,12 +107,15 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
    toml(`ZHUYE_E2E_TOML`,默认 `tests/live/cli_e2e.toml`,回退 `zhuye-agent/tests/live/cli_e2e.toml`),
    网关轨(`ZHUYE_E2E_GATEWAY=1`)通过 `tests/live/tui_gateway.py` 只读复用 submodule
    `ScriptedGateway` 走完整 HTTP/SSE wire 零 token 进 CI 门禁 `e2e-gateway`;
-   场景注册表是 `live/cli_e2e_scenarios/__init__.py` 的 `SCENARIOS`（8 组 20 场景）,
+   场景注册表是 `live/cli_e2e_scenarios/__init__.py` 的 `SCENARIOS`（8 组 21 场景）,
    新增场景在注册表登记即被套件发现,非 `gateway_only` 场景须同时提供 `gateway_script`。
    `TuiDriver` 的回合收尾判定 = 「无 spinner + 消息数超基线」之外还有两重守卫:
    屏上有待决交互弹窗(plan / 审批 / 提问锚点)不判收尾、收尾候选静置二次确认
    —— assistant 消息按逐模型调用落盘,回合中段计数早已超基线,单帧快拍会与
    弹窗处理错帧(§6 D18);场景作者不要绕过 `turn()` / `wait_idle()` 自造收尾判定。
+7. 动 `tests/lib.sh` 的 scratchpad 清扫助手(U10–U12)必须跑真 bash 的行为级
+   用例逐分支验证并做变异核对(摘掉任一守卫须有测试变红);清扫属删除动作,
+   安全取舍(快照差集 / 存活判定 / 归主判定 / 快照可读性)一个都不能少。
 
 ## 禁止事项
 

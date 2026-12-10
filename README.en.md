@@ -1,19 +1,36 @@
 # ZhuYe-CLI
 
+<p align="center"><img src="res/main.jpg" alt="Official ZhuYe logo" width="1024"></p>
+
 <p align="center">“折烛夜一花，倾与二君子尝。”<br><sub>——《纂异记·嵩岳嫁女》</sub></p>
 
 <p align="center">
   <a href="README.md">中文</a> · <b>English</b>
 </p>
 
-[![CI](https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml/badge.svg)](https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.89%20%7C%20edition%202024-orange.svg)](Cargo.toml)
+<p align="center">
+  <a href="https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml"><img src="https://github.com/Asketisch/ZhuYe-CLI/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License: Apache-2.0"></a>
+  <a href="#supported-platforms--architectures"><img src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-2ea44f?style=flat-square" alt="Supported platforms"></a>
+  <a href="#supported-platforms--architectures"><img src="https://img.shields.io/badge/arch-x86_64%20%7C%20arm64-2ea44f?style=flat-square" alt="Supported architectures"></a>
+  <a href="https://github.com/Asketisch/ZhuYe-CLI/releases/latest"><img src="https://img.shields.io/github/downloads/Asketisch/ZhuYe-CLI/total?style=flat-square&label=release%20downloads" alt="Release total downloads"></a>
+  <a href="https://github.com/Asketisch/ZhuYe-CLI/stargazers"><img src="https://img.shields.io/github/stars/Asketisch/ZhuYe-CLI?style=flat-square&label=stars" alt="GitHub Stars"></a>
+</p>
 
 An interactive terminal client for ZhuYe (烛夜), designed for terminal-based AI agent workflows, built on [ratatui](https://github.com/ratatui-org/ratatui).
 
-<p align="center"><img src="res/main.jpg" alt="烛夜官方 logo" width="1024"></p>
 This repository contains **only the TUI presentation layer** (`zhuye-cli` crate). The agent core engine (AgentThread, StateGraph, tools, protocol, …) is provided by [ZhuYe](https://github.com/Asketisch/ZhuYe) and consumed via a **git submodule**.
+
+## Core Capabilities
+
+| Capability | What It Does | Details |
+|---|---|---|
+| **Native Terminal UI** | A ratatui-based TUI: streaming replies and tool calls rendered live, CJK-aware line wrapping, markdown rendering, themes and key bindings, and an alternate-screen fullscreen mode; engine events are reduced to UI state through a single conversion boundary | [Architecture](docs/architecture.en.md) |
+| **Slash Commands & Pickers** | `/` opens the command list: model and reasoning-effort switching, Plan mode, goals and timed loops, session fork / rewind, context compaction, and change review, plus management panels for MCP / skills / plugins / hooks | [Slash Commands & Keys](docs/slash-commands.en.md) |
+| **TUI and Headless in One Binary** | No subcommand launches the TUI; 23 subcommand groups (`exec` / `serve` / `session` / `traces` / `plugin` / `mcp`, …) run headlessly and exit when done, ready for scripts and CI | See “CLI Subcommands” below |
+| **Resumable, Traceable Sessions** | Sessions are persisted as JSONL; resume with `-c` / `-r N` / `--resume`, branch and rewind with `/fork` and `/rewind`, and search, export, and audit offline via the `session` / `traces` subcommands | [Configuration](docs/configuration.en.md) |
+| **Extensions Track the Engine** | Plugins (including one-command install of prebuilt standalone plugins), skills, MCP, LSP, and hooks share one configuration surface and CLI; new engine capabilities arrive with each submodule bump, with experimental features fully enabled | See “Prebuilt Plugins” below |
+| **Behavior-Level Test Gates** | A capability coverage layer drives the real binary over a pty and asserts what the user actually sees and what lands on disk; a mechanical diff between declared and tested slash commands turns CI red when a command ships untested | [Coverage Matrix](tests/COVERAGE.md) |
 
 ## Family Projects
 
@@ -21,6 +38,48 @@ This repository contains **only the TUI presentation layer** (`zhuye-cli` crate)
 |---|---|---|
 | ZhuYe | AI agent runtime framework | https://github.com/Asketisch/ZhuYe |
 | ZhuYe-Desktop | A cross-platform desktop ZhuYe harness | https://github.com/Asketisch/ZhuYe-Desktop |
+
+## Supported Platforms & Architectures
+
+| Platform | Prebuilt Package ([Releases](https://github.com/Asketisch/ZhuYe-CLI/releases)) | OS Sandbox |
+|---|---|---|
+| **macOS** Apple Silicon (`arm64`) | `zhuye-cli-<version>-arm64-apple-darwin.tar.gz` | Full **Seatbelt** sandbox |
+| **macOS** Intel (`x86_64`) | `zhuye-cli-<version>-x86_64-apple-darwin.tar.gz` | Full **Seatbelt** sandbox |
+| **Linux** `x86_64` | `zhuye-cli-<version>-x86_64-unknown-linux-gnu.tar.gz` (glibc ≥ 2.34) | **Landlock ABI v3** sandbox (kernel ≥ 6.2 with the Landlock LSM enabled) |
+| **Windows** `x86_64` | `zhuye-cli-<version>-x86_64-pc-windows-msvc.zip` | Native execution; **bash OS file/network sandbox not yet wired** |
+
+Prebuilt packages are built in parallel on the four targets above by CI on every `v*` tag. Each package contains the binary, `LICENSE`, and `README.txt`; extract it and put the binary on your `PATH`:
+
+```bash
+tar xzf zhuye-cli-<version>-<triple>.tar.gz          # On Windows, extract the .zip
+install -m 0755 zhuye-cli-<version>-<triple>/zhuye-cli /usr/local/bin/zhuye-cli
+zhuye-cli --help
+```
+
+- **Other systems and architectures** (e.g. Linux `arm64`, Windows `arm64`): build from source with **Rust 1.89+** (edition 2024) via `make build`, or cross-compile and package with `./scripts/build.sh --dist --target=<triple>`.
+- **Sandboxing** is provided by the ZhuYe engine; see the [configuration reference](docs/configuration.en.md) for switches and settings.
+
+## Prebuilt Plugins
+
+The ZhuYe engine ships per-platform archives of 5 standalone binary plugins with every GitHub Release. This CLI picks the archive for the host platform, verifies it, and installs it — no need to choose a download link by hand:
+
+```bash
+zhuye-cli plugin install kms          # bare name = download from ZhuYe Releases for this platform, verify sha256, install
+zhuye-cli plugin enable kms@inline    # enable (writes ~/.zhuye/config.toml); loaded when the TUI starts
+```
+
+| Plugin | Description | Published Platforms |
+|---|---|---|
+| **kms** | Local Markdown knowledge base (multi-wiki pagination, grep search, dream) | 6 platforms |
+| **shell** | Resident shell session pool (background processes, incremental output, stdin, kill) | 6 platforms |
+| **git-tools** | Git workflow helpers (branch/PR/diff probing, checkpoint snapshots, auto-checkpoint) | 6 platforms |
+| **computer-use** | Screen capture, mouse, and keyboard control (xcap + enigo; on macOS grant Screen Recording and Accessibility permissions) | 6 platforms |
+| **memory-distill** | On-device GGUF memory distillation and two-stage semantic consolidation (recommended: LFM2.5-350M-GGUF) | 5 platforms (Windows arm64 not yet) |
+
+6 platforms = macOS `arm64` / `x86_64`, Linux `x86_64` / `arm64`, Windows `x86_64` / `arm64`.
+
+- You can also download the `.tar.gz` manually and install it with `zhuye-cli plugin install <archive>.tar.gz`; extract Windows `.zip` archives before installing the directory.
+- The plugin list and platform matrix follow ZhuYe's [`plugins/catalog.toml`](https://github.com/Asketisch/ZhuYe/blob/main/plugins/catalog.toml); direct download links for every platform are in the ZhuYe README under “Prebuilt Plugins & Extensions”.
 
 ## Repository Layout
 
@@ -36,28 +95,51 @@ ZhuYe-CLI (this repo)  ──submodule──► ZhuYe
 
 ## Quick Start
 
+> Requirements: building from source needs **Rust 1.89+** (edition 2024; `rust-toolchain.toml` pins stable, and the MSRV is declared as `rust-version` in the root `Cargo.toml`). To use a prebuilt package instead, see [Supported Platforms & Architectures](#supported-platforms--architectures).
+
+### 1. One-Minute Offline Run
+
+No network, no quota: launch the TUI with the built-in mock provider.
+
 ```bash
 # 1. Clone (with submodules)
 git clone --recursive https://github.com/Asketisch/ZhuYe-CLI.git
-cd ZhuYe-CLI  # 仓库目录名以实际 clone 为准
+cd ZhuYe-CLI
 
 # 2. Build
 make build
 
-# 3. Configure an LLM provider (pick one)
+# 3. Start with the mock model from an empty directory (reads no API key; replies with fixed text)
+CLI="$PWD/target/release/zhuye-cli"
+mkdir -p /tmp/zhuye-demo && cd /tmp/zhuye-demo
+ZHUYE_MODEL=mock/mock-1 "$CLI"
+```
+
+> **Why an empty directory**: before a turn wraps up, the verification Stop hook (enabled by default) runs the project's verification command — which can be heavy inside a code repository (in this repository, `cargo test`). The headless form works offline the same way, emitting events as a JSONL stream on `stdout` and logs on `stderr`:
+>
+> ```bash
+> ZHUYE_MODEL=mock/mock-1 "$CLI" exec "hello"
+> ```
+
+### 2. Configure an LLM provider (pick one)
+
+```bash
 #    Option A: environment variable (env fallback for groups id = "anthropic" / "openai")
 export ANTHROPIC_API_KEY=sk-ant-...
 #    Option B: declare [[model_group]] in ~/.zhuye/config.toml (the v2 single
 #    access unit; legacy [anthropic]/[openai] sections migrate on load —
 #    see docs/configuration.en.md)
+```
 
-# 4. Run
+### 3. Run
+
+```bash
 make run
 # or directly:
 ./target/release/zhuye-cli
 ```
 
-The Rust toolchain is pinned by `rust-toolchain.toml` (stable, edition 2024; MSRV 1.89 is declared as `rust-version` in the root `Cargo.toml`).
+`make install` (or `./scripts/install.sh --local`) puts the binary on your `PATH`.
 
 ## TUI Command-Line Flags
 
@@ -190,13 +272,21 @@ make test           # cargo test --workspace
 make test-fast      # cargo nextest (requires cargo-nextest)
 make test-suite     # full functional suite (capability coverage + Rust compile surface + coverage audit)
 make test-suite-fast # capability coverage only (skips the cargo compile surface)
-make test-e2e-gateway # real HTTP/SSE full-link gateway gate (local fake provider, 8 groups / 20 scenarios, zero tokens)
+make test-e2e-gateway # real HTTP/SSE full-link gateway gate (local fake provider, 8 groups / 21 scenarios, zero tokens)
 make coverage-audit # coverage audit: diff declared slash commands against tested ones (fails on gaps)
 make check-fast C=zhuye-cli   # fast type-check for a single crate
 make dist           # build + package current-platform artifacts (tar.gz/zip) into dist/
 make install        # install to /usr/local/bin (or ~/.local/bin, see scripts/install.sh)
 make help           # list all targets
 ```
+
+**Test entry points** (all test scripts live under `tests/`; see [tests/README.md](tests/README.md) for the layering):
+
+| Script | What It Tests | Real Model? | Notes |
+|---|---|---|---|
+| `./tests/run_all.sh` (or `functional` / `rust` / `audit` individually) | Capability coverage + Rust compile surface + coverage audit | No (`mock/mock-1`, zero cost) | Mandatory CI gate |
+| `./tests/run_all.sh e2e-gateway` | Real HTTP/SSE full link: 8 groups / 21 scenarios | No (local fake provider, zero tokens) | Also a CI gate |
+| `./tests/run_all.sh live` | Full link under a real model (Plan mode / sub-agents / `/goal` / `/loop`) | Yes (needs credentials and quota) | Manual regression; skipped without `ZHUYE_LIVE=1`, no requests sent |
 
 - `./scripts/build.sh --fast` uses the `release-fast` profile (no LTO, faster incremental builds).
 - The `tests/` directory holds all test scripts (layering documented in `tests/README.md`, functional coverage matrix in `tests/COVERAGE.md`): `./tests/run_all.sh` runs the full offline suite in one shot (capability coverage layer + Rust compile surface + coverage audit), `./tests/run_all.sh e2e-gateway` exercises 8 groups / 20 full-link scenarios over real HTTP/SSE via a local multi-dialect fake provider (zero tokens), while `./tests/run_all.sh live` is the local live end-to-end suite (real LLM + real tools) for manually validating Plan mode / sub-agents / `/goal` / `/loop` end-to-end.
@@ -213,27 +303,28 @@ git add zhuye-agent
 git commit -m "chore: bump zhuye-agent submodule"
 ```
 
-For local joint development on the core: make changes in the ZhuYe repo → `git push` → in this repo run `git submodule update --remote`. See the "Submodule workflow" section in [CONTRIBUTING.md](CONTRIBUTING.md) for the full process (branch switching, pointer updates, joint debugging).
+For local joint development on the core: make changes in the ZhuYe repo → `git push` → in this repo run `git submodule update --remote`. See the "Submodule workflow" section in [CONTRIBUTING.en.md](CONTRIBUTING.en.md) for the full process (branch switching, pointer updates, joint debugging).
 
 ## Documentation
 
-| Document | Contents |
-|------|------|
-| [docs/architecture.en.md](docs/architecture.en.md) | Architecture reference: presentation-layer modules, event loop and UiState, protocol projection, submodule engine relationship |
-| [docs/slash-commands.en.md](docs/slash-commands.en.md) | Full slash-command reference (with runtime outcomes) and common TUI key bindings |
-| [docs/configuration.en.md](docs/configuration.en.md) | Configuration reference: `~/.zhuye/` data directory, config.toml, CLI flags, environment variables |
-| [docs/development.en.md](docs/development.en.md) | Development guide: builds, test layering, verification matrix |
-| [docs/release.en.md](docs/release.en.md) | Release process: pre-release review, CHANGELOG conventions, packaging and installation |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Contributing guide (Chinese-comment policy, submodule workflow, PR requirements) |
-| [AGENTS.md](AGENTS.md) | AI assistant project notes (source of the Chinese-comment policy and the mandatory test-script rule) |
-| [CHANGELOG.md](CHANGELOG.md) | Changelog |
+| Category | Document | Contents |
+|---|---|---|
+| Architecture | [docs/architecture.en.md](docs/architecture.en.md) | Architecture reference: presentation-layer modules, event loop and UiState, protocol projection, submodule engine relationship |
+| Usage | [docs/slash-commands.en.md](docs/slash-commands.en.md) | Full slash-command reference (with runtime outcomes) and common TUI key bindings |
+| Usage | [docs/configuration.en.md](docs/configuration.en.md) | Configuration reference: `~/.zhuye/` data directory, config.toml, CLI flags, environment variables |
+| Engine | [ZhuYe docs](https://github.com/Asketisch/ZhuYe/tree/main/docs) | Engine-side reference: CLI, SDKs, configuration, plugins, tools & hooks (model routing, memory, sandbox, …) |
+| Development | [docs/development.en.md](docs/development.en.md) | Development guide: builds, test layering, verification matrix |
+| Development | [docs/release.en.md](docs/release.en.md) | Release process: pre-release review, CHANGELOG conventions, packaging and installation |
+| Development | [tests/COVERAGE.md](tests/COVERAGE.md) | Functional coverage matrix: capability × coverage layer (Chinese) |
+| Contributing | [CONTRIBUTING.en.md](CONTRIBUTING.en.md) | Contributing guide (Chinese-comment policy, submodule workflow, PR requirements) |
+| Contributing | [AGENTS.md](AGENTS.md) | AI assistant project notes (source of the Chinese-comment policy and the mandatory test-script rule) |
+| Records | [CHANGELOG.md](CHANGELOG.md) | Changelog |
 
 ## Community & Security
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute code
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Code of conduct
-- [SECURITY.md](SECURITY.md) — Vulnerability disclosure policy
-- [GitHub Discussions](https://github.com/Asketisch/ZhuYe-CLI/discussions) — Questions and discussion
+- [CONTRIBUTING.en.md](CONTRIBUTING.en.md) — How to contribute code
+- [CODE_OF_CONDUCT.en.md](CODE_OF_CONDUCT.en.md) — Code of conduct
+- [SECURITY.en.md](SECURITY.en.md) — Vulnerability disclosure policy
 - [GitHub Issues](https://github.com/Asketisch/ZhuYe-CLI/issues) — Bug reports and feature requests
 
 ## Attribution / Third-Party Notices
@@ -243,6 +334,10 @@ This project builds on the following open-source works (full attribution in [NOT
 - [ZhuYe](https://github.com/Asketisch/ZhuYe) — Core engine (Apache-2.0), consumed via git submodule
 - [nornagon/ratatui](https://github.com/nornagon/ratatui) and [nornagon/crossterm](https://github.com/nornagon/crossterm) — Forks that expose unstable features (MIT)
 
+## License
+
+This project is licensed under [Apache-2.0](LICENSE). Repository: <https://github.com/Asketisch/ZhuYe-CLI>.
+
 ---
 
-**Note on language policy**: All source-code comments, commit messages, and PR descriptions in this repository **must be written in Chinese**. This applies to contributions — please see [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. This README is provided in English only for accessibility of the project overview.
+**Note on language policy**: All source-code comments, commit messages, and PR descriptions in this repository **must be written in Chinese**. This applies to contributions — please see [CONTRIBUTING.en.md](CONTRIBUTING.en.md) before opening a PR. This README is provided in English only for accessibility of the project overview.

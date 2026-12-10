@@ -17,15 +17,15 @@
 
 | 层 | 位置 | 测谁 | 依赖 SDK? | 规模 |
 |---|---|---|---|---|
-| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 274 条(收集;270 通过,仅差分场景 4 条未配双二进制时 SKIP) |
+| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 282 条(收集;278 通过,仅差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
-| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 全量 23 组 headless 子命令与 TUI 启动参数的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 163 断言(98 + 65) |
+| CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 全量 23 组 headless 子命令与 TUI 启动参数的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 164 断言(99 + 65) |
 | 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-deep` 的**语义**(清 incremental/examples/llvm-cov/tmp 与过期 build 单元,保留 deps/.fingerprint/未过期单元/release 二进制;产物根跟随 `CARGO_TARGET_DIR`) | ❌ | 24 断言 |
-| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出与状态的**语义**(列结构、预览条数、统计口径、config/task/doctor/secrets/hooks/plugin CRUD) | ❌ | 21 条 |
+| CLI 语义面 | `tests/functional/test_cli.py` | CLI 输出与状态的**语义**(列结构、预览条数、统计口径、config/task/doctor/secrets/hooks/plugin CRUD) | ❌ | 23 条 |
 | **TUI 版本差分层** | `tests/functional/test_differential.py` | baseline/candidate 两个真二进制在同一 mock 场景下的**行为语义对比**(rollout / 副作用 / 屏幕标记 / panic);纯比较器自测始终运行,真实差分需 ZHUYE_DIFF=1 | ❌ | 自测 6 条 + 差分场景 3 条 + 跨版本恢复 1 条 |
-| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`611b20c` 批新增 config_reload / tui_args / bootstrap / skills_hub / fork_rewind / slash_exec / conversion / layout / mcp_elicitation 与 `cli::*` 等单测 | — | 1628 条通过 / 19 条 ignored(共 1647 条 lib,另有 bin 1 + 集成 47) |
+| Rust 单测 | `crates/zhuye-cli/src/**` | 内部单元与集成(既有基线);`611b20c` 批新增 config_reload / tui_args / bootstrap / skills_hub / fork_rewind / slash_exec / conversion / layout / mcp_elicitation 与 `cli::*` 等单测;裸名 Release 下载批新增 `cli::plugin::release` 15 项(catalog 解析 / triple / pick_asset / release_tag URL / wiremock 全链路 / fail-closed / 平台缺失;聚合校验清单解析 ×3 + 聚合清单真装 / 清单篡改 / 缺条目不降级 / 无载体不下载归档) | — | 1651 条通过 / 19 条 ignored(共 1670 条 lib,另有 bin 1 + 集成 47) |
 | live 端到端 | `tests/live/` | 真实 LLM + 真实工具(L 组 4 条 + F 组 139 条) | — | 手动跑 |
-| 双轨全链路演练 | `tests/e2e_gateway/` + `tests/live/cli_e2e.sh` + `cli_e2e_scenarios/` | 真实 HTTP/SSE Wire(网关轨 `ZHUYE_E2E_GATEWAY=1` 零 token 进 CI + 真模型轨 `ZHUYE_LIVE=1`)覆盖 TUI 与 6 大 Headless CLI 全链路 | — | 8 组 20 场景 |
+| 双轨全链路演练 | `tests/e2e_gateway/` + `tests/live/cli_e2e.sh` + `cli_e2e_scenarios/` | 真实 HTTP/SSE Wire(网关轨 `ZHUYE_E2E_GATEWAY=1` 零 token 进 CI + 真模型轨 `ZHUYE_LIVE=1`)覆盖 TUI 与 6 大 Headless CLI 全链路(含 `coordinator_scratchpad` 便笺写读闭环,见 D20) | — | 8 组 21 场景(网关轨全量 140 tcase;`cli_e2e.sh` 收尾含 scratchpad 清扫 tcase) |
 
 **判据**:
 - 断言「用户真的看到了什么 / 真的落了什么盘」→ **能力覆盖层**;
@@ -50,11 +50,11 @@
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
 | 对话轮次 / 流式 / 工具 / 统计 / 后台任务 / 回合交付物 | T1–T21(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`;T21 `WorkspaceChanges` 回合交付物摘要,指针 2e903947) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
-| headless CLI 语义 | C1–C21(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin) | cli_core + cli_modules(23 组子命令参数面) | — |
+| headless CLI 语义 | C1–C23(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 `.tar.gz` 归档直装 + `.zip` 拒绝,指针 62ddd352;C23 裸名 Release 平台下载 + sha256 fail-closed) | cli_core + cli_modules(23 组子命令参数面) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
 | 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入 / AGENTS.md / 自定义命令) | W1–W19(W17 preference 注入循环;W18 `AGENTS.md`;W19 `.zhuye/commands`) | — | — |
-| 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现 / 402 钱包耗尽 / ModelRoutingPlugin v2) | H1–H9(H8 402 failover;H9 v2 分级路由与禁用门控) | — | — |
+| 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现 / 402 钱包耗尽 / ModelRoutingPlugin v2 / 提醒段不抢占 last-user) | H1–H10(H8 402 failover;H9 v2 分级路由与禁用门控;H10 turn-meter 请求级提醒跳过与不入盘,指针 62ddd352) | — | — |
 | TUI 版本差分(rollout / 副作用 / 屏幕标记 / panic;3 场景 × 双二进制,另有发布版到候选版恢复与续写) | D 组(`test_differential.py`,需 ZHUYE_DIFF=1) | — | — |
 | ANSI 解析 / 文本截断 / JSON 紧凑化不变量(任意输入不 panic、可见文本保持、字素上限、幂等、JSON 语义保持) | —(Rust 属性测试:`ansi_escape::tests` + `text_formatting::property_tests`,proptest) | — | — |
 | 引擎 additive 诊断事件族投影(流恢复 `StreamRecovery*` ×4 / 缓存保温 `CacheWarming` / MCP 交互请求 `McpElicitation` / 恢复时结果未知的工具执行 `ToolExecutionUncertain` → Notice 行;回合级预算遥测 `TaskBudgetSnapshot` → 有意丢弃无消费面;`convert_event` 无通配臂,E0004 即接线门) | —(Rust 单测:`tui/conversion.rs` tests,锚定文案关键字;差集辅助函数 `removed_mcp_tools` 同) | — | — |
@@ -67,6 +67,8 @@
 | 沙箱 `.git` 保护 / Goal 停机语义 / 子代理审批来源(指针 `e790f44c`:`[sandbox].protect_git` 三态、未设 token 预算不再套默认上限、连续无工具进展熔断、审批事件带 `source_role`/`source_session_id`;本批无新增 experimental 模块) | Rust 单测:`resolve_sandbox_baseline_reflects_configured_fields`、`side_channel_factory_isolates_tools_and_omits_recorder`、`approval_request_keeps_subagent_source`、`approval_block_shows_subagent_source`、`unset_budget_is_called_out_as_unlimited`、`no_progress_counter_is_shown` | build_tooling(gc 适配 Cargo 1.100:清 examples/llvm-cov/tmp 与过期 build 单元,保留 deps/.fingerprint/未过期单元) | — |
 | Stage 2 默认内建插件套件 + 回合交付物摘要(指针 `2e903947` / v0.1.20:bootstrap 9.5 段挂载收口 `zhuye_session::default_runtime_plugins` 13 件内置插件(ModelRouting / PrivacyMasking / Deliverables / Btw / Arena / SpillLocator / MemoryCurator / SkillCurator / TurnMeter / HarnessProfile / CodeMode / WorkflowDag / BackgroundWatch)+ `thread_plugin_sinks` 双 sink 绑定;`[tool_results].emit_locator` 透传 S3 SpillLocator;`PromptSnapshotSlot.frozen_sections_fingerprint`;协议 additive `EventMsg::WorkspaceChanges` / `ReviewDecision::ApproveEdited`;引擎移除 `code_mode` / pipeline `durable`+`flow` / sandbox 段 experimental 门控提升为稳定,feature 面不扩) | 功能层:T21(git 工作区回合收尾 `📦 回合交付物` Notice)、V10(长单行回复不顶掉用户消息行)、H4/H7(mock server 收到真实用户输入);Rust 单测:`workspace_changes_renders_summary_notice` / `workspace_changes_empty_is_dropped`(conversion)、`long_single_line_delta_is_committed_instead_of_piling_up_in_live_region`(adapter live 上限)、`turn_meter_is_disabled_for_tui`(bootstrap)、`experimental_surface::zhuye_stage2_default_plugin_suite_is_reachable`(26 项断言) | — | ✅ `make check-mirror` 86 项镜像通过 |
 | TUI 滚动区兼容 + live 区上限 + turn-meter 禁用(指针 `2e903947` 连带修复):① ratatui `scroll_region_up/down` 发 `CSI S`/`CSI T`,**pyte 不支持**(其 CSI 分派表无 `SU`/`SD`)→ 同一串字节两终端行为分叉 → 视口增高时清屏把已插入 scrollback 的用户消息行清掉(「用户消息没上屏」,一度 16 例回归);改用 `CSI M`+`CSI L` 等效实现(`term/viewport.rs`);② 流式提交以换行为边界,长单行堆在 live 区 → 视口突增 → 同样顶掉用户行,超 `MAX_UNCOMMITTED_LIVE_BYTES`(256)补软换行强制提交(`adapter.rs`);③ `turn-meter` 的 DynamicReminder 段被引擎当作一条新 User 消息注入,每轮最后一条 user message 变成提醒段而非用户输入(H4/H7 断言 `MOCK REPLY: <用户输入>` 变 `MOCK REPLY: <system-reminder>`)→ TUI 侧默认禁用该内建插件(`bootstrap.rs` `tui_disabled_plugins`;用户经 `[plugins].enabled_plugins` 显式启用时不追加禁用项) | 功能层:V10 / H4 / H7(上述三处的行为锚点);Rust 单测:见上一行 | — | — |
+| 插件分发平台化 + 请求级动态提醒(指针 `e10ad34e` / v0.1.23,引擎 25 提交 = 17 提交能力批次 + 8 提交尾段(版本 bump / CI `docs-gate` 拆分 / release workflow `paths-ignore` / 文档徽章,零 `.rs` 变更);协议与 experimental 面零变更,`zhuye-config` 与 `zhuye-exec/src` 零变更(无新增装配点、无新增配置段),镜像 86 项零漂移):① `zhuye-plugin` 支持独立插件 `.tar.gz`/`.tgz` 归档直装(防 zip-slip / 拒绝软硬链接 / 恢复 `bin/` 可执行位 / 归档内定位唯一插件根)与多架构二进制探测(`${PLUGIN_TARGET}`/`${PLUGIN_PLATFORM}`/`${PLUGIN_OS}`/`${PLUGIN_ARCH}`/`${PLUGIN_EXE}` 占位符 + `bin/<target-triple>/` 优先、平台 slug 次之、扁平回退)—— 本仓 `plugin install` 经引擎 `install_local` 直接获得;② 插件托管 MCP Server 透传 `ZHUYE_PLUGIN_CONFIG_JSON` 与宿主 `ZHUYE_HOME`/`ZHUYE_MEMORY_BACKEND`/`ZHUYE_ROLLOUT_BASE`(显式声明优先)—— loader 内生效,零接线;③ privacy-masking 把 `[sanitize].marker` 纳入「已脱敏」识别(`safe_markers`,自定义标记不被二次掩码)—— 经 `zhuye_session::default_runtime_plugins` 自动生效;④ turn-meter 等 `DynamicReminder` 改**请求级**尾部注入(`AgentState::pending_plugin_reminder`,不写历史 / rollout;修掉逐迭代持久化撑爆上下文与 rapid-refill 误熔断),提示词缓存锚点跳过 `<system-reminder>` user 消息;⑤ hooks Windows 直执行解析 + ComSpec 回退;⑥ 新增 `zhuye-memory-distill` 端侧 GGUF 记忆沉淀独立插件 crate —— 按其自身 AGENTS 禁止事项**不进**本仓 `[workspace.dependencies]`(与 `zhuye-browser` 同类,不在依赖图)。本仓接线:`plugin install` 帮助文案补归档;mock 网关按上游契约跳过提醒段(新增记录通道);`turn-meter` 默认禁用决策不变(提醒仍占请求尾部 user 槽位),注释随新机制更新 | 功能层:C22(归档直装 + `.zip` 拒绝)、H10(显式启用 turn-meter 后回复仍回显真实输入 + 提醒确实上 wire 被跳过 + 提醒不入盘);Rust 单测:无新增(注释与文案级变化) | — | ✅ `cargo check --workspace --all-targets` / `make check-mirror` 86 项零漂移 |
+| 裸名 Release 平台下载安装(本仓新能力,消费上游 v0.1.21 插件分发平台化 + `plugins/catalog.toml` SSOT):`plugin install <name>` 裸名(无路径分隔符 / 无 `@` / 非归档后缀 / 本地不存在同名路径)→ 内嵌 catalog(`include_str!`)解析 binary-release 名单与平台矩阵 → 按本机 target triple(镜像引擎 `host_target_triple` 口径)挑 release 资产 `zhuye-plugin-<name>-<version>-<triple>.tar.gz` → 有界流式下载(256 MiB 闸,对齐引擎 `MAX_ARCHIVE_FILE_BYTES`)→ 下载后比对 sha256(fail-closed;**期望校验和先于归档下载解析** —— 主 `v*` Release 的聚合 `SHA256SUMS.txt` 优先且存在即权威、缺条目不降级,独立插件 Release 的逐资产 `.sha256` sidecar 回退,皆无即拒)→ 交给引擎 `install_local` 归档直装;`release_tag` 支持 latest / 热修 tag,`ZHUYE_PLUGIN_RELEASE_API` 整体覆盖清单端点,`ZHUYE_GITHUB_TOKEN` 提升 API 配额;Rust 侧 dev-deps 新增 wiremock / tar / flate2(仅测试面,主依赖零新增) | 功能层:C23(离线全链路,校验载体按上游两条发布流水线建模:主 Release 聚合清单命中且不请求 sidecar / 独立插件 Release sidecar 回退 / 重复安装 / 平台缺失 / 聚合清单条目篡改 / 无载体不下载归档 / 非分发型拒绝 / 卸载清理);CLI 参数面:cli_core `plugin install --help` 含 GitHub Release;Rust 单测:release.rs 15 项(catalog 解析 / triple 落矩阵 / pick_asset 正负例 / release_tag URL / 聚合清单精确匹配、版式容错、无效与矛盾条目拒绝 / wiremock 全链路:聚合清单真装、清单篡改、缺条目不降级、sidecar 回退真装 + AlreadyInstalled、校验失败 fail-closed 不写台账、无载体不下载归档、平台缺失报错口径) | cli_core(99 断言) | ✅ wiremock 全链路断言真落盘(`installed_plugins.json` + cache 副本);变异验证:摘掉聚合清单分支(退回只认 sidecar)即 3 项全链路单测翻红、原 8 项照常通过;对真实 v0.1.23 Release 隔离走查 `plugin install kms` 成功,校验和与 `SHA256SUMS.txt` 逐字符一致 |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -246,6 +248,8 @@
 | C19 | `doctor --dump-config` / `pipeline` / `mcp registry ls` | `doctor --dump-config` 输出 JSON 且严禁泄漏明文 `api_key`;`pipeline team --help` 与 `mcp registry ls` 离线可用 |
 | C20 | `secrets` 与 `hooks` 状态往返 | `secrets set/list/delete` 不泄漏明文值;`hooks ls/disable/enable` 状态持久化往返 |
 | C21 | `plugin install/enable/list/disable/uninstall` 全周期 | 针对 `zhuye-agent/plugins/plugin-demo`(`demo@inline`)完成离线全周期管理 |
+| C22 | `plugin install <x.tar.gz>` 归档直装 + `.zip` 拒绝(指针 `62ddd352`) | 目录打包为顶层多包一层的 `.tar.gz` 直装成功(`installed demo@inline`、list 可见、卸载后不可见);`.zip` 非零退出且文案提示改用 `.tar.gz` 直装 |
+| C23 | 裸名 `plugin install <name>` Release 平台下载 | 本地 HTTP server 顶替 Release API(`ZHUYE_PLUGIN_RELEASE_API` 注入),校验载体按上游两条发布流水线的真实布局建模:主 Release 布局(聚合 `SHA256SUMS.txt`、无 sidecar)下 6 平台同字节资产按本机 triple 命中 → `installed kms@inline` + sha256 校验通过行 + 资产名回显,且实际请求了 `SHA256SUMS.txt`、未请求任何 sidecar;独立插件 Release 布局(逐资产 sidecar、无聚合清单)→ `installed shell@inline` 且实际请求了 sidecar;重复安装透传 `已安装` 非零退出;assets 只挂他插件 → 报「没有适配」并列出已提供归档(宿主无关);聚合清单条目篡改 → `sha256 校验失败` 且不留半装态;无任何校验载体 → 非零退出、点明 `SHA256SUMS.txt` 与 `.sha256` 皆缺、归档本体未被请求;`web-search`(非分发型)→ 本地 catalog 校验拒绝并列出可用名单;卸载后 list 不可见 |
 
 ### K 组 键盘交互(`test_keys.py`)
 
@@ -343,9 +347,16 @@
 | U6 | 按键表覆盖 | TUI 用到的全部快捷键都有非空字节序列 |
 | U7 | mock 脚本助手 | 产出引擎能解析的 JSONL 行 |
 | U8 | 无参 `tool_call` | 也产出合法 JSON |
+| U10 | `list_scratchpad_dirs` 快照口径 | 只列 `/tmp/zhuye-<纯数字>` 目录;`zhuye-12ab…` 等数字开头非 pid 命名与同名普通文件不进快照 |
+| U11 | 可删清单的安全取舍 | 只把「快照之后新增 + 属主进程已退出」判为可删;存量目录与存活进程(sleep 挂起真 pid)的目录原样保留 |
+| U12 | 清扫执行与 fail-closed | 孤儿目录连同整棵便笺树被删并报告个数;快照不可读(路径缺失 / 为空)时一个不删;重复清扫是无操作;清扫后无残留判定通过 |
 
 > 这一组守的是**测试基础设施的正确性** —— 设施坏了,上面所有能力断言都会
-> 变成「假绿」。
+> 变成「假绿」。U10–U12 守的是 `lib.sh` 的 **coordinator scratchpad 清扫助手**:
+> 引擎 `[coordinator]` 便笺目录 `/tmp/zhuye-<pid>` 只建不删(根因在引擎
+> `ensure_scratchpad` 无对称清理,见 §6 D20),清扫是带删除的动作,故用真跑
+> bash 的用例逐分支钉死安全取舍;6 项守卫变异验证均红(属主 `-O` 判定单用户
+> 环境造不出异主目录,变异不可达,记录在 D20)。
 
 ### H 组 真实 HTTP 链路(`test_http_mock.py`)
 
@@ -360,6 +371,7 @@
 | H7 | 动态 `model = "free"` 清单发现 | 真实 `/models` 解析出 `mock-free`;HUD 与首个请求均使用 `openai/mock-free` |
 | H8 | HTTP 402 钱包耗尽故障转移(指针 e8b04b3) | 首选模型组返回 HTTP 402 `insufficient_balance` 时触发冷却与 `fallbacks` 切换至备用组并渲染失败转移通知 |
 | H9 | `ModelRoutingPlugin` v2 分级路由与禁用门控(指针 e8b04b3) | 默认挂载 `ModelRoutingPlugin` 按 `[routing.main.complexity]` 选定分组;`[plugins].disabled_plugins = ["model-routing"]` 时回归静态主模型 |
+| H10 | turn-meter 提醒段不抢占 last-user(指针 `62ddd352`) | `[plugins].enabled_plugins=["turn-meter"]` 下回复仍回显 `MOCK REPLY: <真实输入>`;网关记录到提醒段确实上 wire 且被跳过(`recorded_last_users` / `reminder_skips`);会话 JSONL 不含 `plugin-reminders`(请求级内容不入盘) |
 
 > **为什么要有这一组**:其余用例都用 `ZHUYE_MODEL=mock/mock-1` —— 那是
 > zhuye-llm `ModelClient` 层的内置 provider,**完全绕过** HTTP 传输、
@@ -445,6 +457,7 @@
 | 子代理会话血缘(v1.12) | `bootstrap_wiring.rs::build_m5`(`set_rollout_base` / `set_workspace`) | 子会话独立 JSONL(`parent_session_id`)+ `session ls` 的 `↳` 行 + `session show` 的 `Parent:` 行 + 父 Fork 回填 `child_session_id`(W14) |
 | Background Watch 后台监控(d3a8be1) | `bootstrap.rs`(`BackgroundWatchPlugin::with_policy`)+ `conversion.rs` / `adapter.rs` / `tui/mod.rs` / `views/tasks_pager.rs` | `bash(run_in_background=true)` 进度/终态 Notice + 空闲自动唤醒 + `background_wait`/`background_kill` + `/ps` / `/stop` / `/clean` / `/tasks` `Background` 分区 / `/status` `background: watch=…` |
 | Side-Channel 旁路驱动(d3a8be1) | `bootstrap_wiring.rs::build_side_channel_factory` + `bootstrap.rs` + `tui/mod.rs` | `/side <msg>` / `/btw <msg>` 派发 `Op::StartSideChannel`,独立 `SideChannelDriver` 不写主 rollout 并在对话流推 `[旁路 agent 启动/完成]` Notice |
+| Coordinator 便笺注入(引擎 `[coordinator]`) | `bootstrap_wiring.rs::apply_coordinator_from_config`(`upsert_section("Coordinator")` + `WriteNote`/`ReadNotes` 注册;`ZHUYE_COORDINATOR_MODE` env 或 `[coordinator].enabled`) | e2e-gateway `coordinator_scratchpad` 场景:✓ WriteNote / ✓ ReadNotes 写读闭环 + 便笺内容回流屏面;孤儿 `/tmp/zhuye-<pid>` 由套件收尾清扫兜底(D20,U10–U12) |
 | 恢复/审批上下文补齐(d3a8be1) | `bootstrap.rs`(`with_approval_context` / `last_prompt_snapshot` / `recovered_tool_executions` / `unsettled_inputs`) | 父子共享 `ApprovalContext`;恢复时激活 Prompt Snapshot、恢复未决工具对账并对异常退出遗留输入弹出启动提醒 |
 
 ---
@@ -518,6 +531,7 @@
 | D17 | **resume 回填历史被 banner 点阵画挤出 34 行视口,首行历史假红**:恢复屏幕总高 = 回填历史 + 雄鸡点阵画(14 行)+ banner + composer ≈ 35 行 > 夹具 110×34,顶部用户消息行滚出屏顶 —— `test_session.py` 的 P3/P4/P8/P9 四条 resume 回填断言(断言用户消息在屏上)恒红;2026-11-28 定位:回填数据链路(preload/coalesce/渲染)完好,纯属视口高度问题,与 submodule 指针无关(新旧指针 A/B 同样失败) | 76667d4 提交信息「功能覆盖层 228 通过 + 4 失败为既有 banner 视口问题」;逐行屏幕 dump:第 0 行为用户单元尾随空行,第 1 行起为 assistant 行;engine 分片落盘 + `coalesce_turn_messages` 使同回合多条模型回复拼为一条长 assistant 行(引擎 D7),较旧行为多 3 行 | **已修**:恢复场景(-c / `--resume` 有回填历史,`prior_messages` 非空)收起点阵画 —— 恢复屏幕属于历史,点阵画是首屏装饰;全新启动 banner 照常(B1 / B2 / B2a 锚定不受影响)。P3 / P4 / P8 / P9 转绿,功能覆盖层回到全绿(`tui/mod.rs` banner push 加 `prior_messages.is_empty()` 条件,注释含修复说明) |
 | D18 | **e2e 驱动 `TuiDriver.turn()` 单帧快拍误判收尾**:assistant 消息按逐模型调用落盘(见引擎侧 D7 的落盘面),回合中段 `count > baseline` 早已成立;「屏幕无 spinner」的单帧快拍在慢机上与弹窗处理 / 渲染错帧时提前返回 —— e2e-gateway 门禁(ubuntu)首跑 `plan_revise` 第二回合在「弹窗已按 `1` 但审批未处理完、`write b.txt` 未执行」时被判收尾,批准与落盘两条断言双失败;macOS / Windows 快机 0.4s 内整回合完成,窗口被掩盖 | 7779c13 CI run 46429438146 ubuntu `functional suite (ubuntu)` 的 `Run e2e-gateway suite` 步骤;本地会话 JSONL 实证:turn 2 的 `ExitPlanMode` assistant 消息先于审批入盘 | **已修**:`live/cli_e2e_lib.py` 的 `turn()` / `wait_idle()` 收尾判定加两重守卫 —— ① 屏上有待决交互弹窗(plan / 审批 / 提问锚点)一律不判收尾;② 收尾候选静置 0.6s 后二次确认(仍不忙、无弹窗、静置窗内无新落盘)才返回。回归单测 `test_pty_helpers.py` U9a / U9b / U9c(变异验证:旧判据下 U9b / U9c 恒红)。同批修 `cli_e2e.sh` 失败细节被 `tcase` 吞进 /dev/null 的可观测性问题(细节改打 stderr) |
 | D19 | **`zhuye-core` 后台任务进程组终止在 macOS 上不生效**:`background_tasks::spawn_command_tests::{session_cancel_kills_running_task, session_cancel_kills_background_descendants}` 两条恒红 —— 取消会话后后台 shell 未被终止(`取消后任务未终止`),其后代进程仍继续写文件(`assertion failed: !escaped.exists()`)。**非本次升级引入**:在 submodule **旧指针 `611b20c`** 的独立 worktree 跑同组测试,得到**完全相同的两条失败**(246 passed / 2 failed 中的同两项);`background_tasks.rs` 在 `611b20c..7157b5d2` 四提交区间内**零改动** | `zhuye-agent/crates/runtime/zhuye-core/src/background_tasks.rs:1278` / `:1331`;A/B 复现:submodule 旧指针 worktree(`git worktree add /tmp/zy-old 611b20c`)跑 `cargo test -p zhuye-core --lib background_tasks` → `7 passed; 2 failed`(同两项) | **未修**(记录)。归因为 submodule 侧 macOS 进程组/`kill` 语义问题;`zhuye-agent/` 是只读消费边界,**不在本仓修改**。影响面:仅引擎内后台命令的取消终止路径,TUI 侧「后台任务取消」依赖引擎行为。补救路径:上游修好后随下次 submodule 升级自动转绿;在此之前本仓不因该失败阻断合流(与 D12 / D13 等既有平台耦合项同口径) |
+| D20 | **引擎 coordinator 便笺目录 `/tmp/zhuye-<pid>` 只建不删,孤儿累积**:`[coordinator] enabled` 下 `ensure_scratchpad` 在 `/tmp/zhuye-<pid>/<sanitized-cwd>/<session_id>/scratchpad` 建目录(前缀写死 `/tmp`,不随 `TMPDIR`),全引擎无任何删除逻辑;读取方永远按「当前进程 pid」拼路径(`build_scratchpad_path`),属主进程一退出这份目录就再无人能访问。实测本机累积 312 个(约 200 个来自引擎 pytest/Rust 测试,其余来自 Desktop 测试与双轨套件;内含文件全是测试夹具 `outside.md` / `inside.md` / `coord-plan.md`)。变异验证期间还实证 pid 复用盲区:死目录的 pid 被新进程(Siri 服务)复用时 kill -0 成功,「存活即保留」的保守规则认不出它,只能手工判认后删除 | `zhuye-agent/crates/orchestration/zhuye-task/src/coordinator.rs:223`(`build_scratchpad_path`)+ `:262`(`ensure_scratchpad`);引擎 Rust/pytest 与 Desktop 测试未清残留 | **本仓侧已缓解**:双轨套件收尾清扫钩子(`tests/lib.sh` U10–U12 + `cli_e2e.sh` 先清后验 tcase)让本仓套件不再累积;产品级修复(会话退出时清理 / 启动时 GC 死 pid)归引擎侧,随上游升级跟进 |
 
 ---
 
@@ -531,16 +545,16 @@
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
 | `functional/test_turn.py` | 20 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`;T21 为 2e903947 回合交付物摘要) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
-| `functional/test_cli.py` | 21 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin) |
+| `functional/test_cli.py` | 23 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 为 62ddd352 `.tar.gz` 归档直装 + `.zip` 拒绝;C23 为裸名 Release 平台下载 + sha256 fail-closed,覆盖主 Release 聚合清单与独立插件 sidecar 两种校验载体) |
 | `functional/test_render.py` | 10 条(渲染与视觉;V10 为 2e903947 长单行回复回归) |
-| `functional/test_pty_helpers.py` | 11 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18) |
+| `functional/test_pty_helpers.py` | 14 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18;U10–U12 为 `lib.sh` scratchpad 清扫助手的真 bash 行为级用例,见 §6 D20) |
 | `functional/test_session.py` | 9 条 |
 | `functional/test_plugin.py` | 6 条(G1–G4 通过本仓 `zhuye-cli` 安装 `plugins/plugin-demo`,G5/G6 门控插件,全 6 条恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |
-| `functional/test_http_mock.py` | 9 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2) |
+| `functional/test_http_mock.py` | 10 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2 + H10 提醒段不抢占 last-user) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **274 条**(实跑 270 通过,仅 4 条差分跳过) |
-| `rust/cli_core.sh` | 98 断言(含退出码;含全 23 组顶层子命令与 TUI 启动参数互斥) |
+| **能力覆盖层合计** | **282 条**(实跑 278 通过,仅 4 条差分跳过) |
+| `rust/cli_core.sh` | 99 断言(含退出码;含全 23 组顶层子命令与 TUI 启动参数互斥;含 C23 install help 提及 GitHub Release) |
 | `rust/cli_modules.sh` | 65 断言(含退出码) |
 | `rust/build_tooling.sh` | 24 断言(文件系统结果断言;gc 适配 Cargo 1.100) |
 | `crates/zhuye-cli/tests/experimental_surface.rs` | 25 条(指针 `7157b5d2`:引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块的**可达性门禁**;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
@@ -571,6 +585,20 @@
   exporter 启动失败降级有 Rust 单测,导出内容未验证。
 - **终端通知的开关 / 通道**:策略判定(`enabled` / `on_*` / `channels`)有
   Rust 单测;实际 OSC9 / BEL 序列发出依赖真实终端,pty 环境下不可观测。
+- **独立插件 Release(`plugin-<name>-v*`)的真实布局**:C23 的两条校验载体
+  路径都只用本地 HTTP server 建模。主 Release(聚合 `SHA256SUMS.txt`)布局已对
+  真实 v0.1.23 Release 隔离走查核对(`plugin install kms`);但上游独立插件
+  发布流水线至今**未发布过**任何一个 `plugin-<name>-v*` Release,sidecar 回退
+  路径的线上契约(校验文件 URL 是否恰为 `<归档 URL>.sha256`)只有 workflow
+  定义(`release-plugin.yml` 上传 `artifacts/*`)为据。首个独立插件 Release
+  发布后应手动走查一次。
+- **清扫助手的跨用户 / 异主目录分支**:`stale_scratchpad_dirs_since` 的
+  `[ -O "$d" ]` 归主过滤在单用户环境不可变异(造不出异主 scratchpad 目录),
+  U10–U12 未覆盖该分支;`/tmp` sticky 位保证异主目录本来就 `rm` 不掉,故该
+  过滤失败只会退化为「清扫报残留失败」,不会越权删除。
+- **引擎侧 coordinator 便笺清理**:孤儿根因与产品级修复都在 submodule
+  (见 §6 D20),本仓只覆盖套件收尾兜底;引擎自身 `ensure_scratchpad`
+  的对称清理面留待上游实现后随升级补断言。
 
 > 已从本清单移出(2026-10 离线实证可测,已纳入 W 组):审批链路
 > `⚠ APPROVAL NEEDED`(W1/W2)、`AskUserQuestion` / `ask_user` 面板

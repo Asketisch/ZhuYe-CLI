@@ -69,7 +69,9 @@ section of the README or `zhuye-cli <subcommand> --help`.
 | `ZHUYE_MODEL` | Override the model spec; `=mock/mock-1` selects the built-in mock provider — offline, zero network |
 | `ZHUYE_HOME` | Data directory, defaults to `~/.zhuye` |
 | `ZHUYE_CLI_FULLSCREEN` | `=1` enables alternate-screen fullscreen mode (equivalent to `--fullscreen`) |
-| `ZHUYE_SANDBOX_OS_LEVEL` | `=1` enables the OS-level sandbox (macOS Seatbelt / Linux Landlock) |
+| `ZHUYE_SANDBOX_OS_LEVEL` | OS-level sandbox switch (macOS Seatbelt / Linux Landlock). Precedence: this variable > `[sandbox].os_level` > baseline; **on by default** — only an explicit `0` / `false` / `no` / `off` (or an empty value) disables it, any other value enables it |
+| `ZHUYE_PLUGIN_RELEASE_API` | Release-manifest endpoint queried by `plugin install <name>` (platform download); any non-empty value replaces the default GitHub Releases API URL entirely (for offline tests / mirrors) |
+| `ZHUYE_GITHUB_TOKEN` | Optional bearer token that raises the anonymous GitHub API quota; used for the release lookup behind bare-name plugin installs and for GitHub catalog requests from the plugin and skills marketplaces |
 | `ZHUYE_MCP_ELICITATION_TTL_SECS` | Pending MCP elicitation timeout in seconds (default `300`, fail-closed `cancel` on expiry) |
 | `RUST_LOG` | Log filtering, defaults to `warn,zhuye=info` |
 
@@ -114,7 +116,7 @@ document):
 | Section | Purpose |
 |------|------|
 | `[permissions]` | Read-only permission rules (resolved as a chain with `permissions.toml`; MCP / plugin-sourced tools are forced to the `Prompt` floor) |
-| `[sandbox]` | `os_level` toggles the OS-level sandbox |
+| `[sandbox]` | OS-level sandbox: `os_level` (unset = on by default, `false` disables explicitly; the `ZHUYE_SANDBOX_OS_LEVEL` env var wins), plus `writable_dirs` / `allow_network` / `protect_git`, etc. |
 | `[sanitize]` | Persistence redaction (10 secret-pattern classes, extensible) |
 | `[notifications.tui]` | Terminal notification toggles and channels |
 | `[telemetry]` | `redact` / `max_bytes` / `record_tool_schemas`, etc. |
