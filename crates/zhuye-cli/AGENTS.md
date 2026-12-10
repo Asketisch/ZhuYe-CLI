@@ -34,6 +34,11 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 1. **根 `[workspace.dependencies]` 必须完整声明**:嵌套 workspace 下核心 crate 的
    `workspace = true` 继承会解析到本仓库根清单(根篇关键约束 1)。升级 submodule 或
    核心 crate 新增依赖时同步补声明,缺一条即 manifest 加载失败。
+   同理,核心 crate 的 `version.workspace = true` 也继承**本仓库**根
+   `[workspace.package].version`(实测 `cargo tree -p zhuye-core` 恒为父仓库版本,
+   与引擎自己的版本号无关):上游 bump 引擎版本对本仓构建图**不可见** —— 不触发
+   重编,`Cargo.lock` 里 zhuye-* 的版本只跟随本仓发版、不跟随上游,属预期行为,
+   不要为此手改 lock。
 2. **`[patch.crates-io]` 固定 nornagon fork rev**(根 `Cargo.toml` `[patch.crates-io]`,crossterm
    `87db8bfa…` / ratatui `9b2ad12…`):fork 暴露官方版没有的 unstable features,
    `tui_core/custom_terminal.rs` 与 `insert_history.rs` 深度依赖,不得改回 crates.io 官方版。
@@ -201,14 +206,32 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       让稳定行及时提交(`state.live` 与流收集器**同步**补,否则
       `committed_live_len` 与 `state.live` 字节偏移错位 → 切片 panic)。
       ③ **`turn-meter` 默认禁用**(`bootstrap.rs` `tui_disabled_plugins`):该插件
-      按 `DynamicReminder` 槽注入「当前回合计量」段,而引擎把 DynamicReminder
-      段作为**一条新的 User 消息**注入上下文 —— 每轮迭代的最后一条 user message
-      变成 `<plugin-reminder>` 提醒段而非用户输入(对真实 provider 是语义污染,
-      对本地 mock server 直接回显提醒,H4/H7 用例的 `MOCK REPLY: <用户输入>`
-      变成 `MOCK REPLY: <system-reminder>`)。该计量信息 TUI 侧无独立消费面
+      按 `DynamicReminder` 槽注入「当前回合计量」段;指针 62ddd352(v0.1.21)起
+      引擎把它改为**请求级**尾部注入(`AgentState::pending_plugin_reminder`,
+      不写历史 / rollout,修掉此前逐迭代持久化撑爆上下文的根因),但提醒仍占据
+      请求尾部 user 槽位 —— 每轮迭代的最后一条 user message 依然是
+      `<plugin-reminder>` 提醒段而非用户输入(对真实 provider 是语义污染;
+      本地 mock 网关已按上游契约跳过 `<system-reminder>` user 消息,
+      `mock_anthropic_server.py`,行为锚点 H10)。该计量信息 TUI 侧无独立消费面
       (`/status` 已展示),故本仓默认不挂载(`tui_disabled_plugins` 追加禁用项);
       用户经 `[plugins].enabled_plugins` 显式启用时不再追加禁用项(禁用清单
       优先级高于启用清单,不追加才尊重显式意图)。
+    - **指针 `e10ad34e`(v0.1.23)插件分发平台化 + 裸名 Release 下载**:引擎 25 提交
+      = 17 提交能力批次(至 `62ddd352` / v0.1.21:`zhuye-plugin` 归档直装与多架构
+      二进制探测、插件托管 MCP 环境透传、privacy-masking `safe_markers`、
+      `DynamicReminder` 请求级注入、hooks Windows 直执行、新增独立插件 crate
+      `zhuye-memory-distill`)+ 8 提交尾段(版本 bump / CI `docs-gate` 拆分 /
+      release workflow `paths-ignore` / 文档徽章,**零 `.rs` 变更**)。
+      `zhuye-config` 与 `zhuye-exec/src` 全区间零变更 → 无新增装配点,
+      `apply_feature_sections` / `diff_sections` 不动;protocol 零变更、
+      experimental 门控零增删(feature 面不扩);`default_runtime_plugins` 仍 13 件
+      (`PrivacyMaskingPlugin::with_sanitize_marker` 是 SSOT 内部变化,自动流到 TUI)。
+      本仓新增 `cli/plugin/release.rs`(裸名按平台从 Release 下载;**校验和载体**
+      见 [cli 篇](src/cli/AGENTS.md):主 Release 聚合 `SHA256SUMS.txt` 优先、
+      独立插件 Release sidecar 回退、皆无 fail-closed —— 接线审计对真实 Release
+      核对才发现主发布没有逐资产 sidecar,只认 sidecar 的实现对线上恒 404,
+      mock 自洽把缺口遮住了)。**凡消费上游发布产物的接线**(Release 资产命名 /
+      校验载体 / catalog 平台矩阵),升级指针时都应对真实 Release 核对一次。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 

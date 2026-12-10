@@ -227,12 +227,14 @@ pub(crate) fn resolve_initial_permission_mode(args: &TuiArgs) -> zhuye_protocol:
 /// TUI 侧的插件禁用清单 = 用户配置 + 本仓默认禁用的内建插件。
 ///
 /// `turn-meter` 在 TUI 侧默认关闭:该插件按 `DynamicReminder` 槽注入「当前回合
-/// 计量」提示段,而引擎把 DynamicReminder 段作为**一条新的 User 消息**注入
-/// 上下文 —— 于是每轮迭代的最后一条 user message 变成 `<plugin-reminder>`
-/// 提醒段,而不是用户的真实输入。对真实 provider 这是语义污染(模型看到的
-/// 「最后一条用户消息」是自省提醒),对本地 mock server 则直接回显提醒内容
-/// (功能层 H4/H7 断言的 `MOCK REPLY: <用户输入>` 变成
-/// `MOCK REPLY: <system-reminder>`)。
+/// 计量」提示段,引擎在 `model_call` 组装请求时把它作为**尾部** user
+/// `<system-reminder>` 消息追加(指针 62ddd352 / v0.1.21 起:请求级临时注入,
+/// 不再写入历史与 rollout —— 此前逐迭代持久化一条会让长工具回路上下文膨胀)。
+/// 但提醒仍占据请求尾部 user 槽位:每轮迭代的最后一条 user message 依然是
+/// `<plugin-reminder>` 提醒段,而不是用户的真实输入。对真实 provider 这是
+/// 语义污染(模型看到的「最后一条用户消息」是自省提醒);本地 mock 网关已按
+/// 上游契约跳过 `<system-reminder>` user 消息(`mock_anthropic_server.py`,
+/// H10 锚点),显式启用不会再破坏 H4/H7 的 `MOCK REPLY: <用户输入>` 断言。
 ///
 /// 该计量信息对 TUI 用户无独立价值(`/status` 已展示上下文组成与用量),
 /// 故本仓默认不挂载;用户可在 `[plugins].enabled_plugins` 里显式启用 —— 此时
@@ -1030,12 +1032,13 @@ mod tests {
         assert_eq!(protect, Some(false));
     }
 
-    /// v0.1.20 回归:`turn-meter` 必须留在 TUI 侧禁用清单里。
+    /// v0.1.20 回归(v0.1.21 注释随引擎机制更新):`turn-meter` 必须留在 TUI
+    /// 侧禁用清单里。
     ///
-    /// 该插件的 DynamicReminder 段会被引擎当作一条新的 User 消息注入,
-    /// 使每轮迭代的最后一条 user message 变成提醒段而非用户输入
-    /// (功能层 H4/H7 用例断言的 `MOCK REPLY: <用户输入>` 会变成
-    /// `MOCK REPLY: <system-reminder>`)。
+    /// 该插件的 DynamicReminder 段自指针 62ddd352 起改为请求级尾部注入(不写
+    /// 历史 / rollout),但仍占据请求尾部 user 槽位 —— 每轮迭代的最后一条
+    /// user message 依然是提醒段而非用户输入(真实 provider 的语义污染;
+    /// mock 网关已按上游契约跳过 `<system-reminder>`,H10 锚点)。
     #[test]
     fn turn_meter_is_disabled_for_tui() {
         let ids = tui_disabled_plugins(Vec::new(), &[]);

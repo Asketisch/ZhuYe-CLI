@@ -282,17 +282,33 @@ class _Handler(BaseHTTPRequestHandler):
             return
         last_user = ""
         for m in reversed(req.get("messages", [])):
-            if m.get("role") == "user":
-                c = m.get("content")
-                if isinstance(c, str):
-                    last_user = c
-                elif isinstance(c, list):
-                    for blk in c:
-                        if isinstance(blk, dict) and blk.get("type") == "text":
-                            last_user = blk.get("text", "")
-                            break
-                if last_user:
-                    break
+            if m.get("role") != "user":
+                continue
+            blocks = []
+            c = m.get("content")
+            if isinstance(c, str):
+                blocks = [c]
+            elif isinstance(c, list):
+                blocks = [
+                    blk.get("text", "")
+                    for blk in c
+                    if isinstance(blk, dict) and blk.get("type") == "text"
+                ]
+            # 引擎在请求尾部追加的临时提醒(turn-meter / M4 ephemeral)是独立的
+            # user `<system-reminder>` 消息(指针 62ddd352 / v0.1.21 起请求级注入;
+            # 此前 turn-meter 逐迭代持久化一条)。按 last-user 路由的测试网关必须
+            # 跳过它们(上游 zhuye-core AGENTS 契约),否则「最后一条用户输入」
+            # 语义被提醒段占据,H4/H7 的 `MOCK REPLY: <用户输入>` 断言失真。
+            non_empty = [b for b in blocks if b.strip()]
+            if non_empty and all(b.strip().startswith("<system-reminder>") for b in non_empty):
+                with self.server.reminder_only_skips_lock:
+                    self.server.reminder_only_skips += 1
+                continue
+            if non_empty:
+                last_user = non_empty[0]
+                break
+        with self.server.request_last_user_lock:
+            self.server.request_last_users.append(last_user)
         last_user = last_user.strip().splitlines()[0][:120] if last_user.strip() else "(empty)"
         log(f"request: model={req.get('model')} last_user={last_user!r}")
 
@@ -377,6 +393,12 @@ class _Server(ThreadingHTTPServer):
         self.request_key_lock = threading.Lock()
         self.request_models: list[str] = []
         self.request_model_lock = threading.Lock()
+        # 供提醒跳过(H10)断言:每请求的路由用「最后一条真实用户输入」与
+        # 请求内被跳过的 `<system-reminder>` user 消息数。
+        self.request_last_users: list[str] = []
+        self.request_last_user_lock = threading.Lock()
+        self.reminder_only_skips = 0
+        self.reminder_only_skips_lock = threading.Lock()
         self.rate_limit_models = rate_limit_models
         self.exhausted_keys = exhausted_keys
         super().__init__(addr, _Handler)
@@ -437,6 +459,16 @@ class MockAnthropicServer:
         """返回请求模型到达序列,供跨模型降级测试断言真实切换。"""
         with self._httpd.request_model_lock:
             return list(self._httpd.request_models)
+
+    def recorded_last_users(self) -> list[str]:
+        """返回每请求「最后一条真实用户输入」(已跳过提醒段),供 H10 断言。"""
+        with self._httpd.request_last_user_lock:
+            return list(self._httpd.request_last_users)
+
+    def reminder_skips(self) -> int:
+        """返回请求内被跳过的提醒段 user 消息总数,供 H10 断言提醒真的上 wire。"""
+        with self._httpd.reminder_only_skips_lock:
+            return self._httpd.reminder_only_skips
 
 
 def serve_standalone():

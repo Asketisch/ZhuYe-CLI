@@ -471,3 +471,55 @@ def test_http_model_routing_plugin_tiers_and_disable_gate(sandbox, monkeypatch) 
             )
     finally:
         _stop_server(server)
+
+
+def test_http_turn_meter_reminder_does_not_shadow_last_user(sandbox, monkeypatch) -> None:
+    """H10 显式启用 turn-meter 后,提醒段不抢占「最后一条用户输入」(指针 62ddd352)。
+
+    引擎 v0.1.21 起 `DynamicReminder`(turn-meter 计量行)改为**请求级**尾部注入:
+    作为独立的 user `<system-reminder>` 消息追加,不写历史、不落 rollout(此前
+    逐迭代持久化一条会让长工具回路上下文膨胀)。按 last-user 路由的测试网关
+    (上游 zhuye-core AGENTS 契约)必须跳过这类提醒段;同时落盘会话不得含提醒段。
+    """
+    server = MockAnthropicServer(port=0)
+    try:
+        (sandbox.home / ".zhuye" / "config.toml").write_text(
+            "[active]\n"
+            'provider = "anthropic"\n'
+            "[anthropic]\n"
+            f'base_url = "{server.base_url}"\n'
+            'model = "mock-claude"\n'
+            "[[anthropic.credentials]]\n"
+            'label = "primary"\n'
+            'api_key = "sk-turnmeter"\n'
+            f'base_url = "{server.base_url}"\n'
+            "weight = 100\n"
+            "\n"
+            "[plugins]\n"
+            'enabled_plugins = ["turn-meter"]\n'
+        )
+        monkeypatch.delenv("ZHUYE_MODEL", raising=False)
+        with TuiSession(sandbox) as s:
+            s.wait_boot(timeout=30)
+            s.type_text("H10_TURN_PROBE")
+            s.key("enter")
+            txt = s.wait_text("MOCK REPLY: H10_TURN_PROBE", timeout=40)
+            assert "MOCK REPLY: H10_TURN_PROBE" in txt, (
+                f"提醒段不得抢占 last-user 回显:\n{txt[-600:]}"
+            )
+            assert not s.has_panic()
+        # 请求面:每个请求都按真实输入路由(一次提交会多次调用模型);
+        # turn-meter 提醒确实到达 wire 且被网关跳过(show_always 默认开,
+        # 每次 pre_loop 都产出计量行,注入是确定性的)。
+        recorded = server.recorded_last_users()
+        assert recorded and all(u == "H10_TURN_PROBE" for u in recorded), (
+            f"每个请求的 last_user 都应是真实输入:{recorded}"
+        )
+        assert server.reminder_skips() >= 1, "turn-meter 提醒应到达请求并被网关跳过"
+        # 落盘面:请求级提醒不入盘 —— 会话 JSONL 不得出现 plugin-reminders 段。
+        sessions_dir = sandbox.home / ".zhuye" / "sessions"
+        for path in sessions_dir.rglob("*.jsonl"):
+            body = path.read_text(encoding="utf-8", errors="replace")
+            assert "plugin-reminders" not in body, f"提醒段不应落盘: {path}"
+    finally:
+        _stop_server(server)

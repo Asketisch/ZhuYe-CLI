@@ -184,6 +184,11 @@ pretty_assertions = "1"
 vt100 = "0.15"
 # 属性测试(验证增强计划 P2):ANSI 解析 / 文本截断 / JSON 紧凑化的不变量。
 proptest = { workspace = true }
+# C23/Release 下载链路单测:本地 mock HTTP(wiremock,与引擎 zhuye-plugin 测试同款)
+# + 现场打插件归档(tar+flate2,主依赖不引入,仅测试面)。
+wiremock = { workspace = true }
+tar      = { workspace = true }
+flate2   = { workspace = true }
 
 # IDE 上下文命名管道客户端(ide_context/windows_pipe.rs)专用。
 # 特征面与该文件头部的 use 一一对应,新增 import 时同步补特征。

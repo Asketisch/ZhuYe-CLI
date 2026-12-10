@@ -29,7 +29,7 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
 | `cli/mcp.rs` | `mcp` 子命令:add / remove / ls / status / registry / test / auth |
 | `cli/models.rs` | `models` 子命令:列出与检查可用模型目录 |
 | `cli/pipeline.rs` | `pipeline` 子命令:run / team(DAG 多阶段流水线) |
-| `cli/plugin/{mod,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(install/ls/show/enable/disable/uninstall/marketplace) |
+| `cli/plugin/{mod,release,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(install/ls/show/enable/disable/uninstall/marketplace;install 自指针 62ddd352 起经引擎 `install_local` 支持 `.tar.gz`/`.tgz` 归档直装,`.zip` 显式拒绝;**裸名 = Release 平台下载** —— `release.rs` 内嵌 submodule `plugins/catalog.toml` SSOT,按本机 target triple 从 GitHub Release 下载对应 `.tar.gz`,sha256 fail-closed 校验后交给 `install_local`,`ZHUYE_PLUGIN_RELEASE_API` 可整体覆盖清单端点,行为锚点 C23)。**校验和载体随上游发布流水线而异**(指针 e10ad34e 对真实 Release 核对):主 `v*` Release(`release.yml`)把逐资产 `.sha256` 合并为一份 `SHA256SUMS.txt` 后删除,附件里**没有** sidecar;逐资产 sidecar 只见于 `plugin-<name>-v*` 独立 Release。`expected_checksum` 聚合清单优先(**存在即权威**,缺条目不降级去猜 sidecar)、sidecar 回退、皆无即 fail-closed,且先于归档下载解析(缺载体不浪费流量);上游改校验载体布局时同步这里与 C23 的三种 mock 布局(main / standalone / none) |
 | `cli/secrets.rs` | `secrets` 子命令:set / list / delete(走 `zhuye_secrets`) |
 | `cli/task.rs` | `task` 与 `task team` CRUD(`TaskManager` + 团队同步) |
 | `cli/update.rs` | `update` 自更新检查与执行 |

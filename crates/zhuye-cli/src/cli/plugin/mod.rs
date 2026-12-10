@@ -1,6 +1,7 @@
 //! `zhuye-cli plugin ...` —— 安装 / 列出 / 查看 / 启停 / 卸载插件与 marketplace。
 
 pub mod marketplace;
+pub mod release;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -33,6 +34,16 @@ fn marketplaces_path() -> anyhow::Result<std::path::PathBuf> {
 }
 
 /// 从本地路径安装插件，或按 `<plugin>@<marketplace>` 从已知 marketplace 安装。
+///
+/// 本地路径可以是插件目录,也可以是 `.tar.gz`/`.tgz` 独立插件归档(指针
+/// 62ddd352 / v0.1.21 起,引擎 `PluginManager::install_local` 安全解包:防
+/// zip-slip / 拒绝软硬链接 / 恢复 `bin/` 可执行位,归档内定位唯一插件根目录);
+/// `.zip` 显式拒绝并提示改用 `.tar.gz` 直装。归档直装行为锚点见 C22。
+///
+/// **裸名 = Release 平台下载**(`cli/plugin/release.rs`):不含路径分隔符、
+/// 不含 `@`、非归档后缀且本地不存在同名路径的输入,按本机 target triple 从
+/// GitHub Release 下载对应 `.tar.gz`(sha256 fail-closed 校验)后交给
+/// `install_local` 直装,行为锚点见 C23。
 pub async fn install(path: &Path, scope: PluginScope) -> anyhow::Result<()> {
     let root = plugins_root()?;
     let mut mgr = PluginManager::load(&root)?;
@@ -62,6 +73,15 @@ pub async fn install(path: &Path, scope: PluginScope) -> anyhow::Result<()> {
             bail!("plugin install completed with errors");
         }
         return Ok(());
+    }
+
+    // 裸名 = Release 平台下载(本地同名路径/归档语义优先,存在即走下方 install_local)。
+    let bare_name = !raw.contains('/')
+        && !raw.contains('\\')
+        && !raw.ends_with(".tar.gz")
+        && !raw.ends_with(".tgz");
+    if bare_name && !path.exists() {
+        return release::install_from_release(&raw, scope).await;
     }
 
     let (id, entry) = mgr
