@@ -79,6 +79,20 @@ jobs:
               ps -eo pid,ppid,stat,etime,command | \
                 grep -E 'zhuye-cli|pytest' | grep -v grep || true
 
+              # 挂死期间抓原生栈:定位到底卡在哪个 await。
+              # (只抓一次,取 tick #3 —— 此时按观测已过模型调用、仍在挂。)
+              PID=$(pgrep -n zhuye-cli 2>/dev/null || true)
+              if [ -n "${PID:-}" ] && [ "$i" = "3" ]; then
+                echo "--- sample zhuye-cli pid=$PID ---"
+                sample "$PID" 3 -file "/tmp/diag/sample_hang.txt" >/dev/null 2>&1 || true
+                echo "--- lsof ---"
+                lsof -p "$PID" 2>/dev/null | head -40 || true
+                echo "--- 全部子进程(不止 grep 匹配) ---"
+                pgrep -P "$PID" 2>/dev/null | while read -r c; do
+                  ps -o pid,ppid,stat,etime,command -p "$c" 2>/dev/null || true
+                done
+              fi
+
               # 应用自己的日志是引擎事件流的唯一可读记录 ——
               # 回合「发了什么、没发什么」在这里一目了然。
               BASE=$(ls -dt /var/folders/*/*/T/zhuye-cli-test-* 2>/dev/null | head -1 || true)
