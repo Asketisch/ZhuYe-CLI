@@ -46,14 +46,16 @@ jobs:
           ISO_CWD="$(mktemp -d)"
           echo "### isolated HOME=$ISO_HOME CWD=$ISO_CWD ###"
 
+          # 注意:GitHub Actions 默认以 `bash -e` 跑脚本,子命令非零退出即中断整个
+          # step —— 这里所有可能非零的调用都必须显式 `|| true` 兜住,否则探针
+          # 自己先崩(上一轮就是被 git 的 128 打断,什么都没测到)。
           run_probe() {
             local label="$1"; shift
-            local start end rc
+            local start end rc pid waited
             start=$(date +%s)
             "$@" >/dev/null 2>&1 &
-            local pid=$!
-            # 最多等 20s,超时即判定「挂死」并杀掉
-            local waited=0
+            pid=$!
+            waited=0
             while kill -0 "$pid" 2>/dev/null; do
               sleep 1
               waited=$((waited+1))
@@ -65,11 +67,10 @@ jobs:
                 return 0
               fi
             done
-            wait "$pid" 2>/dev/null
-            rc=$?
+            rc=0
+            wait "$pid" 2>/dev/null || rc=$?
             end=$(date +%s)
             echo "  [ok] $label 耗时 $((end-start))s rc=$rc"
-            echo "$label ok ${end}s rc=$rc"
           }
 
           echo "### 1) git 在隔离 HOME + 非仓库 cwd 下的行为 ###"
@@ -149,6 +150,27 @@ jobs:
                 sample "$PID" 2 -file "/tmp/diag/sample_$i.txt" >/dev/null 2>&1 || true
                 echo "--- lsof of zhuye-cli (child fds) ---"
                 lsof -p "$PID" 2>/dev/null | head -40 || true
+                # 应用自己的日志:引擎/TUI 侧事件流的唯一可读记录 ——
+                # 回合「发了什么、没发什么」在这里一目了然。
+                echo "--- app log (tui-*.log) tail ---"
+                LOG=$(ls -t /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/logs/tui-*.log 2>/dev/null | head -1 || true)
+                if [ -n "${LOG:-}" ]; then
+                  echo "log=$LOG"
+                  tail -80 "$LOG" || true
+                  cp "$LOG" "/tmp/diag/app_log_$i.txt" 2>/dev/null || true
+                else
+                  echo "(no app log found)"
+                  ls -la /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/logs/ 2>/dev/null || true
+                fi
+                # 会话 JSONL:回合是否落盘、落了几条。
+                echo "--- session jsonl tail ---"
+                SESS=$(ls -t /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/sessions/*/*/*/*.jsonl 2>/dev/null | head -1 || true)
+                if [ -n "${SESS:-}" ]; then
+                  tail -10 "$SESS" || true
+                  cp "$SESS" "/tmp/diag/session_$i.jsonl" 2>/dev/null || true
+                else
+                  echo "(no session file)"
+                fi
               else
                 echo "(no zhuye-cli process yet)"
               fi
@@ -158,6 +180,19 @@ jobs:
           wait "$PY" || true
           echo "### pytest log ###"
           tail -60 /tmp/diag/pytest.log || true
+          echo "### 收集全局 app 日志 / 会话 / model-io ###"
+          # 测试结束、临时目录被清理前未必抓得到 —— 这里再扫一次全盘。
+          find /var/folders -path '*zhuye-cli-test-*' \( -name '*.log' -o -name '*.jsonl' \) 2>/dev/null | head -40 || true
+          for f in $(find /var/folders -path '*zhuye-cli-test-*' -name 'tui-*.log' 2>/dev/null | head -3); do
+            echo "=== $f ==="
+            tail -120 "$f" || true
+            cp "$f" "/tmp/diag/final_app_log.txt" 2>/dev/null || true
+          done
+          for f in $(find /var/folders -path '*zhuye-cli-test-*' -name '*.jsonl' 2>/dev/null | head -6); do
+            echo "=== $f ==="
+            tail -20 "$f" || true
+            cp "$f" "/tmp/diag/final_$(basename "$f")" 2>/dev/null || true
+          done
           echo "### samples present ###"
           ls -la /tmp/diag/ || true
 
