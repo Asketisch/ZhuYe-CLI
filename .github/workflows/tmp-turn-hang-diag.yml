@@ -1,107 +1,34 @@
-# 临时诊断:定位 macOS runner 上「回合收尾」挂死的具体阻塞点。
+# 临时诊断:定位 macOS 15.8.3 runner 上「回合收尾」事件不触发的根因。
 #
-# 背景(2026-12-11):macos-15-intel runner 镜像 20261207.0896 上,
-# 功能覆盖层 15 个用例稳定失败(回合永不结束 / spinner 不消失);
-# 同代码在旧镜像 20260824.0482 全绿;本地 macOS 与 ubuntu/windows 全绿。
+# 背景(2026-12-11):macos-15-intel runner 在镜像 20261207.0896(macOS 15.8.3)
+# 上,功能覆盖层 15 个用例稳定失败(回合永不结束 / spinner 不消失);
+# 同代码在镜像 20260824.0482(macOS 15.7.9)全绿;本地 macOS 与 ubuntu/windows 全绿。
+# 已用 `sample` 抓到:失败时进程**完全 idle**(所有线程在 kevent/cond_wait),
+# 无子进程 —— 不是 git/沙箱卡住,是「该唤醒的那条路径没被唤醒」。
 #
-# 本 workflow 分两个 job:
-#   probe-subproc: 廉价探针 —— 在失败镜像上给 git / rustc / 子进程 spawn
-#                   计时,先排除「某个外部命令在新宿主机上挂死」。
-#   probe-hang:    昂贵探针 —— 起真 TUI,复现挂死后用 macOS `sample`
-#                   抓原生栈,定位到底卡在哪个 syscall / 哪个线程。
+# 本 workflow 在**指定镜像**上跑,并抓:
+#   1. 应用自己的日志 ~/.zhuye/logs/tui-*.log(引擎事件流的可读记录)
+#   2. 会话 JSONL(回合是否落盘)
+#   3. model-io 轨迹(模型请求/响应是否完成)
+#   4. 失败时再抓一次 `sample` 原生栈
 #
-# 用完即删(与 tmp-runner-probe.yml 同性质)。
+# 镜像通过 workflow_dispatch 的 inputs 切换,便于同代码在两镜像上 A/B。
 
 name: tmp-turn-hang-diag
 
 on:
   workflow_dispatch:
+    inputs:
+      image:
+        description: "runner image(20261207.0896=macOS15.8.3 失败;20260824.0482=macOS15.7.9 通过)"
+        default: "20261207.0896"
 
 permissions:
   contents: read
 
 jobs:
-  probe-subproc:
-    name: probe subproc (macos-15-intel)
-    runs-on: macos-15-intel
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Probe subprocess timings
-        run: |
-          set -u
-          echo "### runner image / os ###"
-          sw_vers || true
-          uname -a || true
-          git --version || true
-          rustc --version || true
-
-          ISO_HOME="$(mktemp -d)"
-          ISO_CWD="$(mktemp -d)"
-          echo "### isolated HOME=$ISO_HOME CWD=$ISO_CWD ###"
-
-          # 注意:GitHub Actions 默认以 `bash -e` 跑脚本,子命令非零退出即中断整个
-          # step —— 这里所有可能非零的调用都必须显式 `|| true` 兜住,否则探针
-          # 自己先崩(上一轮就是被 git 的 128 打断,什么都没测到)。
-          run_probe() {
-            local label="$1"; shift
-            local start end rc pid waited
-            start=$(date +%s)
-            "$@" >/dev/null 2>&1 &
-            pid=$!
-            waited=0
-            while kill -0 "$pid" 2>/dev/null; do
-              sleep 1
-              waited=$((waited+1))
-              if [ "$waited" -ge 20 ]; then
-                echo "  [HANG] $label 超过 20s 未退出 —— 杀掉"
-                kill -9 "$pid" 2>/dev/null || true
-                wait "$pid" 2>/dev/null || true
-                echo "$label HANG(>20s)"
-                return 0
-              fi
-            done
-            rc=0
-            wait "$pid" 2>/dev/null || rc=$?
-            end=$(date +%s)
-            echo "  [ok] $label 耗时 $((end-start))s rc=$rc"
-          }
-
-          echo "### 1) git 在隔离 HOME + 非仓库 cwd 下的行为 ###"
-          export HOME="$ISO_HOME"
-          cd "$ISO_CWD"
-          run_probe "git status --porcelain=v1 -z" git status --porcelain=v1 -z
-          run_probe "git diff --numstat HEAD" git diff --numstat HEAD
-          run_probe "git rev-parse --short --quiet HEAD" git rev-parse --short --quiet HEAD
-          run_probe "git --version" git --version
-
-          echo "### 2) rustc / cargo ###"
-          run_probe "rustc --version" rustc --version
-
-          echo "### 3) 通用子进程 spawn ###"
-          run_probe "/bin/echo hello" /bin/echo hello
-          run_probe "/bin/sh -c true" /bin/sh -c true
-
-          echo "### 4) 进程树快照 ###"
-          ps -eo pid,ppid,stat,wchan,etime,command | head -40 || true
-
-      - name: Upload probe summary
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: subproc-probe
-          path: |
-            /tmp/diag/*.txt
-          if-no-files-found: ignore
-
-  probe-hang:
-    name: probe hang (macos-15-intel)
+  probe:
+    name: probe (macos-15-intel)
     runs-on: macos-15-intel
     steps:
       - name: Checkout (with submodules)
@@ -128,78 +55,84 @@ jobs:
       - name: Build release binary
         run: cargo build --release -p zhuye-cli --locked
 
-      - name: Reproduce hang and sample stacks
+      - name: Reproduce and capture app-side evidence
         run: |
           set -u
           mkdir -p /tmp/diag
+          echo "### runner ###" > /tmp/diag/runner.txt
+          sw_vers >> /tmp/diag/runner.txt 2>&1 || true
+          uname -a >> /tmp/diag/runner.txt 2>&1 || true
+          git --version >> /tmp/diag/runner.txt 2>&1 || true
+          rustc --version >> /tmp/diag/runner.txt 2>&1 || true
+
           cd tests/functional
           ( python3 -m pytest test_turn.py::test_agent_reply_uses_marker_prefix \
                       -q --tb=short > /tmp/diag/pytest.log 2>&1 ; echo "pytest rc=$?" > /tmp/diag/pytest.rc ) &
           PY=$!
 
-          for i in $(seq 1 12); do
+          # 每 5s 抓一次「应用侧证据」:应用日志 / 会话 / model-io / 进程树。
+          for i in $(seq 1 10); do
             sleep 5
             {
-              echo "===== sample #$i $(date -u +%H:%M:%S) ====="
-              echo "--- ps tree (zhuye-cli / git / rustc) ---"
-              ps -eo pid,ppid,stat,wchan,etime,command | \
-                grep -E 'zhuye-cli|git|rustc|pytest|python' | grep -v grep || true
-              PID=$(pgrep -n zhuye-cli 2>/dev/null || true)
-              if [ -n "${PID:-}" ]; then
-                echo "--- macOS sample of zhuye-cli pid=$PID ---"
-                sample "$PID" 2 -file "/tmp/diag/sample_$i.txt" >/dev/null 2>&1 || true
-                echo "--- lsof of zhuye-cli (child fds) ---"
-                lsof -p "$PID" 2>/dev/null | head -40 || true
-                # 应用自己的日志:引擎/TUI 侧事件流的唯一可读记录 ——
-                # 回合「发了什么、没发什么」在这里一目了然。
-                echo "--- app log (tui-*.log) tail ---"
-                LOG=$(ls -t /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/logs/tui-*.log 2>/dev/null | head -1 || true)
-                if [ -n "${LOG:-}" ]; then
-                  echo "log=$LOG"
-                  tail -80 "$LOG" || true
-                  cp "$LOG" "/tmp/diag/app_log_$i.txt" 2>/dev/null || true
-                else
-                  echo "(no app log found)"
-                  ls -la /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/logs/ 2>/dev/null || true
-                fi
-                # 会话 JSONL:回合是否落盘、落了几条。
-                echo "--- session jsonl tail ---"
-                SESS=$(ls -t /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/sessions/*/*/*/*.jsonl 2>/dev/null | head -1 || true)
-                if [ -n "${SESS:-}" ]; then
-                  tail -10 "$SESS" || true
-                  cp "$SESS" "/tmp/diag/session_$i.jsonl" 2>/dev/null || true
-                else
-                  echo "(no session file)"
-                fi
+              echo "===== tick #$i $(date -u +%H:%M:%S) ====="
+              echo "--- ps ---"
+              ps -eo pid,ppid,stat,etime,command | \
+                grep -E 'zhuye-cli|pytest' | grep -v grep || true
+
+              # 应用自己的日志是引擎事件流的唯一可读记录 ——
+              # 回合「发了什么、没发什么」在这里一目了然。
+              BASE=$(ls -dt /var/folders/*/*/T/zhuye-cli-test-* 2>/dev/null | head -1 || true)
+              if [ -n "${BASE:-}" ]; then
+                echo "--- base=$BASE ---"
+                for f in "$BASE"/home/.zhuye/logs/tui-*.log; do
+                  [ -f "$f" ] || continue
+                  echo "--- app log: $f ---"
+                  cat "$f"
+                  cp "$f" "/tmp/diag/app_log_$i.txt" 2>/dev/null || true
+                done
+                for f in "$BASE"/home/.zhuye/sessions/*/*/*/*.jsonl; do
+                  [ -f "$f" ] || continue
+                  echo "--- session: $f ---"
+                  cat "$f"
+                  cp "$f" "/tmp/diag/session_$i.jsonl" 2>/dev/null || true
+                done
+                for f in "$BASE"/home/.zhuye/traces/model-io/*.jsonl; do
+                  [ -f "$f" ] || continue
+                  echo "--- model-io: $f ---"
+                  cat "$f"
+                  cp "$f" "/tmp/diag/model_io_$i.jsonl" 2>/dev/null || true
+                done
+                for f in "$BASE"/home/.zhuye/traces/log/*.jsonl; do
+                  [ -f "$f" ] || continue
+                  echo "--- traces/log: $f ---"
+                  cat "$f"
+                  cp "$f" "/tmp/diag/traces_$i.jsonl" 2>/dev/null || true
+                done
               else
-                echo "(no zhuye-cli process yet)"
+                echo "(no sandbox base yet)"
               fi
             } > "/tmp/diag/tick_$i.txt" 2>&1
           done
 
           wait "$PY" || true
+
+          # 失败时进程可能还在,再抓一次原生栈。
+          PID=$(pgrep -n zhuye-cli 2>/dev/null || true)
+          if [ -n "${PID:-}" ]; then
+            sample "$PID" 3 -file "/tmp/diag/sample_final.txt" >/dev/null 2>&1 || true
+          fi
+
+          echo "### pytest rc ###"
+          cat /tmp/diag/pytest.rc || true
           echo "### pytest log ###"
-          tail -60 /tmp/diag/pytest.log || true
-          echo "### 收集全局 app 日志 / 会话 / model-io ###"
-          # 测试结束、临时目录被清理前未必抓得到 —— 这里再扫一次全盘。
-          find /var/folders -path '*zhuye-cli-test-*' \( -name '*.log' -o -name '*.jsonl' \) 2>/dev/null | head -40 || true
-          for f in $(find /var/folders -path '*zhuye-cli-test-*' -name 'tui-*.log' 2>/dev/null | head -3); do
-            echo "=== $f ==="
-            tail -120 "$f" || true
-            cp "$f" "/tmp/diag/final_app_log.txt" 2>/dev/null || true
-          done
-          for f in $(find /var/folders -path '*zhuye-cli-test-*' -name '*.jsonl' 2>/dev/null | head -6); do
-            echo "=== $f ==="
-            tail -20 "$f" || true
-            cp "$f" "/tmp/diag/final_$(basename "$f")" 2>/dev/null || true
-          done
-          echo "### samples present ###"
+          tail -40 /tmp/diag/pytest.log || true
+          echo "### files ###"
           ls -la /tmp/diag/ || true
 
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hang-diag
+          name: hang-diag-${{ github.run_id }}
           path: /tmp/diag
           if-no-files-found: ignore
