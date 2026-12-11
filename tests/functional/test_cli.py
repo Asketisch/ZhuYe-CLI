@@ -845,3 +845,86 @@ def test_plugin_install_bare_name_downloads_platform_release(sandbox) -> None:
         assert "kms@inline" not in r_after.stdout, "卸载后不应再列出插件"
     finally:
         server.stop()
+
+
+def test_plugin_install_bare_name_rejects_local_build_plugins(sandbox) -> None:
+    """C24 裸名拒绝 `binary-local` 插件(指针 b8b12892:新增 `code-search`)。
+
+    上游 catalog 把 `code-search` 登记为 `kind = "binary-local"`(与 `browser`
+    同类,只出 `scripts/build_code_search_plugin.sh` 构建脚本、不产出 Release
+    资产)。裸名路径只看 `kind == "binary-release"`,因此必须在**触网之前**本地
+    拒绝并给出目录安装指引 —— 若按目录名误判成分发型,会打到
+    `releases/latest` 找一个永不存在的资产,报成「平台缺失」这种误导性错误。
+
+    断言不依赖网络:即便注入 `ZHUYE_PLUGIN_RELEASE_API` 指向必然连不上的
+    地址,错误也必须是 catalog 本地校验的文案,而不是 HTTP 失败。
+    """
+    r = run_cli(
+        sandbox,
+        "plugin",
+        "install",
+        "code-search",
+        env={"ZHUYE_PLUGIN_RELEASE_API": "http://127.0.0.1:1/releases/latest"},
+    )
+    assert r.returncode != 0, f"binary-local 裸名应被拒:{r.stdout}"
+    msg = r.stderr + r.stdout
+    assert "code-search" in msg, f"错误应点名被拒插件:{msg}"
+    assert "不是随 Release 独立分发的插件" in msg, f"应是 catalog 本地拒绝:{msg}"
+    assert "目录安装" in msg, f"错误应给出目录安装指引:{msg}"
+    # 可用名单仍只含分发型 —— 本地构建插件不得混进去误导用户。
+    assert "kms" in msg and "memory-distill" in msg, f"错误应列出可用插件:{msg}"
+    assert "code-search" not in msg.split("可用:")[-1], (
+        f"可用名单不应含 binary-local:{msg}"
+    )
+    # 拒装不留半装态。
+    r_ls = run_cli(sandbox, "plugin", "list")
+    assert "code-search" not in r_ls.stdout, f"拒绝后不得出现已装记录:{r_ls.stdout}"
+
+    # 同口径对照:browser 一直就是 binary-local,行为不得因新增条目而漂移。
+    r_browser = run_cli(
+        sandbox,
+        "plugin",
+        "install",
+        "browser",
+        env={"ZHUYE_PLUGIN_RELEASE_API": "http://127.0.0.1:1/releases/latest"},
+    )
+    assert r_browser.returncode != 0, f"browser 裸名应被拒:{r_browser.stdout}"
+    assert "不是随 Release 独立分发的插件" in (r_browser.stderr + r_browser.stdout), (
+        f"browser 应同样走 catalog 本地拒绝:{r_browser.stderr}"
+    )
+
+
+def test_plugin_install_code_search_from_directory(sandbox) -> None:
+    """C25 `code-search` 的目录安装路径可用(指针 b8b12892)。
+
+    裸名被拒(C24)不等于装不上:上游 `plugins/code-search` 是完整插件目录
+    (plugin.toml + `.mcp.json` + commands + skills),`plugin install <dir>` 走引擎
+    `install_local` 必须成功并可启用。这是新插件在本仓**唯一**的可安装形态 ——
+    上游不发布它的 Release 资产。
+
+    不起 MCP server(插件的 `.mcp.json` 指向需先构建的 shim 二进制),只断言
+    headless 安装 / 列举 / 启用 / 卸载的落盘与输出契约。
+    """
+    plugin_dir = Path(__file__).resolve().parents[2] / "zhuye-agent" / "plugins" / "code-search"
+    if not plugin_dir.is_dir():
+        pytest.skip("submodule 的 plugins/code-search 目录不存在")
+
+    r = run_cli(sandbox, "plugin", "install", str(plugin_dir))
+    assert r.returncode == 0, f"目录安装应成功:rc={r.returncode}: {r.stdout}{r.stderr}"
+    assert "installed code-search@inline" in r.stdout, f"应输出安装结果:{r.stdout}"
+
+    r_ls = run_cli(sandbox, "plugin", "list")
+    assert r_ls.returncode == 0
+    assert "code-search@inline" in r_ls.stdout, f"列表应含新插件:{r_ls.stdout}"
+
+    r_en = run_cli(sandbox, "plugin", "enable", "code-search@inline")
+    assert r_en.returncode == 0, f"启用应成功:rc={r_en.returncode}: {r_en.stderr}"
+    assert "enabled code-search@inline" in r_en.stdout, f"应回显启用结果:{r_en.stdout}"
+    # 启用态写进隔离 HOME 的 config.toml(不污染真实 ~/.zhuye)。
+    cfg = (sandbox.home / ".zhuye" / "config.toml").read_text(encoding="utf-8")
+    assert "code-search" in cfg, f"启用应写入 config.toml:{cfg}"
+
+    r_rm = run_cli(sandbox, "plugin", "uninstall", "code-search@inline", "-y")
+    assert r_rm.returncode == 0, f"卸载应成功:rc={r_rm.returncode}: {r_rm.stderr}"
+    r_after = run_cli(sandbox, "plugin", "list")
+    assert "code-search@inline" not in r_after.stdout, "卸载后不应再列出插件"

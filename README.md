@@ -81,6 +81,7 @@ zhuye-cli plugin enable kms@inline    # 启用(写入 ~/.zhuye/config.toml),随 
 6 平台 = macOS `arm64` / `x86_64`、Linux `x86_64` / `arm64`、Windows `x86_64` / `arm64`。
 
 - 也可手动下载 `.tar.gz` 后执行 `zhuye-cli plugin install <archive>.tar.gz` 直装;Windows `.zip` 需先解压再安装目录。
+- **本地构建插件**(`browser`、`code-search`)不随 Release 发布资产,裸名安装会被明确拒绝并列出可用名单;它们需先在 ZhuYe 仓库用对应构建脚本产出二进制,再按目录安装:`zhuye-cli plugin install <ZhuYe>/plugins/code-search` → `zhuye-cli plugin enable code-search@inline`。
 - 插件清单与平台矩阵以 ZhuYe 仓库的 [`plugins/catalog.toml`](https://github.com/Asketisch/ZhuYe/blob/main/plugins/catalog.toml) 为准,全部平台下载直链见 ZhuYe README「预编译插件与扩展」。
 
 ## 仓库关系

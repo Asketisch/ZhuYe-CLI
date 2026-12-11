@@ -79,6 +79,7 @@ zhuye-cli plugin enable kms@inline    # enable (writes ~/.zhuye/config.toml); lo
 6 platforms = macOS `arm64` / `x86_64`, Linux `x86_64` / `arm64`, Windows `x86_64` / `arm64`.
 
 - You can also download the `.tar.gz` manually and install it with `zhuye-cli plugin install <archive>.tar.gz`; extract Windows `.zip` archives before installing the directory.
+- **Locally built plugins** (`browser`, `code-search`) ship no Release assets, so a bare name is rejected outright with the list of available names; build their binaries in the ZhuYe repo first, then install by directory: `zhuye-cli plugin install <ZhuYe>/plugins/code-search` → `zhuye-cli plugin enable code-search@inline`.
 - The plugin list and platform matrix follow ZhuYe's [`plugins/catalog.toml`](https://github.com/Asketisch/ZhuYe/blob/main/plugins/catalog.toml); direct download links for every platform are in the ZhuYe README under “Prebuilt Plugins & Extensions”.
 
 ## Repository Layout

@@ -5,6 +5,9 @@
 //! - 仅 `kind = "binary-release"` 的插件可走此路径(kms / shell / git-tools /
 //!   computer-use / memory-distill);`gated` / `runtime-plugin` / `example` /
 //!   `binary-local` 不随 Release 发布资产,裸名安装会被拒并列出可用名单。
+//!   `binary-local` 一侧(如 `browser` / `code-search`,后者自指针 `b8b12892`
+//!   起登记进 catalog)只能按目录 / 归档安装,上游 `scripts/package_plugin.sh`
+//!   不为它们产出 Release 资产 —— 判定只看 `kind`,不猜目录名。
 //! - 资产命名(上游 `scripts/package_plugin.sh`):
 //!   `zhuye-plugin-<name>-<version>-<target-triple>.tar.gz`;Windows 目标另有
 //!   `.zip` 但引擎拒绝 zip,本路径恒取 `.tar.gz`。
@@ -499,9 +502,12 @@ mod tests {
                 "catalog 缺少 {expected}: {names:?}"
             );
         }
-        // 非分发型不得混入:browser 本地构建 / plugin-demo 示例 / gated 门控 / runtime-plugin。
+        // 非分发型不得混入:browser / code-search 本地构建 / plugin-demo 示例 /
+        // gated 门控 / runtime-plugin。code-search 自指针 b8b12892 起登记进
+        // catalog(`kind = "binary-local"`),必须与 browser 同口径被裸名拒绝。
         for excluded in [
             "browser",
+            "code-search",
             "plugin-demo",
             "web-search",
             "notebook",

@@ -50,7 +50,7 @@
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
 | 对话轮次 / 流式 / 工具 / 统计 / 后台任务 / 回合交付物 | T1–T21(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`;T21 `WorkspaceChanges` 回合交付物摘要,指针 2e903947) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
-| headless CLI 语义 | C1–C23(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 `.tar.gz` 归档直装 + `.zip` 拒绝,指针 62ddd352;C23 裸名 Release 平台下载 + sha256 fail-closed) | cli_core + cli_modules(23 组子命令参数面) | — |
+| headless CLI 语义 | C1–C25(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 `.tar.gz` 归档直装 + `.zip` 拒绝,指针 62ddd352;C23 裸名 Release 平台下载 + sha256 fail-closed;C24/C25 `binary-local` 裸名拒绝与 `code-search` 目录安装,指针 b8b12892) | cli_core + cli_modules(23 组子命令参数面) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
 | 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入 / AGENTS.md / 自定义命令) | W1–W19(W17 preference 注入循环;W18 `AGENTS.md`;W19 `.zhuye/commands`) | — | — |
@@ -69,6 +69,7 @@
 | TUI 滚动区兼容 + live 区上限 + turn-meter 禁用(指针 `2e903947` 连带修复):① ratatui `scroll_region_up/down` 发 `CSI S`/`CSI T`,**pyte 不支持**(其 CSI 分派表无 `SU`/`SD`)→ 同一串字节两终端行为分叉 → 视口增高时清屏把已插入 scrollback 的用户消息行清掉(「用户消息没上屏」,一度 16 例回归);改用 `CSI M`+`CSI L` 等效实现(`term/viewport.rs`);② 流式提交以换行为边界,长单行堆在 live 区 → 视口突增 → 同样顶掉用户行,超 `MAX_UNCOMMITTED_LIVE_BYTES`(256)补软换行强制提交(`adapter.rs`);③ `turn-meter` 的 DynamicReminder 段被引擎当作一条新 User 消息注入,每轮最后一条 user message 变成提醒段而非用户输入(H4/H7 断言 `MOCK REPLY: <用户输入>` 变 `MOCK REPLY: <system-reminder>`)→ TUI 侧默认禁用该内建插件(`bootstrap.rs` `tui_disabled_plugins`;用户经 `[plugins].enabled_plugins` 显式启用时不追加禁用项) | 功能层:V10 / H4 / H7(上述三处的行为锚点);Rust 单测:见上一行 | — | — |
 | 插件分发平台化 + 请求级动态提醒(指针 `e10ad34e` / v0.1.23,引擎 25 提交 = 17 提交能力批次 + 8 提交尾段(版本 bump / CI `docs-gate` 拆分 / release workflow `paths-ignore` / 文档徽章,零 `.rs` 变更);协议与 experimental 面零变更,`zhuye-config` 与 `zhuye-exec/src` 零变更(无新增装配点、无新增配置段),镜像 86 项零漂移):① `zhuye-plugin` 支持独立插件 `.tar.gz`/`.tgz` 归档直装(防 zip-slip / 拒绝软硬链接 / 恢复 `bin/` 可执行位 / 归档内定位唯一插件根)与多架构二进制探测(`${PLUGIN_TARGET}`/`${PLUGIN_PLATFORM}`/`${PLUGIN_OS}`/`${PLUGIN_ARCH}`/`${PLUGIN_EXE}` 占位符 + `bin/<target-triple>/` 优先、平台 slug 次之、扁平回退)—— 本仓 `plugin install` 经引擎 `install_local` 直接获得;② 插件托管 MCP Server 透传 `ZHUYE_PLUGIN_CONFIG_JSON` 与宿主 `ZHUYE_HOME`/`ZHUYE_MEMORY_BACKEND`/`ZHUYE_ROLLOUT_BASE`(显式声明优先)—— loader 内生效,零接线;③ privacy-masking 把 `[sanitize].marker` 纳入「已脱敏」识别(`safe_markers`,自定义标记不被二次掩码)—— 经 `zhuye_session::default_runtime_plugins` 自动生效;④ turn-meter 等 `DynamicReminder` 改**请求级**尾部注入(`AgentState::pending_plugin_reminder`,不写历史 / rollout;修掉逐迭代持久化撑爆上下文与 rapid-refill 误熔断),提示词缓存锚点跳过 `<system-reminder>` user 消息;⑤ hooks Windows 直执行解析 + ComSpec 回退;⑥ 新增 `zhuye-memory-distill` 端侧 GGUF 记忆沉淀独立插件 crate —— 按其自身 AGENTS 禁止事项**不进**本仓 `[workspace.dependencies]`(与 `zhuye-browser` 同类,不在依赖图)。本仓接线:`plugin install` 帮助文案补归档;mock 网关按上游契约跳过提醒段(新增记录通道);`turn-meter` 默认禁用决策不变(提醒仍占请求尾部 user 槽位),注释随新机制更新 | 功能层:C22(归档直装 + `.zip` 拒绝)、H10(显式启用 turn-meter 后回复仍回显真实输入 + 提醒确实上 wire 被跳过 + 提醒不入盘);Rust 单测:无新增(注释与文案级变化) | — | ✅ `cargo check --workspace --all-targets` / `make check-mirror` 86 项零漂移 |
 | 裸名 Release 平台下载安装(本仓新能力,消费上游 v0.1.21 插件分发平台化 + `plugins/catalog.toml` SSOT):`plugin install <name>` 裸名(无路径分隔符 / 无 `@` / 非归档后缀 / 本地不存在同名路径)→ 内嵌 catalog(`include_str!`)解析 binary-release 名单与平台矩阵 → 按本机 target triple(镜像引擎 `host_target_triple` 口径)挑 release 资产 `zhuye-plugin-<name>-<version>-<triple>.tar.gz` → 有界流式下载(256 MiB 闸,对齐引擎 `MAX_ARCHIVE_FILE_BYTES`)→ 下载后比对 sha256(fail-closed;**期望校验和先于归档下载解析** —— 主 `v*` Release 的聚合 `SHA256SUMS.txt` 优先且存在即权威、缺条目不降级,独立插件 Release 的逐资产 `.sha256` sidecar 回退,皆无即拒)→ 交给引擎 `install_local` 归档直装;`release_tag` 支持 latest / 热修 tag,`ZHUYE_PLUGIN_RELEASE_API` 整体覆盖清单端点,`ZHUYE_GITHUB_TOKEN` 提升 API 配额;Rust 侧 dev-deps 新增 wiremock / tar / flate2(仅测试面,主依赖零新增) | 功能层:C23(离线全链路,校验载体按上游两条发布流水线建模:主 Release 聚合清单命中且不请求 sidecar / 独立插件 Release sidecar 回退 / 重复安装 / 平台缺失 / 聚合清单条目篡改 / 无载体不下载归档 / 非分发型拒绝 / 卸载清理);CLI 参数面:cli_core `plugin install --help` 含 GitHub Release;Rust 单测:release.rs 15 项(catalog 解析 / triple 落矩阵 / pick_asset 正负例 / release_tag URL / 聚合清单精确匹配、版式容错、无效与矛盾条目拒绝 / wiremock 全链路:聚合清单真装、清单篡改、缺条目不降级、sidecar 回退真装 + AlreadyInstalled、校验失败 fail-closed 不写台账、无载体不下载归档、平台缺失报错口径) | cli_core(99 断言) | ✅ wiremock 全链路断言真落盘(`installed_plugins.json` + cache 副本);变异验证:摘掉聚合清单分支(退回只认 sidecar)即 3 项全链路单测翻红、原 8 项照常通过;对真实 v0.1.23 Release 隔离走查 `plugin install kms` 成功,校验和与 `SHA256SUMS.txt` 逐字符一致 |
+| 代码索引检索插件 `code-search`(指针 `b8b12892`,引擎 2 提交;既有 crate 零 `.rs` 变更,协议 / experimental 门控 / `zhuye-config` / `zhuye-exec/src` 全零变更,镜像 86 项零漂移):引擎新增 `crates/integrations/zhuye-code-search` shim(Remote `coidx-http-server` REST / Local 双向代理本机 `coidx-mcp-server` + 注入 `readOnlyHint` + 隐藏无 `gitserver` 的 `file_log`/`diff` + 括号包裹默认 `repo`/`branch` 过滤 / Degraded 标准 `isError` 不阻断宿主;显式 `mode`/`bin_dir` 缺失必须报错进降级态,不得静默切换;`admin_token` 仅对 `/api/admin/*` 携带且脱敏),`plugins/code-search` 登记进 catalog 且 **`kind = "binary-local"`**(与 `browser` 同类,只出构建脚本、不产出 Release 资产),`package_plugin.sh` 内置默认值且可选资产目录扩到 `commands hooks skills agents`。本仓接线:① **不进依赖图**(按上游该 crate 禁止事项,与 `zhuye-browser` / `zhuye-memory-distill` 同类;`cargo metadata` 已验证,根清单不镜像);② 裸名安装拒绝口径锚定(判定只看 `kind` 不猜目录名;补模块注释 + 单测排除名单 + C24);③ 目录安装路径锚定(C25,该插件在本仓唯一的可安装形态);④ `ui_hints` 本仓无消费面,留观不接(见 §8) | 功能层:C24(`binary-local` 裸名在触网前本地拒绝,注入必连不上的 `ZHUYE_PLUGIN_RELEASE_API` 仍报 catalog 文案而非 HTTP 失败;`browser` 同口径对照)、C25(`plugins/code-search` 目录安装 / list / enable 写隔离 config.toml / uninstall);Rust 单测:`catalog_lists_binary_release_plugins_only` 排除名单补 `code-search` | — | ✅ `make check-mirror` 86 项零漂移;`cargo check -p zhuye-cli --all-targets` / `clippy -D warnings` / `fmt` 全过 |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-deep` 清理语义、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言) | — |
 
@@ -250,6 +251,8 @@
 | C21 | `plugin install/enable/list/disable/uninstall` 全周期 | 针对 `zhuye-agent/plugins/plugin-demo`(`demo@inline`)完成离线全周期管理 |
 | C22 | `plugin install <x.tar.gz>` 归档直装 + `.zip` 拒绝(指针 `62ddd352`) | 目录打包为顶层多包一层的 `.tar.gz` 直装成功(`installed demo@inline`、list 可见、卸载后不可见);`.zip` 非零退出且文案提示改用 `.tar.gz` 直装 |
 | C23 | 裸名 `plugin install <name>` Release 平台下载 | 本地 HTTP server 顶替 Release API(`ZHUYE_PLUGIN_RELEASE_API` 注入),校验载体按上游两条发布流水线的真实布局建模:主 Release 布局(聚合 `SHA256SUMS.txt`、无 sidecar)下 6 平台同字节资产按本机 triple 命中 → `installed kms@inline` + sha256 校验通过行 + 资产名回显,且实际请求了 `SHA256SUMS.txt`、未请求任何 sidecar;独立插件 Release 布局(逐资产 sidecar、无聚合清单)→ `installed shell@inline` 且实际请求了 sidecar;重复安装透传 `已安装` 非零退出;assets 只挂他插件 → 报「没有适配」并列出已提供归档(宿主无关);聚合清单条目篡改 → `sha256 校验失败` 且不留半装态;无任何校验载体 → 非零退出、点明 `SHA256SUMS.txt` 与 `.sha256` 皆缺、归档本体未被请求;`web-search`(非分发型)→ 本地 catalog 校验拒绝并列出可用名单;卸载后 list 不可见 |
+| C24 | 裸名拒绝 `binary-local` 插件(指针 `b8b12892`:新增 `code-search`) | `plugin install code-search` 非零退出,错误点名插件、含「不是随 Release 独立分发的插件」与「目录安装」指引;**注入必连不上的 `ZHUYE_PLUGIN_RELEASE_API` 时仍是 catalog 本地拒绝文案而非 HTTP 失败**(误判成分发型会打到 `releases/latest` 找不存在的资产,报成误导性的「平台缺失」);可用名单只含分发型(`kms` / `memory-distill` 在列,`code-search` 不在);拒绝后 `plugin list` 无半装态;`browser` 同口径对照仍被拒 |
+| C25 | `code-search` 目录安装路径(指针 `b8b12892`) | `plugin install <submodule>/plugins/code-search` 成功并回显 `installed code-search@inline`;`plugin list` 可见;`plugin enable code-search@inline` 成功且把插件名写进**隔离 HOME** 的 config.toml;`plugin uninstall` 后 list 不可见。裸名被拒(C24)不等于装不上 —— 目录安装是该插件在本仓唯一的可安装形态。不起 MCP server(`.mcp.json` 指向需先构建的 shim 二进制),只断言 headless 落盘与输出契约 |
 
 ### K 组 键盘交互(`test_keys.py`)
 
@@ -545,7 +548,7 @@
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
 | `functional/test_turn.py` | 20 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`;T21 为 2e903947 回合交付物摘要) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
-| `functional/test_cli.py` | 23 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 为 62ddd352 `.tar.gz` 归档直装 + `.zip` 拒绝;C23 为裸名 Release 平台下载 + sha256 fail-closed,覆盖主 Release 聚合清单与独立插件 sidecar 两种校验载体) |
+| `functional/test_cli.py` | 25 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 为 62ddd352 `.tar.gz` 归档直装 + `.zip` 拒绝;C23 为裸名 Release 平台下载 + sha256 fail-closed,覆盖主 Release 聚合清单与独立插件 sidecar 两种校验载体;C24/C25 为 b8b12892 `binary-local` 裸名拒绝与 `code-search` 目录安装) |
 | `functional/test_render.py` | 10 条(渲染与视觉;V10 为 2e903947 长单行回复回归) |
 | `functional/test_pty_helpers.py` | 14 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18;U10–U12 为 `lib.sh` scratchpad 清扫助手的真 bash 行为级用例,见 §6 D20) |
 | `functional/test_session.py` | 9 条 |
@@ -553,12 +556,12 @@
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 10 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2 + H10 提醒段不抢占 last-user) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **282 条**(实跑 278 通过,仅 4 条差分跳过) |
+| **能力覆盖层合计** | **284 条**(实跑 280 通过,仅 4 条差分跳过) |
 | `rust/cli_core.sh` | 99 断言(含退出码;含全 23 组顶层子命令与 TUI 启动参数互斥;含 C23 install help 提及 GitHub Release) |
 | `rust/cli_modules.sh` | 65 断言(含退出码) |
 | `rust/build_tooling.sh` | 24 断言(文件系统结果断言;gc 适配 Cargo 1.100) |
-| `crates/zhuye-cli/tests/experimental_surface.rs` | 25 条(指针 `7157b5d2`:引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块的**可达性门禁**;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
-| 另有 `cargo test --workspace` / clippy / fmt / doc | `zhuye-cli` lib 1628 passed / 19 ignored + bin 1 + 集成 47 + experimental_surface 25 |
+| `crates/zhuye-cli/tests/experimental_surface.rs` | 26 条(指针 `7157b5d2`:引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder` 三个新稳定模块的**可达性门禁**;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
+| 另有 `cargo test --workspace` / clippy / fmt / doc | `zhuye-cli` lib 1651 passed / 19 ignored + bin 1 + experimental_surface 26(本仓唯一集成测试文件即 `tests/experimental_surface.rs`;`cargo test --workspace` 因自动成员吸收会一并跑 submodule 各 crate 的测试目标,计数不逐项列) |
 
 ---
 
@@ -599,6 +602,8 @@
 - **引擎侧 coordinator 便笺清理**:孤儿根因与产品级修复都在 submodule
   (见 §6 D20),本仓只覆盖套件收尾兜底;引擎自身 `ensure_scratchpad`
   的对称清理面留待上游实现后随升级补断言。
+
+- **插件 `ui_hints`(`extension_center` 槽)**:指针 `b8b12892` 的 `plugins/code-search` 是上游第一个带 `ui_hints` 的插件(此前只有 `memory-distill`),`plugin.toml` 声明了一个 `extension_center` 条目(指向 `/code-search`)。引擎侧有 `PluginRuntime::all_ui_hints()` 读口,但本仓 `crates/` 对 `ui_hints` / `extension_center` **零引用**(grep 确认)—— TUI 没有扩展中心面板可挂,属**留观不接**,不是遗漏:接它需要先落地一个扩展中心视图,应由该视图的批次同批接线。`code-search` 的 `commands` / `skills` / `mcp_servers` 三槽走既有插件通道(`bootstrap_plugins_v2`),不受此项影响。
 
 > 已从本清单移出(2026-10 离线实证可测,已纳入 W 组):审批链路
 > `⚠ APPROVAL NEEDED`(W1/W2)、`AskUserQuestion` / `ask_user` 面板

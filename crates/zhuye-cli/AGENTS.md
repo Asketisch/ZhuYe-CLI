@@ -232,6 +232,22 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       核对才发现主发布没有逐资产 sidecar,只认 sidecar 的实现对线上恒 404,
       mock 自洽把缺口遮住了)。**凡消费上游发布产物的接线**(Release 资产命名 /
       校验载体 / catalog 平台矩阵),升级指针时都应对真实 Release 核对一次。
+    - **指针 `b8b12892`(新增 `code-search` 插件)**:引擎 2 提交,既有 crate 零 `.rs` 变更 ——
+      协议 / experimental 门控 / `zhuye-config` / `zhuye-exec/src` 全零变更,`default_runtime_plugins`
+      仍 13 件,无新增装配点(本节不扩)。新增 `crates/integrations/zhuye-code-search`
+      (Remote `coidx-http-server` / Local 代理本机 `coidx-mcp-server` / Degraded 三态)与
+      `plugins/code-search`,后者在 catalog 里是 **`kind = "binary-local"`**(与 `browser` 同类,
+      只出 `scripts/build_code_search_plugin.sh`,不产出 Release 资产)。本仓三处:
+      ① **不进依赖图** —— 按上游该 crate 的禁止事项(与 `zhuye-browser` / `zhuye-memory-distill`
+      同类),根 `[workspace.dependencies]` 不镜像,`cargo metadata` 已验证不在构建图;
+      ② **裸名安装拒绝口径** —— `cli/plugin/release.rs` 只放行 `kind == "binary-release"`,
+      判定只看 `kind`、不猜目录名(误判会把 `binary-local` 打成「平台缺失」这种误导性错误),
+      行为锚点 C24;③ **目录安装是唯一可安装形态** —— `plugin install <plugins/code-search>`
+      经引擎 `install_local`,行为锚点 C25。
+      **留观不接**:插件 `ui_hints`(`extension_center` 槽,`code-search` 是上游第一个带它的插件)
+      —— 本仓 `crates/` 对 `ui_hints` / `extension_center` 零引用,TUI 无扩展中心面板可挂,
+      应由该视图的批次同批接线(记入 tests/COVERAGE.md §8)。`commands` / `skills` /
+      `mcp_servers` 三槽走既有 `bootstrap_plugins_v2` 通道,不受影响。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 
