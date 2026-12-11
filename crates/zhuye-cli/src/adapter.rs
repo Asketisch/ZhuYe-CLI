@@ -283,6 +283,10 @@ pub enum UiEventKind {
         output_preview: Option<String>,
         auto_wake: bool,
     },
+    /// 插件能力装配快照（握手广播 `EventMsg::PluginsConfigured`）。
+    PluginsConfigured(zhuye_protocol::PluginsConfiguredEvent),
+    /// 插件状态查询应答（`Op::QueryPlugins` 返回 `EventMsg::PluginState`）。
+    PluginState(zhuye_protocol::PluginsConfiguredEvent),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1085,6 +1089,31 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             } else {
                 state.bg_tasks.push(view);
             }
+        }
+        UiEventKind::PluginsConfigured(caps) => {
+            // 握手/重载态插件快照仅刷新 UiState，避免启动首屏刷入冗余 Notice。
+            state.plugin_capabilities = Some(caps);
+        }
+        UiEventKind::PluginState(caps) => {
+            let active = if caps.active_plugins.is_empty() {
+                "(none)".to_string()
+            } else {
+                caps.active_plugins.join(", ")
+            };
+            let disabled = if caps.disabled_plugins.is_empty() {
+                "(none)".to_string()
+            } else {
+                caps.disabled_plugins.join(", ")
+            };
+            let profile = if caps.profile.is_empty() {
+                "standard"
+            } else {
+                caps.profile.as_str()
+            };
+            state.history.push(UiHistoryItem::Notice(format!(
+                "🔌 插件状态 · profile={profile} · active: {active} · disabled: {disabled}"
+            )));
+            state.plugin_capabilities = Some(caps);
         }
     }
     extra
@@ -2232,4 +2261,45 @@ fn mcp_elicitation_sets_pending_and_turn_aborted_clears_it() {
         state.pending.mcp_elicitation.is_none(),
         "TurnAborted 应清空挂起 mcp_elicitation"
     );
+}
+
+#[test]
+fn apply_event_updates_plugin_capabilities_and_formats_plugin_state_notice() {
+    let mut state = UiState::default();
+    let cfg_caps = zhuye_protocol::PluginsConfiguredEvent {
+        profile: "standard".into(),
+        active_plugins: vec!["plan-mode".into(), "goal-mode".into()],
+        disabled_plugins: vec![],
+        bundled_plugins: vec![],
+    };
+    apply_event(
+        &mut state,
+        UiEvent {
+            kind: UiEventKind::PluginsConfigured(cfg_caps.clone()),
+        },
+    );
+    assert_eq!(state.plugin_capabilities, Some(cfg_caps));
+    assert!(
+        state.history.is_empty(),
+        "PluginsConfigured 应静默更新状态，不刷屏"
+    );
+
+    let state_caps = zhuye_protocol::PluginsConfiguredEvent {
+        profile: "pure".into(),
+        active_plugins: vec!["goal-mode".into()],
+        disabled_plugins: vec!["plan-mode".into()],
+        bundled_plugins: vec![],
+    };
+    apply_event(
+        &mut state,
+        UiEvent {
+            kind: UiEventKind::PluginState(state_caps.clone()),
+        },
+    );
+    assert_eq!(state.plugin_capabilities, Some(state_caps));
+    assert!(matches!(
+        state.history.last(),
+        Some(UiHistoryItem::Notice(msg))
+            if msg.contains("profile=pure") && msg.contains("goal-mode") && msg.contains("plan-mode")
+    ));
 }

@@ -87,7 +87,7 @@ zhuye-cli plugin enable kms@inline    # enable (writes ~/.zhuye/config.toml); lo
 ```
 ZhuYe (core engine, provided as submodule)
   └─ crates/{protocol,abilities,resources,orchestration,integrations,runtime}
-  └─ zhuye-core (AgentThread + StateGraph)
+  └─ core (zhuye_core, AgentThread + StateGraph)
 
 ZhuYe-CLI (this repo)  ──submodule──► ZhuYe
   └─ crates/zhuye-cli (ratatui UI + event loop)
@@ -148,7 +148,8 @@ With no subcommand, the binary launches the TUI. Common flags (see `zhuye-cli --
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
-            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
+            [-i PATH]... [--plugin PATH]... [--disable-plugin ID]...
+            [--plugin-profile standard|pure] [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
@@ -158,6 +159,8 @@ zhuye-cli --agent reviewer --prompt "review current branch" # select an agent pr
 zhuye-cli --prompt-profile concise                       # activate a prompt-profile layer
 zhuye-cli -i ./diagram.png --prompt "analyze diagram"    # attach an image at launch (or pre-stage in composer)
 zhuye-cli --plugin ./my-plugin                           # load an extra local plugin directory
+zhuye-cli --disable-plugin plan-mode                     # disable a bundled plugin by id (repeatable)
+zhuye-cli --plugin-profile pure                          # pure preset (core essentials + whitelisted only; alias --profile)
 zhuye-cli --resume sess_abc123                           # resume a specific session
 zhuye-cli -c                                             # continue the last session
 zhuye-cli -r 2                                           # resume the 2nd most recent session

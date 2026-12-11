@@ -189,6 +189,8 @@ assert_contains "TUI 参数含 agent" "--agent" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 prompt-profile" "--prompt-profile" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 image" "--image" "$TMP/tui_help.txt"
 assert_contains "TUI 参数含 plugin" "--plugin" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 disable-plugin" "--disable-plugin" "$TMP/tui_help.txt"
+assert_contains "TUI 参数含 plugin-profile" "--plugin-profile" "$TMP/tui_help.txt"
 
 # ── 8. TUI 模式参数在子命令存在时被忽略(不报错)──────────────────────────
 
@@ -199,6 +201,12 @@ assert_contains "TUI 参数含 plugin" "--plugin" "$TMP/tui_help.txt"
 # 同时给会被 clap 拒绝(这也是一条契约)。
 run_cli "$TMP/tui_with_sub.txt" --plan-mode --agent reviewer --prompt-profile coding --plugin foo session ls
 assert_contains "TUI 参数与子命令共存时仍走子命令" "session_id" "$TMP/tui_with_sub.txt"
+
+run_cli "$TMP/tui_profile_sub.txt" --plugin-profile pure --disable-plugin plan-mode session ls
+assert_contains "plugin-profile 与 disable-plugin 共存时仍走子命令" "session_id" "$TMP/tui_profile_sub.txt"
+
+run_cli "$TMP/tui_bad_profile.txt" --plugin-profile bogus session ls
+assert_exit_nonzero "非法 plugin-profile 非 0 退出" "$LAST_RC"
 
 run_cli "$TMP/tui_conflict.txt" --plan-mode --fullscreen session ls
 assert_contains "互斥的 TUI 参数被 clap 拒绝" "cannot be used with" "$TMP/tui_conflict.txt"

@@ -26,7 +26,7 @@ adaptation.
 ```
 zhuye-agent (core engine, submodule provider)
   └─ crates/{protocol,abilities,resources,orchestration,integrations,runtime}
-  └─ zhuye-core (AgentThread + StateGraph)
+  └─ core (zhuye_core, AgentThread + StateGraph)
 
 ZhuYe-CLI (this repo)  ──submodule──► zhuye-agent
   └─ crates/zhuye-cli (ratatui UI + event loop)
@@ -110,7 +110,7 @@ engine repository; this repository only does consumer-side adaptation.
 
 For the engine-side layered architecture (the six-layer crate organization,
 StateGraph transitions) see the submodule's
-[zhuye-agent/docs/architecture.en.md](../zhuye-agent/docs/architecture.en.md).
+[zhuye-agent/docs/architecture/architecture.en.md](../zhuye-agent/docs/architecture/architecture.en.md).
 
 ## 6. Build Profile Strategy
 
@@ -135,4 +135,4 @@ For the full cleanup semantics (including cross-compilation roots
 - [AGENTS.md](../AGENTS.md) —— AI-assistant working contract: module layout, key constraints, development checklist (in Chinese)
 - [configuration.md](configuration.en.md) —— data directory, CLI flags, environment variables
 - [development.md](development.en.md) —— builds, test layering, verification matrix
-- [zhuye-agent/docs/architecture.en.md](../zhuye-agent/docs/architecture.en.md) —— engine-side architecture reference (external link, submodule)
+- [zhuye-agent/docs/architecture/architecture.en.md](../zhuye-agent/docs/architecture/architecture.en.md) —— engine-side architecture reference (external link, submodule)

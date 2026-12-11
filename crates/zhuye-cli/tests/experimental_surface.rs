@@ -387,3 +387,35 @@ fn zhuye_stage2_default_plugin_suite_is_reachable() {
     );
     assert_ne!(empty_fp, one_fp, "段列表变化必须改变指纹");
 }
+
+/// v0.1.24(`2b723bc2`)插件化抽离与 `PluginProfile` / 协议握手扩展可达性断言。
+#[test]
+fn zhuye_v024_plugin_profile_and_protocol_are_reachable() {
+    let _ = type_name::<zhuye_session::bundled_plugins::PlanModePlugin>();
+    let _ = type_name::<zhuye_session::bundled_plugins::GoalModePlugin>();
+    let _ = type_name::<zhuye_session::bundled_plugins::SmartPromptPlugin>();
+    let _ = type_name::<zhuye_plugin::native::ActivePromptPolicySnapshot>();
+    let _ = type_name::<zhuye_protocol::PluginProfile>();
+    let _ = type_name::<zhuye_protocol::PluginsConfiguredEvent>();
+    let _ = type_name::<zhuye_protocol::BundledPluginStatus>();
+    assert_eq!(
+        zhuye_tools::BUILTIN_TOOL_COUNT,
+        25,
+        "plan-mode 三件套迁出后纯内核工具基数应为 25"
+    );
+    assert!(zhuye_plugin::is_bundled_plugin("plan-mode"));
+    assert!(zhuye_plugin::is_bundled_plugin("goal-mode"));
+    assert!(zhuye_plugin::is_bundled_plugin("smart-prompt"));
+    assert!(!zhuye_plugin::bundled_plugin_enabled_with_profile(
+        "plan-mode",
+        zhuye_protocol::PluginProfile::Pure,
+        &[],
+        &[],
+    ));
+    assert!(zhuye_plugin::bundled_plugin_enabled_with_profile(
+        "plan-mode",
+        zhuye_protocol::PluginProfile::Pure,
+        &["plan-mode".to_string()],
+        &[],
+    ));
+}

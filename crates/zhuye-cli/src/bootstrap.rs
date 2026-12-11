@@ -32,6 +32,10 @@ pub struct TuiRuntimeHandles {
     pub registry: Arc<ModelRegistry>,
     /// 启动期完整 config(`/model` 解析 provider/model、状态展示)。
     pub config: zhuye_config::ZhuyeConfig,
+    /// 启动期未合并 CLI 覆盖前的磁盘基线配置（供 `ConfigWatcher` 作初始比较基线，避免首次读写 `~/.zhuye/` 触发虚假插件重载）。
+    pub watcher_seed_config: zhuye_config::ZhuyeConfig,
+    /// CLI 启动参数对 `[plugins]` 段的进程级覆盖（热重载期间持续保留，防止被磁盘配置冲掉）。
+    pub(crate) plugin_overrides: CliPluginOverrides,
     /// M2:resume 回放出的历史消息(非 resume 启动为空)。主循环据此把
     /// 既往对话回填进 scrollback,让 `-c` / `--resume` 有连续的视觉上下文。
     pub prior_messages: Vec<zhuye_llm::ChatMessage>,
@@ -64,6 +68,43 @@ pub struct TuiRuntimeHandles {
     pub memory_store: Arc<dyn zhuye_memory::MemoryStore>,
     /// 启动期 `-i/--image` 已校验通过的图片路径，交给 TUI 主循环提交或预挂载到 composer。
     pub initial_images: Vec<PathBuf>,
+}
+
+/// CLI 启动参数对 `[plugins]` 段的进程级覆盖（热重载期间需持续合并，避免被磁盘 `config.toml` 冲掉）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CliPluginOverrides {
+    pub plugin_profile: Option<zhuye_protocol::PluginProfile>,
+    pub disable_plugins: Vec<String>,
+}
+
+impl CliPluginOverrides {
+    pub(crate) fn from_args(args: &TuiArgs) -> Self {
+        Self {
+            plugin_profile: args.plugin_profile.map(Into::into),
+            disable_plugins: args
+                .disable_plugins
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        }
+    }
+
+    pub(crate) fn apply(&self, cfg: &mut zhuye_config::ZhuyeConfig) {
+        if let Some(profile) = self.plugin_profile {
+            cfg.plugins.profile = profile;
+        }
+        for id in &self.disable_plugins {
+            if !cfg
+                .plugins
+                .disabled_plugins
+                .iter()
+                .any(|existing| existing == id)
+            {
+                cfg.plugins.disabled_plugins.push(id.clone());
+            }
+        }
+    }
 }
 
 /// 将 `--prompt-profile` 字符串解析为协议层的 `PromptSelection`。
@@ -256,6 +297,7 @@ pub(crate) fn tui_disabled_plugins(
 /// 纯 helper：构造 HookEngine 并根据 `verify-hooks` 门控插件状态注入内置 verification hooks。
 pub(crate) fn build_hook_engine(
     hooks_section: &zhuye_config::HooksSection,
+    profile: zhuye_protocol::PluginProfile,
     enabled_plugins: &[String],
     disabled_plugins: &[String],
 ) -> Arc<zhuye_hooks::HookEngine> {
@@ -263,7 +305,12 @@ pub(crate) fn build_hook_engine(
     // verify-hooks 门控插件(默认关,双路径):插件启用 = 显式启用
     // verification / test_runner 两个内置 hook(与 exec 同口径,在
     // build_engine 之前注入;TUI 无 serve 的 explicit-only 收紧步骤)。
-    if zhuye_plugin::bundled_plugin_enabled("verify-hooks", enabled_plugins, disabled_plugins) {
+    if zhuye_plugin::bundled_plugin_enabled_with_profile(
+        "verify-hooks",
+        profile,
+        enabled_plugins,
+        disabled_plugins,
+    ) {
         hooks_cfg.enable_hook_names(&["verification", "test_runner"]);
     }
     Arc::new(hooks_cfg.build_engine())
@@ -280,11 +327,13 @@ pub(crate) struct BuiltToolRegistry {
 /// 纯 helper：注册内置工具（单一事实源 `register_builtin_tools_with_gates`）并挂载 prompt guard。
 pub(crate) fn build_tool_registry(
     zhuye_cfg: &zhuye_config::ZhuyeConfig,
+    profile: zhuye_protocol::PluginProfile,
     enabled_plugins: &[String],
     disabled_plugins: &[String],
 ) -> BuiltToolRegistry {
     let tools = Arc::new(ToolRegistry::default());
-    let gates = zhuye_plugin::bundled_tool_gates(enabled_plugins, disabled_plugins);
+    let gates =
+        zhuye_plugin::bundled_tool_gates_with_profile(profile, enabled_plugins, disabled_plugins);
     let ask_uq_max = zhuye_cfg
         .ask_user_question
         .as_ref()
@@ -363,7 +412,7 @@ pub(crate) fn resolve_sandbox_baseline(
 
 /// 纯 helper：当恢复会话的 Prompt Snapshot 模型与当前一致时写入 `AgentConfig` 缓存槽。
 ///
-/// 与引擎侧 `zhuye-exec` 的恢复路径同口径（`crates/runtime/zhuye-exec/src/headless.rs`）：
+/// 与引擎侧 `zhuye-exec` 的恢复路径同口径（`crates/runtime/exec/src/headless.rs`）：
 /// - `mutable_memory` / `mutable_persona` 经共享 API
 ///   `zhuye_core::ledger::extract_mutable_sections_from_system_json` 从快照正文还原，
 ///   否则恢复后首轮必然判失效、跨重启前缀缓存打不中；
@@ -408,7 +457,7 @@ async fn bootstrap_and_run(args: TuiArgs, zhuye_cfg: zhuye_config::ZhuyeConfig) 
 /// 无 PTY 可直接调用的运行时装配边界，返回就绪的 `AgentThread` 与 [`TuiRuntimeHandles`]。
 pub(crate) async fn assemble_runtime(
     args: &TuiArgs,
-    zhuye_cfg: zhuye_config::ZhuyeConfig,
+    mut zhuye_cfg: zhuye_config::ZhuyeConfig,
     workspace: PathBuf,
 ) -> Result<(Arc<AgentThread>, TuiRuntimeHandles)> {
     use crate::bootstrap_wiring::{
@@ -449,7 +498,12 @@ pub(crate) async fn assemble_runtime(
         })?;
     zhuye_llm::set_context_window_overrides(&zhuye_cfg.effective_context_window_overrides(&model));
 
-    // 1.5 sanitizer + hook engine + builtin tools。
+    // 1.5 sanitizer + 插件开关解析（合并 CLI `--plugin-profile` / `--disable-plugin`）+ hook + builtin tools。
+    // 先保存未含 CLI 覆盖的磁盘基线供 ConfigWatcher 比对，防止启动后首次读写 `~/.zhuye/` 触发虚假重载并冲掉 CLI 覆盖。
+    let watcher_seed_config = zhuye_cfg.clone();
+    let plugin_overrides = CliPluginOverrides::from_args(args);
+    plugin_overrides.apply(&mut zhuye_cfg);
+    let effective_profile = zhuye_cfg.plugins.profile;
     let sanitizer = zhuye_session::build_sanitizer(zhuye_cfg.sanitize.as_ref());
     let plugin_enabled_ids = match args.plugins.as_deref() {
         Some(list) if !list.is_empty() => list.to_vec(),
@@ -459,8 +513,26 @@ pub(crate) async fn assemble_runtime(
         zhuye_cfg.plugins.disabled_plugins.clone(),
         &plugin_enabled_ids,
     );
-    let hook_engine =
-        build_hook_engine(&zhuye_cfg.hooks, &plugin_enabled_ids, &plugin_disabled_ids);
+    // `plan-mode` 已抽为可关闭插件：若显式传 `--plan-mode` 但插件已禁用或处于 `pure` 未放行，
+    // 启动期 fail-closed 拒启，避免进入无 `PlanModeGate` 约束的伪只读状态。
+    if args.plan_mode
+        && !zhuye_plugin::bundled_plugin_enabled_with_profile(
+            "plan-mode",
+            effective_profile,
+            &plugin_enabled_ids,
+            &plugin_disabled_ids,
+        )
+    {
+        anyhow::bail!(
+            "--plan-mode 要求启用 'plan-mode' 插件，但当前配置（disabled_plugins 或 pure profile）已将其禁用"
+        );
+    }
+    let hook_engine = build_hook_engine(
+        &zhuye_cfg.hooks,
+        effective_profile,
+        &plugin_enabled_ids,
+        &plugin_disabled_ids,
+    );
 
     // 2. 内置工具注册与 PromptGuard。
     let BuiltToolRegistry {
@@ -468,7 +540,12 @@ pub(crate) async fn assemble_runtime(
         prompt_guard,
         guard_stats,
         gates,
-    } = build_tool_registry(&zhuye_cfg, &plugin_enabled_ids, &plugin_disabled_ids);
+    } = build_tool_registry(
+        &zhuye_cfg,
+        effective_profile,
+        &plugin_enabled_ids,
+        &plugin_disabled_ids,
+    );
 
     // 3. Task / team 存储。
     let task_store: Arc<dyn zhuye_task::TaskStore> = if args.ephemeral_tasks {
@@ -653,8 +730,9 @@ pub(crate) async fn assemble_runtime(
         t.load_state();
     }
     let smart_switch = quota_tracker.as_ref().and_then(|t| {
-        zhuye_plugin::bundled_plugin_enabled(
+        zhuye_plugin::bundled_plugin_enabled_with_profile(
             "smart-switch",
+            effective_profile,
             &plugin_enabled_ids,
             &plugin_disabled_ids,
         )
@@ -739,7 +817,6 @@ pub(crate) async fn assemble_runtime(
                     sandbox_protect_git,
                     prompt_guard: prompt_guard.clone(),
                     guard_stats: guard_stats.clone(),
-                    tool_defer_enabled: gates.tool_defer,
                 },
             ),
         );
@@ -747,7 +824,6 @@ pub(crate) async fn assemble_runtime(
         c
     };
     factory.set_parent_config(cfg.clone());
-    let goal_slot = cfg.goal.clone();
     let thread = Arc::new(AgentThread::new(
         cfg,
         registry.clone(),
@@ -795,11 +871,16 @@ pub(crate) async fn assemble_runtime(
         factory.approval_context().mcp_elicitations.clone(),
     )
     .await;
+    let lsp_disabled = zhuye_cfg.plugins.is_disabled("lsp")
+        || (effective_profile == zhuye_protocol::PluginProfile::Pure
+            && !plugin_enabled_ids
+                .iter()
+                .any(|e| e.split('@').next() == Some("lsp")));
     let lsp_manager = bootstrap_lsp(
         &zhuye_cfg,
         lifecycle_tx.clone(),
         tools.clone(),
-        zhuye_cfg.plugins.is_disabled("lsp"),
+        lsp_disabled,
     )
     .await;
 
@@ -820,14 +901,17 @@ pub(crate) async fn assemble_runtime(
         mcp_or_empty.clone(),
     )));
 
-    // 9.5 Plugin v2 挂载(Stage 2:默认内建插件套件经 `zhuye_session` 单一事实源装配)。
-    // 与上游 `zhuye` Builder / `zhuye-exec` 同口径:默认插件清单(ModelRouting /
-    // PrivacyMasking / Deliverables / Btw / Arena / SpillLocator / MemoryCurator /
-    // SkillCurator / TurnMeter / HarnessProfile / CodeMode / WorkflowDag /
-    // BackgroundWatch)统一出自 `default_runtime_plugins`,禁止在此手工硬编码;
-    // 插件提示词段与流量变换 sink 从线程句柄提取后绑进 bootstrap 选项。
+    // 9.5 Plugin v2 挂载(默认内建插件套件经 `zhuye_session` 单一事实源装配):
+    // 含抽离出的 `plan-mode` / `goal-mode` / `smart-prompt` 与既有默认内置插件,
+    // 并通过 `thread_runtime_plugin_extras_with_selection` 接通宿主桥接、SPI 写入槽与预设选择。
+    let initial_prompt_selection = args.prompt_profile.as_deref().map(parse_prompt_selection);
     let (prompt_sections_sink, traffic_transforms_sink) =
         zhuye_session::thread_plugin_sinks(&thread);
+    let plugin_extras = zhuye_session::thread_runtime_plugin_extras_with_selection(
+        &thread,
+        &zhuye_cfg,
+        initial_prompt_selection.clone(),
+    );
     let runtime_plugins =
         zhuye_session::default_runtime_plugins(zhuye_session::DefaultRuntimePluginContext {
             cfg: &zhuye_cfg,
@@ -839,6 +923,7 @@ pub(crate) async fn assemble_runtime(
             spill_registry: Some(thread.spill_registry()),
             nested_executor: Some(thread.nested_tool_executor()),
             memory_editor: None,
+            initial_prompt_selection,
         });
     let plugin_runtime = zhuye_plugin::runtime::bootstrap_plugins_v2(
         tools.clone(),
@@ -857,6 +942,7 @@ pub(crate) async fn assemble_runtime(
             runtime_plugins,
             prompt_sections_sink: Some(prompt_sections_sink),
             traffic_transforms_sink: Some(traffic_transforms_sink),
+            extra: plugin_extras,
         },
     )
     .await;
@@ -875,11 +961,11 @@ pub(crate) async fn assemble_runtime(
     }
 
     wire_goal_queue_plugin(
+        effective_profile,
         &plugin_enabled_ids,
         &plugin_disabled_ids,
         &tools,
         &thread,
-        goal_slot,
         session_id,
     );
     spawn_memory_consolidation_task(&workspace, &agent_name, cancel.clone());
@@ -891,6 +977,8 @@ pub(crate) async fn assemble_runtime(
         persistent_permissions,
         registry,
         config: zhuye_cfg,
+        watcher_seed_config,
+        plugin_overrides,
         prior_messages,
         plugin_runtime,
         lsp_manager,
@@ -1080,8 +1168,9 @@ mod tests {
     #[test]
     fn build_hook_engine_applies_verify_hooks_plugin_gate() {
         let hooks = zhuye_config::HooksSection::default();
-        let base_engine = build_hook_engine(&hooks, &[], &[]);
-        let enabled_engine = build_hook_engine(&hooks, &["verify-hooks".to_string()], &[]);
+        let profile = zhuye_protocol::PluginProfile::Standard;
+        let base_engine = build_hook_engine(&hooks, profile, &[], &[]);
+        let enabled_engine = build_hook_engine(&hooks, profile, &["verify-hooks".to_string()], &[]);
         assert!(
             enabled_engine.hook_names().len() >= base_engine.hook_names().len(),
             "启用 verify-hooks 后应注入内置验证 hooks"
@@ -1091,12 +1180,17 @@ mod tests {
     #[test]
     fn build_tool_registry_and_prompt_snapshot_helper_work() {
         let cfg = zhuye_config::ZhuyeConfig::default();
-        let BuiltToolRegistry { tools, gates, .. } =
-            build_tool_registry(&cfg, &[], &["web-search".to_string()]);
+        let BuiltToolRegistry { tools, gates, .. } = build_tool_registry(
+            &cfg,
+            zhuye_protocol::PluginProfile::Standard,
+            &[],
+            &["web-search".to_string()],
+        );
         assert!(!gates.web_search);
-        assert!(tools.get("PlanWrite").is_some(), "PlanWrite 必须注册");
-        assert!(tools.get("EnterPlanMode").is_some());
-        assert!(tools.get("ExitPlanMode").is_some());
+        // plan-mode 已抽离为内置插件，纯内核工具表不应直接注册 PlanWrite 三件套。
+        assert!(tools.get("PlanWrite").is_none());
+        assert!(tools.get("EnterPlanMode").is_none());
+        assert!(tools.get("ExitPlanMode").is_none());
 
         let mut agent_cfg = AgentConfig::new("mock/mock-1", PathBuf::from("."));
         let snap_val = serde_json::json!({ "role": "system" });
@@ -1231,9 +1325,86 @@ mod tests {
             .await
             .expect("--agent + --prompt-profile 应成功装配");
         assert_eq!(handles.agent_name, "reviewer");
-        assert_eq!(
-            thread.config().current_prompt_selection(),
-            zhuye_protocol::PromptSelection::Auto
+        let snap_any = thread
+            .plugin_snapshot_provider("smart-prompt")
+            .and_then(|p| p.snapshot_any())
+            .expect("smart-prompt 应挂载 ActivePromptPolicySnapshot");
+        let snap = snap_any
+            .downcast_ref::<zhuye_plugin::native::ActivePromptPolicySnapshot>()
+            .expect("快照类型应为 ActivePromptPolicySnapshot");
+        assert_eq!(snap.selection, zhuye_protocol::PromptSelection::Auto);
+    }
+
+    fn mock_test_config() -> zhuye_config::ZhuyeConfig {
+        let mut cfg = zhuye_config::ZhuyeConfig {
+            model_group: vec![zhuye_config::ModelGroupSection {
+                id: "mock".into(),
+                endpoint: "mock".into(),
+                model: Some("mock-1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        cfg.active.group = Some("mock".into());
+        cfg
+    }
+
+    #[tokio::test]
+    async fn assemble_runtime_respects_plugin_profile_and_plan_mode_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1. `--plan-mode` 与 `--disable-plugin plan-mode` 冲突，必须 fail-closed。
+        let args_disabled = TuiArgs {
+            plan_mode: true,
+            disable_plugins: vec!["plan-mode".into()],
+            ephemeral_tasks: true,
+            ephemeral_teams: true,
+            ..Default::default()
+        };
+        assert!(
+            assemble_runtime(&args_disabled, mock_test_config(), dir.path().to_path_buf())
+                .await
+                .is_err(),
+            "禁用 plan-mode 时启用 --plan-mode 必须失败"
         );
+
+        // 2. `--plan-mode` 与 `--plugin-profile pure`（未放行 plan-mode）冲突，必须 fail-closed。
+        let args_pure_plan = TuiArgs {
+            plan_mode: true,
+            plugin_profile: Some(crate::TuiPluginProfile::Pure),
+            ephemeral_tasks: true,
+            ephemeral_teams: true,
+            ..Default::default()
+        };
+        assert!(
+            assemble_runtime(
+                &args_pure_plan,
+                mock_test_config(),
+                dir.path().to_path_buf()
+            )
+            .await
+            .is_err(),
+            "pure 预设关闭 plan-mode 时启用 --plan-mode 必须失败"
+        );
+
+        // 3. Pure 预设下仅显式放行 goal-mode：goal 注册而 plan-mode 不注册。
+        let args_pure_whitelist = TuiArgs {
+            plugin_profile: Some(crate::TuiPluginProfile::Pure),
+            plugins: Some(vec!["goal-mode".into()]),
+            ephemeral_tasks: true,
+            ephemeral_teams: true,
+            ..Default::default()
+        };
+        let (thread, handles) = assemble_runtime(
+            &args_pure_whitelist,
+            mock_test_config(),
+            dir.path().to_path_buf(),
+        )
+        .await
+        .expect("pure + goal-mode 白名单应成功装配");
+        let caps = thread.plugin_capabilities();
+        assert_eq!(caps.profile, "pure");
+        assert!(handles.tools.get("goal").is_some());
+        assert!(handles.tools.get("EnterPlanMode").is_none());
+        assert!(thread.plugin_snapshot_provider("smart-prompt").is_none());
     }
 }

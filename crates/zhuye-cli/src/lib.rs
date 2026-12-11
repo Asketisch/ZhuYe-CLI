@@ -71,6 +71,24 @@ pub fn dump_slash_registry_json() -> String {
     .to_string()
 }
 
+/// TUI 启动期插件装配预设枚举（对应协议 `PluginProfile`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum TuiPluginProfile {
+    /// 标准模式（默认开启全部非实验默认插件）。
+    Standard,
+    /// 纯净基座模式（仅保留纯净基座与显式启用插件）。
+    Pure,
+}
+
+impl From<TuiPluginProfile> for zhuye_protocol::PluginProfile {
+    fn from(value: TuiPluginProfile) -> Self {
+        match value {
+            TuiPluginProfile::Standard => Self::Standard,
+            TuiPluginProfile::Pure => Self::Pure,
+        }
+    }
+}
+
 #[derive(Debug, Default, Args)]
 pub struct TuiArgs {
     #[arg(long)]
@@ -107,6 +125,17 @@ pub struct TuiArgs {
     /// 显式启用的插件 ID 列表（可多次传入；非空时覆盖 `[plugins].enabled_plugins`）。
     #[arg(long = "plugin", value_name = "ID")]
     pub plugins: Option<Vec<String>>,
+    /// 命令行追加禁用的插件 ID 列表（可多次传入；与 `[plugins].disabled_plugins` 合并）。
+    #[arg(long = "disable-plugin", value_name = "ID")]
+    pub disable_plugins: Vec<String>,
+    /// 命令行插件预设档位覆盖（`standard` 默认全开 | `pure` 仅留纯净基座与显式启用插件）。
+    #[arg(
+        long = "plugin-profile",
+        alias = "profile",
+        value_enum,
+        value_name = "PROFILE"
+    )]
+    pub plugin_profile: Option<TuiPluginProfile>,
 }
 
 /// 启动稳定的 ZhuYe 风格表现层,启用完整的 ZhuYe 运行时。
@@ -179,6 +208,10 @@ mod tests {
             "goal-queue",
             "--plugin",
             "smart-switch",
+            "--disable-plugin",
+            "web-search",
+            "--plugin-profile",
+            "pure",
         ])
         .expect("TUI 扩展启动参数应可与运行模式组合");
         assert!(parity.tui.plan_mode);
@@ -189,6 +222,8 @@ mod tests {
             parity.tui.plugins,
             Some(vec!["goal-queue".to_string(), "smart-switch".to_string()])
         );
+        assert_eq!(parity.tui.disable_plugins, vec!["web-search".to_string()]);
+        assert_eq!(parity.tui.plugin_profile, Some(TuiPluginProfile::Pure));
     }
 
     #[test]

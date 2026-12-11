@@ -89,7 +89,7 @@ zhuye-cli plugin enable kms@inline    # 启用(写入 ~/.zhuye/config.toml),随 
 ```
 ZhuYe (核心引擎,submodule 提供方)
   └─ crates/{protocol,abilities,resources,orchestration,integrations,runtime}
-  └─ zhuye-core (AgentThread + StateGraph)
+  └─ core (zhuye_core, AgentThread + StateGraph)
 
 ZhuYe-CLI (本仓库)  ──submodule──► ZhuYe
   └─ crates/zhuye-cli (ratatui 交互界面 + 事件循环)
@@ -149,7 +149,8 @@ make run
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
-            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
+            [-i PATH]... [--plugin PATH]... [--disable-plugin ID]...
+            [--plugin-profile standard|pure] [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
@@ -159,6 +160,8 @@ zhuye-cli --agent reviewer --prompt "审查当前分支"  # 指定 agent 档案�
 zhuye-cli --prompt-profile concise        # 启用会话 prompt-profile 层
 zhuye-cli -i ./diagram.png --prompt "分析图" # 附加图片启动(或预先挂载到输入栏)
 zhuye-cli --plugin ./my-plugin            # 额外加载本地插件目录
+zhuye-cli --disable-plugin plan-mode      # 按 id 禁用内置插件(可多次传递)
+zhuye-cli --plugin-profile pure           # 纯净预设(只启用基座必需插件与显式放行项;别名 --profile)
 zhuye-cli --resume sess_abc123            # 恢复指定 session
 zhuye-cli -c                              # 继续上一次会话
 zhuye-cli -r 2                            # 恢复最近第 2 个 session

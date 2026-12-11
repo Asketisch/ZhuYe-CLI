@@ -1160,14 +1160,8 @@ pub(crate) struct SideChannelSecurity {
     pub sandbox_protect_git: Option<bool>,
     pub prompt_guard: Option<Arc<zhuye_sanitize::prompt_guard::PromptGuard>>,
     pub guard_stats: Option<Arc<zhuye_sanitize::guard_stats::GuardStats>>,
-    pub tool_defer_enabled: bool,
 }
 
-/// 构造 side-channel(`Op::StartSideChannel` / `/side` / autopilot 旁路)用的
-/// `AgentThread` 工厂，与 `zhuye-exec::headless::build_side_channel_factory` 对齐：
-/// - 独立工具注册表副本（避免侧通道 session 工具反向污染主会话）；
-/// - `recorder = None`（旁路对话不落主会话 rollout）；
-/// - 继承主会话权限解析器、YOLO 分类器、sandbox 与 Plan 模式门控钩子。
 /// 在 `ToolRegistry` 上挂载 TUI / exec 共享的 M4 工具（`MemoryTool` 与 `PreferenceTool`）。
 pub(crate) fn register_tui_m4_tools(
     tools: &ToolRegistry,
@@ -1188,6 +1182,12 @@ pub(crate) fn register_tui_m4_tools(
     );
 }
 
+/// 构造 side-channel(`Op::StartSideChannel` / `/side` / autopilot 旁路)用的
+/// `AgentThread` 工厂，委托给 `zhuye_session::build_side_channel_factory`：
+/// - 独立工具注册表副本（避免侧通道 session 工具反向污染主会话）；
+/// - `recorder = None`（旁路对话不落主会话 rollout）；
+/// - 自动挂载 `plan-mode` / `smart-prompt` side-channel 内置插件与 `InheritedPlanGate`；
+/// - 外层对旁路工具集补充注入主会话的 `prompt_guard` / `guard_stats`。
 pub(crate) fn build_side_channel_factory(
     registry: SharedModelRegistry,
     tools: Arc<ToolRegistry>,
@@ -1195,76 +1195,44 @@ pub(crate) fn build_side_channel_factory(
     telemetry: Option<Arc<zhuye_telemetry::TelemetrySink>>,
     security: SideChannelSecurity,
 ) -> zhuye_core::side_channel::SideContextThreadFactory {
-    Arc::new(
-        move |agent_name: &str,
-              cancel: CancellationToken,
-              context: zhuye_core::side_channel::SideChannelContext| {
-            let workspace = context.workspace;
-            let model = context.model;
-            let side_tools = Arc::new(ToolRegistry::new());
-            for (name, source) in tools.list_with_source() {
-                if let Some(tool) = tools.get(&name) {
-                    side_tools.register_with_source(source, tool);
-                }
-            }
-            side_tools
-                .set_prompt_guard(security.prompt_guard.clone(), security.guard_stats.clone());
-            let side_tid = ThreadId::new();
-            let m4_out = zhuye_session::bootstrap_m4(zhuye_session::M4BootstrapOptions {
-                workspace: &workspace,
-                agent_name,
-                model: &model,
-                registry: &registry,
-                thread_id: side_tid,
-                cfg: &cfg,
-                extra_prompt_dirs: &[],
-                extra_skill_dirs: &[],
-                rollout_base: None,
-                rollout_enabled: false,
-                toml_trigger_tokens: cfg.compact.trigger_tokens,
-                telemetry: telemetry.clone(),
-                compact_prefix_slot: None,
-                tools: Some(&side_tools),
-            });
-            register_tui_m4_tools(&side_tools, &m4_out, agent_name, side_tid);
-            let mut thread_cfg = zhuye_session::apply_zhuye_config(
-                zhuye_core::AgentConfig::new(model.clone(), workspace),
-                &cfg,
-                zhuye_session::AgentConfigOptions {
-                    m4: Some(m4_out.deps),
-                    approvals: Some(security.approvals),
-                    cancel: Some(cancel),
-                    telemetry: telemetry.clone(),
-                    policy: Some(Arc::new(cfg.routing_policy_with(&model))),
-                    tool_defer_enabled: security.tool_defer_enabled,
-                    prompt_guard: security.prompt_guard.clone(),
-                    guard_stats: security.guard_stats.clone(),
-                    ..Default::default()
-                },
-            )
-            .with_sandbox_default(security.sandbox_default)
-            .with_sandbox_writable(security.sandbox_writable.clone())
-            .with_sandbox_network(security.sandbox_network)
-            .with_sandbox_protect_git(security.sandbox_protect_git);
-            thread_cfg.inherited_approval_mode = Some(security.parent_mode.clone());
-            thread_cfg.yolo_classifier = security.yolo_classifier.clone();
-            thread_cfg.yolo_threshold = security.yolo_threshold;
-            if let Some(resolver) = &security.permission_resolver {
-                thread_cfg = thread_cfg.with_permission_resolver(resolver.clone());
-            }
-            let thread = zhuye_core::AgentThread::new(
-                thread_cfg,
-                registry.clone(),
-                side_tools,
-                Some(zhuye_session::build_sanitizer(cfg.sanitize.as_ref())),
-                None,
-            );
-            thread.register_hook(zhuye_core::side_channel::InheritedPlanGate::new(
-                security.parent_mode.clone(),
-            ));
-            Ok(thread)
+    // 将调用方传入的沙箱基线补充到有效配置，确保单测与显式覆盖均走同一共享入口。
+    let mut effective_cfg = cfg;
+    if effective_cfg.sandbox.os_level.is_none() {
+        effective_cfg.sandbox.os_level = security.sandbox_default;
+    }
+    if effective_cfg.sandbox.writable_dirs.is_empty() && !security.sandbox_writable.is_empty() {
+        effective_cfg.sandbox.writable_dirs = security.sandbox_writable.clone();
+    }
+    if !effective_cfg.sandbox.allow_network && security.sandbox_network == Some(true) {
+        effective_cfg.sandbox.allow_network = true;
+    }
+    if effective_cfg.sandbox.protect_git.is_none() {
+        effective_cfg.sandbox.protect_git = security.sandbox_protect_git;
+    }
+
+    let inner = zhuye_session::build_side_channel_factory(
+        registry,
+        tools,
+        effective_cfg,
+        telemetry,
+        zhuye_session::SideChannelSecurity {
+            permission_resolver: security.permission_resolver,
+            yolo_classifier: security.yolo_classifier,
+            yolo_threshold: security.yolo_threshold,
+            parent_mode: security.parent_mode,
+            approvals: security.approvals,
         },
-    )
+        Some(zhuye_session::session_side_channel_post_m4_hook(true)),
+    );
+    let prompt_guard = security.prompt_guard;
+    let guard_stats = security.guard_stats;
+    Arc::new(move |agent_name, cancel, context| {
+        let thread = inner(agent_name, cancel, context)?;
+        thread
+            .tools()
+            .set_prompt_guard(prompt_guard.clone(), guard_stats.clone());
+        Ok(thread)
+    })
 }
 
 /// F01:`[prompt_guard]` 开关解析(与 exec 同口径)—— env
@@ -1344,23 +1312,24 @@ pub(crate) fn spawn_cron_driver(
     tracing::info!(session_id = %thread_id, tick_secs, "cron scheduler started");
 }
 
-/// `goal-queue` 插件启用时注册 `goal` / `queue` 工具并启动队列调度 driver(默认关)。
+/// `goal-queue` 插件启用时注册 `queue` 工具并启动队列调度 driver(默认关；
+/// `goal` 工具与控制面本身由默认内置插件 `goal-mode` 托管)。
 ///
-/// 走引擎共享装配 `zhuye_session::wire_goal_queue_plugin`（`zhuye-exec` /
+/// 走引擎共享装配 `zhuye_session::wire_goal_queue_plugin_with_profile`（`zhuye-exec` /
 /// `ZhuyeBuilder` 同口径）：`zhuye-stream::QueueScheduler` 只做持久化 FIFO +
 /// 原子认领/结清；目标多轮推进由 runtime 层 `zhuye_session::start_queue_driver`
 /// 事件驱动（`TurnComplete` 到达即读回合内已结算的目标状态），
 /// 不再有跨层 `GoalProbe` 150ms 轮询。
 pub(crate) fn wire_goal_queue_plugin(
+    profile: zhuye_protocol::PluginProfile,
     enabled: &[String],
     disabled: &[String],
     tools: &Arc<ToolRegistry>,
     thread: &Arc<zhuye_core::AgentThread>,
-    goal_slot: Arc<parking_lot::RwLock<Option<Arc<zhuye_goal::GoalController>>>>,
     thread_id: ThreadId,
 ) {
-    zhuye_session::wire_goal_queue_plugin(
-        enabled, disabled, tools, thread, goal_slot, thread_id, true,
+    zhuye_session::wire_goal_queue_plugin_with_profile(
+        profile, enabled, disabled, tools, thread, thread_id, true,
     );
 }
 
@@ -1974,7 +1943,6 @@ mod tests {
                 sandbox_protect_git: Some(false),
                 prompt_guard: None,
                 guard_stats: None,
-                tool_defer_enabled: false,
             },
         );
         let thread = factory(
@@ -2004,6 +1972,10 @@ mod tests {
             thread.config().sandbox_protect_git,
             Some(false),
             "side-channel 必须继承 [sandbox].protect_git，不能被后续 sandbox setter 丢掉"
+        );
+        assert!(
+            thread.plugin_snapshot_provider("smart-prompt").is_some(),
+            "side-channel 应由 zhuye_session 自动挂载 smart-prompt 内置插件"
         );
     }
 

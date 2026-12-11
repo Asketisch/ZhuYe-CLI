@@ -83,10 +83,37 @@ def main() -> int:
     for name, r_spec in sorted(root_deps.items()):
         if name in upstream_deps or name in ROOT_ONLY_DEPS:
             continue
-        # 允许镜像 zhuye-agent 的 workspace.members（如 zhuye-kms / zhuye-audit）
+        # 允许保留 `zhuye-*` 别名条目指向 zhuye-agent 的 workspace.members（如 zhuye-core → core / zhuye-kms → kms）
         if isinstance(r_spec, dict) and "path" in r_spec:
             raw_path = str(r_spec["path"])
-            if raw_path.startswith("zhuye-agent/") and raw_path[len("zhuye-agent/") :] in upstream_members:
+            if (
+                raw_path.startswith("zhuye-agent/")
+                and raw_path[len("zhuye-agent/") :] in upstream_members
+            ):
+                member_cargo = ROOT / raw_path / "Cargo.toml"
+                if not member_cargo.exists():
+                    errors.append(f"别名依赖路径不存在 ({name}): {raw_path}")
+                    continue
+                member_pkg = (
+                    tomllib.loads(member_cargo.read_text(encoding="utf-8"))
+                    .get("package", {})
+                    .get("name")
+                )
+                declared_pkg = r_spec.get("package")
+                if declared_pkg != member_pkg:
+                    errors.append(
+                        f"别名依赖 package 字段不一致 ({name}): root={declared_pkg!r}, member={member_pkg!r}"
+                    )
+                if member_pkg in root_deps:
+                    bare_spec = root_deps[member_pkg]
+                    if not isinstance(bare_spec, dict) or bare_spec.get("path") != raw_path:
+                        errors.append(
+                            f"别名与裸名路径不一致 ({name} vs {member_pkg}): alias={raw_path!r}, bare={bare_spec!r}"
+                        )
+                    elif bare_spec.get("features") != r_spec.get("features"):
+                        errors.append(
+                            f"别名与裸名 features 不一致 ({name} vs {member_pkg}): alias={r_spec.get('features')!r}, bare={bare_spec.get('features')!r}"
+                        )
                 continue
         errors.append(
             f"根 Cargo.toml 存在未纳入白名单的额外依赖声明: {name} = {r_spec!r}"

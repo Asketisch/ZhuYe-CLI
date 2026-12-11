@@ -163,13 +163,33 @@ CUR2="$(cargo_version)"
 [ "$CUR2" = "$NEW" ] || die "bump 后版本复核失败(当前 $CUR2,期望 $NEW)。"
 git -C "$ROOT" diff --quiet -- Cargo.lock \
   && die "Cargo.lock 未被刷新 —— 请手动执行 cargo check --workspace 后重试。"
-# 本仓库嵌套 workspace:submodule 的 zhuye* 包在 lock 里记本仓版本,
+# 本仓库嵌套 workspace:zhuye-cli 与 submodule 内各 crate 在 lock 里记本仓版本,
 # 旧版本残留说明 lock 刷新不完整(第三方依赖恰好同名版本不算残留)。
-STALE_LOCK="$(awk -v want="\"$NEW\"" '
-  /^name = "zhuye/ { n = $3 }
-  /^version = /   { if (n != "" && $3 != want) print n, $3; n = "" }
-' "$ROOT/Cargo.lock")"
-[ -z "$STALE_LOCK" ] || die "Cargo.lock 中 zhuye 包仍有旧版本:$STALE_LOCK"
+STALE_LOCK="$(python3 - "$ROOT" "$NEW" <<'PYEOF'
+import pathlib, sys, tomllib
+
+root = pathlib.Path(sys.argv[1])
+want = sys.argv[2]
+expected_pkgs = {"zhuye-cli"}
+up_cargo = root / "zhuye-agent" / "Cargo.toml"
+if up_cargo.exists():
+    for m in tomllib.loads(up_cargo.read_text(encoding="utf-8")).get("workspace", {}).get("members", []):
+        m_cargo = root / "zhuye-agent" / m / "Cargo.toml"
+        if m_cargo.exists():
+            pkg = tomllib.loads(m_cargo.read_text(encoding="utf-8")).get("package", {}).get("name")
+            if pkg:
+                expected_pkgs.add(pkg)
+
+lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
+stale = [
+    f'{p["name"]} {p.get("version")}'
+    for p in lock.get("package", [])
+    if p.get("name") in expected_pkgs and p.get("version") != want
+]
+print("\n".join(stale), end="")
+PYEOF
+)"
+[ -z "$STALE_LOCK" ] || die "Cargo.lock 中工作区或子模块包仍有旧版本:$STALE_LOCK"
 
 # ── 4. 提交 + 打 tag ------------------------------------------------------
 git -C "$ROOT" add "$CARGO_TOML" Cargo.lock "$CHANGELOG"

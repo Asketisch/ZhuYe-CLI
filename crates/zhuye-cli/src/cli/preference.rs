@@ -12,7 +12,7 @@
 //! 学习);forget 任意状态直接删除;active 偏好在值变化时自动退回
 //! pending(偏好变了,旧确认不再适用)。
 //!
-//! 参照:`zhuye-agent/crates/runtime/zhuye-cli/src/commands/preference.rs`。
+//! 参照:`zhuye-agent/crates/runtime/cli/src/commands/preference.rs`。
 
 use anyhow::{Context, Result};
 use zhuye_memory::{PreferenceStore, load_preferences, update_preferences};

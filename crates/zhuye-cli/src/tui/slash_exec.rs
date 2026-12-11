@@ -108,16 +108,26 @@ pub(crate) fn execute_slash<T: TerminalOps>(
                         state.history.push(UiHistoryItem::Notice(text));
                     }
                     GoalArg::Clear => {
+                        let goal_enabled = state.plugin_capabilities.as_ref().is_none_or(|caps| {
+                            caps.profile.is_empty()
+                                || caps.active_plugins.iter().any(|p| p == "goal-mode")
+                        });
                         emit_op(thread, event_tx, zhuye_protocol::Op::ExitGoalMode);
-                        state
-                            .history
-                            .push(UiHistoryItem::Notice("/goal: Goal mode cleared.".into()));
+                        if goal_enabled {
+                            state
+                                .history
+                                .push(UiHistoryItem::Notice("/goal: Goal mode cleared.".into()));
+                        }
                     }
                     GoalArg::Enter {
                         goal,
                         verify_command,
                         token_budget,
                     } => {
+                        let goal_enabled = state.plugin_capabilities.as_ref().is_none_or(|caps| {
+                            caps.profile.is_empty()
+                                || caps.active_plugins.iter().any(|p| p == "goal-mode")
+                        });
                         let mut notice = String::from("/goal: Goal mode entered.");
                         if let Some(cmd) = &verify_command {
                             notice.push_str(&format!(" (verify: {cmd})"));
@@ -134,7 +144,9 @@ pub(crate) fn execute_slash<T: TerminalOps>(
                                 token_budget,
                             },
                         );
-                        state.history.push(UiHistoryItem::Notice(notice));
+                        if goal_enabled {
+                            state.history.push(UiHistoryItem::Notice(notice));
+                        }
                     }
                     GoalArg::InvalidUsage => {
                         state.history.push(UiHistoryItem::Notice(
@@ -697,34 +709,42 @@ pub(crate) fn push_status_notice(
         .clone()
         .unwrap_or_else(|| "N/A".to_string());
     let sandbox = zhuye_sandbox::OsSandbox::from_env().status_line();
-    let (routing_on, smart_switch_on, coord_on, bg_watch_on) =
-        state
-            .zhuye_config
-            .as_ref()
-            .map_or((true, true, false, true), |c| {
-                let mr = zhuye_plugin::bundled_plugin_enabled(
-                    "model-routing",
-                    &c.plugins.enabled_plugins,
-                    &c.plugins.disabled_plugins,
-                );
-                let ss = zhuye_plugin::bundled_plugin_enabled(
-                    "smart-switch",
-                    &c.plugins.enabled_plugins,
-                    &c.plugins.disabled_plugins,
-                );
-                let co = zhuye_task::coordinator::CoordinatorConfig::from_env_or_config(
-                    c.coordinator
-                        .as_ref()
-                        .unwrap_or(&zhuye_config::CoordinatorSection::default()),
-                )
-                .enabled;
-                let bw = zhuye_plugin::bundled_plugin_enabled(
-                    "background-watch",
-                    &c.plugins.enabled_plugins,
-                    &c.plugins.disabled_plugins,
-                );
-                (mr, ss, co, bw)
-            });
+    let (profile_label, routing_on, smart_switch_on, coord_on, bg_watch_on) = state
+        .zhuye_config
+        .as_ref()
+        .map_or(("standard".to_string(), true, true, false, true), |c| {
+            let profile = state
+                .plugin_capabilities
+                .as_ref()
+                .filter(|caps| !caps.profile.is_empty())
+                .and_then(|caps| caps.profile.parse::<zhuye_protocol::PluginProfile>().ok())
+                .unwrap_or(c.plugins.profile);
+            let mr = zhuye_plugin::bundled_plugin_enabled_with_profile(
+                "model-routing",
+                profile,
+                &c.plugins.enabled_plugins,
+                &c.plugins.disabled_plugins,
+            );
+            let ss = zhuye_plugin::bundled_plugin_enabled_with_profile(
+                "smart-switch",
+                profile,
+                &c.plugins.enabled_plugins,
+                &c.plugins.disabled_plugins,
+            );
+            let co = zhuye_task::coordinator::CoordinatorConfig::from_env_or_config(
+                c.coordinator
+                    .as_ref()
+                    .unwrap_or(&zhuye_config::CoordinatorSection::default()),
+            )
+            .enabled;
+            let bw = zhuye_plugin::bundled_plugin_enabled_with_profile(
+                "background-watch",
+                profile,
+                &c.plugins.enabled_plugins,
+                &c.plugins.disabled_plugins,
+            );
+            (profile.as_str().to_string(), mr, ss, co, bw)
+        });
     let flag = |b: bool| if b { "on" } else { "off" };
     let bg_active = state
         .bg_tasks
@@ -733,7 +753,7 @@ pub(crate) fn push_status_notice(
         .count();
 
     let status = format!(
-        "/status:\n  model: {model}\n  hit model: {hit_model}\n  cwd: {cwd}\n  git: {branch}\n  mode: {}\n  vim: {vim}\n  cost: {cost}\n  tokens: {tokens}\n  context window: {context_window}\n  sandbox: {sandbox}\n  routing: model-routing={} · smart-switch={} · coordinator={}\n  background: watch={} · active={bg_active}\n  busy: {}",
+        "/status:\n  model: {model}\n  hit model: {hit_model}\n  cwd: {cwd}\n  git: {branch}\n  mode: {}\n  vim: {vim}\n  cost: {cost}\n  tokens: {tokens}\n  context window: {context_window}\n  sandbox: {sandbox}\n  plugins: profile={profile_label}\n  routing: model-routing={} · smart-switch={} · coordinator={}\n  background: watch={} · active={bg_active}\n  busy: {}",
         state.permission_mode.as_str(),
         flag(routing_on),
         flag(smart_switch_on),

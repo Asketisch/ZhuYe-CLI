@@ -113,7 +113,7 @@ fn render_install_report(report: &zhuye_plugin::InstallReport, marketplace: &str
     }
 }
 
-/// 列出已安装插件与配置文件中启用态。
+/// 列出已安装插件与内建 bundled 插件（含启用状态与 profile）。
 pub fn list() -> anyhow::Result<()> {
     let root = plugins_root()?;
     let mgr = PluginManager::load(&root)?;
@@ -125,97 +125,192 @@ pub fn list() -> anyhow::Result<()> {
             "(no plugins installed under {}; run `zhuye-cli plugin install <path>`)",
             root.display()
         );
+    } else {
+        println!(
+            "{:<32}  {:<10}  {:<8}  {:<10}  path",
+            "id", "version", "scope", "enabled"
+        );
+        for (id, entry, on) in items {
+            let disabled = cfg.plugins.is_disabled(id.name());
+            let status = if disabled {
+                "disabled"
+            } else if on {
+                "enabled"
+            } else {
+                "installed"
+            };
+            println!(
+                "{:<32}  {:<10}  {:<8}  {:<10}  {}",
+                truncate_chars(id.as_str(), 32),
+                truncate_chars(&entry.version, 10),
+                scope_label(entry.scope),
+                status,
+                entry.install_path.display()
+            );
+        }
+    }
+    println!();
+    println!("Builtin bundled plugins (profile={}):", cfg.plugins.profile);
+    println!(
+        "{:<20}  {:<10}  {:<10}  {:<10}",
+        "name", "default", "status", "source"
+    );
+    for &(name, default_on) in zhuye_plugin::BUNDLED_PLUGIN_DEFAULTS {
+        let active = zhuye_plugin::bundled_plugin_enabled_with_profile(
+            name,
+            cfg.plugins.profile,
+            &cfg.plugins.enabled_plugins,
+            &cfg.plugins.disabled_plugins,
+        );
+        let status = if active {
+            "enabled"
+        } else if cfg.plugins.is_disabled(name) {
+            "disabled"
+        } else {
+            "off"
+        };
+        let def_label = if default_on { "on" } else { "off" };
+        println!("{:<20}  {:<10}  {:<10}  builtin", name, def_label, status);
+    }
+    Ok(())
+}
+
+/// 显示插件元数据详情（支持外部已安装插件与内建 bundled 插件）。
+pub fn info(id_str: &str) -> anyhow::Result<()> {
+    let root = plugins_root()?;
+    let mgr = PluginManager::load(&root)?;
+    let target = parse_id_or_bundled(id_str)?;
+    let cfg = zhuye_config::load_default();
+    if let Some(id) = target.full_id.as_ref()
+        && let Some(entry) = mgr.lookup_entry(id)
+    {
+        let enabled = cfg.plugins.enabled_plugins.iter().any(|p| p == id.as_str());
+        println!("id          : {id}");
+        println!("name        : {}", id.name());
+        println!("marketplace : {}", id.marketplace());
+        println!("version     : {}", entry.version);
+        println!("scope       : {}", scope_label(entry.scope));
+        println!("enabled     : {enabled}");
+        println!("install_path: {}", entry.install_path.display());
+        println!("installed_at: {}", entry.installed_at);
+        if let Some(manifest_path) = PluginManifest::find_in_dir(&entry.install_path)
+            && let Ok(manifest) = PluginManifest::from_path(&manifest_path)
+            && let Some(desc) = manifest.description
+        {
+            println!("description : {desc}");
+        }
+        let _ = std::mem::size_of::<InstalledPluginsFile>();
         return Ok(());
     }
-    println!(
-        "{:<32}  {:<10}  {:<8}  {:<10}  path",
-        "id", "version", "scope", "enabled"
-    );
-    for (id, entry, on) in items {
+    if zhuye_plugin::is_bundled_plugin(&target.short_name) {
+        let name = &target.short_name;
+        let default_on = zhuye_plugin::bundled_plugin_default_on(name);
+        let active = zhuye_plugin::bundled_plugin_enabled_with_profile(
+            name,
+            cfg.plugins.profile,
+            &cfg.plugins.enabled_plugins,
+            &cfg.plugins.disabled_plugins,
+        );
+        println!("id              : {name}@builtin");
+        println!("scope           : builtin");
+        println!("profile         : {}", cfg.plugins.profile);
+        println!("default_enabled : {default_on}");
         println!(
-            "{:<32}  {:<10}  {:<8}  {:<10}  {}",
-            truncate_chars(id.as_str(), 32),
-            truncate_chars(&entry.version, 10),
-            scope_label(entry.scope),
-            if on { "enabled" } else { "disabled" },
-            entry.install_path.display()
+            "status          : {}",
+            if active { "enabled" } else { "disabled" }
+        );
+        println!("explicit_disable: {}", cfg.plugins.is_disabled(name));
+        return Ok(());
+    }
+    Err(anyhow!("plugin '{}' not installed", target.display))
+}
+
+/// 在 `config.toml` 中启用已安装插件或内建 bundled 插件；
+/// 自动按短名清理 `disabled_plugins` 中的残留禁用条目，并在 `pure` 预设下补写入白名单。
+pub fn enable(id_str: &str) -> anyhow::Result<()> {
+    let target = parse_id_or_bundled(id_str)?;
+    let is_bundled = zhuye_plugin::is_bundled_plugin(&target.short_name);
+    let root = plugins_root()?;
+    let mgr = PluginManager::load(&root)?;
+    let installed = target
+        .full_id
+        .as_ref()
+        .is_some_and(|id| mgr.lookup_entry(id).is_some());
+    if !installed && !is_bundled {
+        bail!(
+            "plugin '{}' is not installed; run `zhuye-cli plugin install <path>` first",
+            target.display
+        );
+    }
+
+    let mut cfg = login::load_for_update()?;
+    let mut changed = false;
+
+    // 按短名移除禁用残留，防止手写裸名 `plan-mode` 后再 `enable plan-mode@builtin` 留残。
+    let before_disabled = cfg.plugins.disabled_plugins.len();
+    cfg.plugins
+        .disabled_plugins
+        .retain(|p| p.split('@').next() != Some(target.short_name.as_str()));
+    if cfg.plugins.disabled_plugins.len() != before_disabled {
+        changed = true;
+    }
+
+    let need_enabled_entry = installed
+        || !zhuye_plugin::bundled_plugin_default_on(&target.short_name)
+        || cfg.plugins.profile == zhuye_protocol::PluginProfile::Pure;
+    if need_enabled_entry {
+        let entry_key = target
+            .full_id
+            .as_ref()
+            .map_or_else(|| target.short_name.clone(), ToString::to_string);
+        let already = if is_bundled {
+            cfg.plugins
+                .enabled_plugins
+                .iter()
+                .any(|p| p.split('@').next() == Some(target.short_name.as_str()))
+        } else {
+            cfg.plugins.enabled_plugins.iter().any(|p| p == &entry_key)
+        };
+        if !already {
+            cfg.plugins.enabled_plugins.push(entry_key);
+            changed = true;
+        }
+    }
+
+    if changed {
+        let path = login::save_config(&cfg)?;
+        println!("enabled {} (written to {})", target.display, path.display());
+    } else {
+        println!(
+            "enabled {} (config.toml already up to date)",
+            target.display
         );
     }
     Ok(())
 }
 
-/// 显示插件元数据详情。
-pub fn info(id_str: &str) -> anyhow::Result<()> {
-    let root = plugins_root()?;
-    let mgr = PluginManager::load(&root)?;
-    let id = parse_id(id_str)?;
-    let entry = mgr
-        .lookup_entry(&id)
-        .ok_or_else(|| anyhow!("plugin '{id}' not installed"))?;
-    let cfg = zhuye_config::load_default();
-    let enabled = cfg.plugins.enabled_plugins.iter().any(|p| p == id.as_str());
-    println!("id          : {id}");
-    println!("name        : {}", id.name());
-    println!("marketplace : {}", id.marketplace());
-    println!("version     : {}", entry.version);
-    println!("scope       : {}", scope_label(entry.scope));
-    println!("enabled     : {enabled}");
-    println!("install_path: {}", entry.install_path.display());
-    println!("installed_at: {}", entry.installed_at);
-    if let Some(manifest_path) = PluginManifest::find_in_dir(&entry.install_path)
-        && let Ok(manifest) = PluginManifest::from_path(&manifest_path)
-        && let Some(desc) = manifest.description
-    {
-        println!("description : {desc}");
-    }
-    let _ = std::mem::size_of::<InstalledPluginsFile>();
-    Ok(())
-}
-
-/// 在 `config.toml` 中启用插件。
-pub fn enable(id_str: &str) -> anyhow::Result<()> {
-    let id = parse_id(id_str)?;
-    let key = id.to_string();
-    let mut cfg = login::load_for_update()?;
-    if !zhuye_plugin::is_bundled_plugin(id.name()) {
-        let root = plugins_root()?;
-        let mgr = PluginManager::load(&root)?;
-        if mgr.lookup_entry(&id).is_none() {
-            bail!("plugin '{id}' is not installed");
-        }
-    }
-    cfg.plugins
-        .disabled_plugins
-        .retain(|p| p != id.name() && p != &key);
-    if !cfg.plugins.enabled_plugins.iter().any(|p| p == &key) {
-        cfg.plugins.enabled_plugins.push(key.clone());
-    }
-    let path = login::save_config(&cfg)?;
-    println!("enabled {key} (written to {})", path.display());
-    Ok(())
-}
-
-/// 在 `config.toml` 中停用插件（bundled 插件同时记入 `disabled_plugins`）。
+/// 在 `config.toml` 中停用插件（支持裸名与 `<name>@builtin`；所有内建插件均写入 `disabled_plugins`）。
 pub fn disable(id_str: &str) -> anyhow::Result<()> {
-    let id = parse_id(id_str)?;
-    let key = id.to_string();
+    let target = parse_id_or_bundled(id_str)?;
+    let is_bundled = zhuye_plugin::is_bundled_plugin(&target.short_name);
     let mut cfg = login::load_for_update()?;
     let removed_enabled = {
         let before = cfg.plugins.enabled_plugins.len();
-        cfg.plugins
-            .enabled_plugins
-            .retain(|p| p != &key && p != id.name());
+        if is_bundled {
+            cfg.plugins
+                .enabled_plugins
+                .retain(|p| p.split('@').next() != Some(target.short_name.as_str()));
+        } else if let Some(id) = &target.full_id {
+            let key = id.to_string();
+            cfg.plugins.enabled_plugins.retain(|p| p != &key);
+        }
         cfg.plugins.enabled_plugins.len() != before
     };
-    let added_disabled = if zhuye_plugin::is_bundled_plugin(id.name()) {
-        let bare = id.name().to_string();
-        if !cfg
-            .plugins
-            .disabled_plugins
-            .iter()
-            .any(|p| p == &bare || p == &key)
-        {
-            cfg.plugins.disabled_plugins.push(bare);
+    let added_disabled = if is_bundled {
+        if !cfg.plugins.is_disabled(&target.short_name) {
+            cfg.plugins
+                .disabled_plugins
+                .push(target.storage_disable_key.clone());
             true
         } else {
             false
@@ -224,11 +319,11 @@ pub fn disable(id_str: &str) -> anyhow::Result<()> {
         false
     };
     if !removed_enabled && !added_disabled {
-        println!("plugin {key} already disabled (no-op)");
+        println!("plugin {} already disabled (no-op)", target.display);
         return Ok(());
     }
     let path = login::save_config(&cfg)?;
-    println!("disabled {key} (updated {})", path.display());
+    println!("disabled {} (updated {})", target.display, path.display());
     Ok(())
 }
 
@@ -305,11 +400,81 @@ fn parse_id(s: &str) -> anyhow::Result<PluginId> {
     PluginId::parse_user_input(s).map_err(|e| anyhow!("invalid plugin id '{s}': {e}"))
 }
 
+struct ParsedPluginTarget {
+    full_id: Option<PluginId>,
+    short_name: String,
+    display: String,
+    storage_disable_key: String,
+}
+
+/// 解析 `<name>@<marketplace>` 或裸内建插件名（如 `"plan-mode"`）。
+fn parse_id_or_bundled(s: &str) -> anyhow::Result<ParsedPluginTarget> {
+    if !s.contains('@') && zhuye_plugin::is_bundled_plugin(s) {
+        let full_id = PluginId::parse_user_input(&format!("{s}@builtin")).ok();
+        return Ok(ParsedPluginTarget {
+            full_id,
+            short_name: s.to_string(),
+            display: s.to_string(),
+            storage_disable_key: s.to_string(),
+        });
+    }
+    let id = parse_id(s)?;
+    let short_name = id.name().to_string();
+    let display = id.to_string();
+    Ok(ParsedPluginTarget {
+        storage_disable_key: display.clone(),
+        full_id: Some(id),
+        short_name,
+        display,
+    })
+}
+
 fn scope_label(scope: PluginScope) -> &'static str {
     match scope {
         PluginScope::Managed => "managed",
         PluginScope::User => "user",
         PluginScope::Project => "project",
         PluginScope::Local => "local",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::util::test_home::lock_home;
+    use tempfile::TempDir;
+
+    #[test]
+    fn bundled_plugin_list_info_disable_enable_round_trip() {
+        let home = TempDir::new().unwrap();
+        let _guard = lock_home(home.path());
+
+        // 1. list / info 直接支持内建默认开启插件（不要求 installed_plugins.json）。
+        list().unwrap();
+        info("plan-mode").unwrap();
+        info("smart-prompt@builtin").unwrap();
+
+        // 2. 裸名 disable 将其写入 disabled_plugins。
+        disable("plan-mode").unwrap();
+        let cfg = zhuye_config::load_default();
+        assert!(cfg.plugins.is_disabled("plan-mode"));
+
+        // 3. 带 @builtin 后缀 enable 清除裸名禁用残留，恢复启用。
+        enable("plan-mode@builtin").unwrap();
+        let cfg2 = zhuye_config::load_default();
+        assert!(!cfg2.plugins.is_disabled("plan-mode"));
+
+        // 4. Pure 预设下 enable 应将其写入 enabled_plugins 白名单。
+        let mut pure_cfg = zhuye_config::load_default();
+        pure_cfg.plugins.profile = zhuye_protocol::PluginProfile::Pure;
+        login::save_config(&pure_cfg).unwrap();
+        enable("plan-mode").unwrap();
+        let cfg3 = zhuye_config::load_default();
+        assert!(
+            cfg3.plugins
+                .enabled_plugins
+                .iter()
+                .any(|p| p.split('@').next() == Some("plan-mode"))
+        );
     }
 }

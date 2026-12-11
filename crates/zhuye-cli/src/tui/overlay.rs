@@ -123,26 +123,37 @@ pub(crate) fn open_split_overlay(state: &mut UiState) {
     ));
 }
 
-/// 打开 `/plugin` alt-screen 浮层。
+/// 打开 `/plugin` alt-screen 浮层（同时展示外部已装插件与内建 bundled 插件状态）。
 pub(crate) fn open_plugin_overlay(state: &mut UiState) {
-    let enabled: Vec<String> = state
-        .zhuye_config
-        .as_ref()
-        .map(|c| {
-            let disabled = &c.plugins.disabled_plugins;
-            c.plugins
-                .enabled_plugins
-                .iter()
-                .filter(|id| {
-                    !disabled
-                        .iter()
-                        .any(|d| d == *id || id.split('@').next() == Some(d.as_str()))
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let lines = crate::picker::plugin_overlay::load_plugins(&enabled);
+    let (profile, enabled, disabled): (zhuye_protocol::PluginProfile, Vec<String>, Vec<String>) =
+        state.zhuye_config.as_ref().map_or_else(
+            || {
+                (
+                    zhuye_protocol::PluginProfile::default(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            },
+            |c| {
+                let effective_profile = state
+                    .plugin_capabilities
+                    .as_ref()
+                    .filter(|caps| !caps.profile.is_empty())
+                    .and_then(|caps| caps.profile.parse::<zhuye_protocol::PluginProfile>().ok())
+                    .unwrap_or(c.plugins.profile);
+                (
+                    effective_profile,
+                    c.plugins.enabled_plugins.clone(),
+                    c.plugins.disabled_plugins.clone(),
+                )
+            },
+        );
+    let lines = crate::picker::plugin_overlay::load_plugins_with_profile(
+        profile,
+        &enabled,
+        &disabled,
+        state.plugin_capabilities.as_ref(),
+    );
     let mut pager = TranscriptPager::new(lines);
     pager.scroll_offset = 0;
     state.overlay = Some(LocalOverlay::Transcript(pager));
@@ -201,17 +212,29 @@ pub(crate) fn open_session_overlay(state: &mut UiState, entries: Vec<SessionEntr
     });
 }
 
-/// 打开 `/prompt` 提示词选择器。
+/// 打开 `/prompt` 提示词选择器（经 `smart-prompt` 插件扩展快照读取）。
 pub(crate) fn open_prompt_picker(state: &mut UiState, thread: &Arc<AgentThread>) {
-    let profiles = thread
-        .config()
-        .prompt_library
-        .read()
+    let Some(snap) = thread
+        .plugin_snapshot_provider("smart-prompt")
+        .and_then(|p| p.snapshot_any())
+        .and_then(|any| {
+            any.downcast_ref::<zhuye_plugin::native::ActivePromptPolicySnapshot>()
+                .cloned()
+        })
+    else {
+        state.history.push(UiHistoryItem::Notice(
+            "/prompt: smart-prompt 插件已禁用（disabled_plugins 或 pure profile），无法切换提示词预设。"
+                .into(),
+        ));
+        return;
+    };
+    let profiles = snap
+        .library
         .available_layers()
         .into_iter()
         .filter(|name| name != "default")
         .collect::<Vec<_>>();
-    let selected = match thread.config().current_prompt_selection() {
+    let selected = match snap.selection {
         zhuye_protocol::PromptSelection::Default => 0,
         zhuye_protocol::PromptSelection::Auto => 1,
         zhuye_protocol::PromptSelection::Manual { profile } => profiles
@@ -572,5 +595,31 @@ mod split_overlay_tests {
             .collect();
         assert!(s.contains("three"), "最新 feed 可见: {s}");
         assert!(!s.contains("[role-c1]"), "只取最近 2 个: {s}");
+    }
+
+    #[tokio::test]
+    async fn open_prompt_picker_handles_disabled_smart_prompt_plugin() {
+        let reg = Arc::new(zhuye_llm::ModelRegistry::new());
+        let tools = Arc::new(zhuye_tools::ToolRegistry::default());
+        let thread = Arc::new(zhuye_core::AgentThread::new(
+            zhuye_core::AgentConfig::new("mock/mock-1", std::path::PathBuf::from(".")),
+            reg,
+            tools,
+            None,
+            None,
+        ));
+        let mut state = UiState::default();
+        open_prompt_picker(&mut state, &thread);
+        assert!(
+            state.overlay.is_none(),
+            "未挂载 smart-prompt 时不应打开空选择器"
+        );
+        assert!(
+            matches!(
+                state.history.last(),
+                Some(UiHistoryItem::Notice(msg)) if msg.contains("smart-prompt")
+            ),
+            "应推送明确插件禁用提示"
+        );
     }
 }

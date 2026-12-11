@@ -155,7 +155,8 @@ pub async fn run_async(
     // v1.x:配置热重载 —— 监听 `~/.zhuye/config.toml` 变更,全量对齐 headless
     // 同步模型/插件/路由/MCP/hooks/coordinator/预算/窗口覆盖,并更新命令弹窗快照。
     if let Some(path) = zhuye_config::default_config_path() {
-        match zhuye_config::ConfigWatcher::spawn(path.clone(), runtime.config.clone()) {
+        match zhuye_config::ConfigWatcher::spawn(path.clone(), runtime.watcher_seed_config.clone())
+        {
             Ok(watcher) => {
                 crate::config_reload::spawn_config_reload_task(
                     watcher,
@@ -171,6 +172,7 @@ pub async fn run_async(
                         plugin_runtime: Some(runtime.plugin_runtime.clone()),
                         hook_engine: Some(runtime.hook_engine.clone()),
                         lifecycle_tx: runtime.lifecycle_tx.clone(),
+                        plugin_overrides: runtime.plugin_overrides.clone(),
                         cancel: runtime.cancel.clone(),
                     },
                 );
@@ -204,6 +206,7 @@ pub async fn run_async(
     // 目标(文件权限存储)。运行时句柄在 bootstrap 装配,这里只借用。
     state.model_registry = Some(runtime.registry.clone());
     state.zhuye_config = Some(runtime.config.clone());
+    state.plugin_capabilities = Some(thread.plugin_capabilities());
     state.persistent_permissions = runtime.persistent_permissions.clone();
     // v1.x:LSP 诊断注册表 —— `/lsp` 读它展示语言服务诊断状态。
     state.lsp_diagnostics = runtime.lsp_manager.as_ref().map(|m| m.diagnostics());

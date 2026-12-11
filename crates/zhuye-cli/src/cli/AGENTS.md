@@ -20,8 +20,8 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
 |---|---|
 | `cli/mod.rs` | 子命令模块声明(18 个子模块)与公共约定 |
 | `cli/util.rs` | 通用 CLI 辅助(`truncate_chars` 等) |
-| `cli/config.rs` | `config` 子命令:show / get / set / unset / edit / doctor |
-| `cli/doctor.rs` | `doctor` 环境诊断与 `--dump-config` 脱敏配置导出 |
+| `cli/config.rs` | `config` 子命令:show / get / set / unset / edit / doctor(含 `plugins.profile`) |
+| `cli/doctor.rs` | `doctor` 环境诊断与 `--dump-config` 脱敏配置导出(含 `plugins.profile`) |
 | `cli/hooks.rs` | `hooks` 子命令:ls / disable / enable(共享 disabled 状态持久化) |
 | `cli/init.rs` | `init` 初始化工作区 `AGENTS.md` |
 | `cli/login.rs` | `login` 凭证交互引导与 API Key 校验 |
@@ -29,7 +29,7 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
 | `cli/mcp.rs` | `mcp` 子命令:add / remove / ls / status / registry / test / auth |
 | `cli/models.rs` | `models` 子命令:列出与检查可用模型目录 |
 | `cli/pipeline.rs` | `pipeline` 子命令:run / team(DAG 多阶段流水线) |
-| `cli/plugin/{mod,release,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(install/ls/show/enable/disable/uninstall/marketplace;install 自指针 62ddd352 起经引擎 `install_local` 支持 `.tar.gz`/`.tgz` 归档直装,`.zip` 显式拒绝;**裸名 = Release 平台下载** —— `release.rs` 内嵌 submodule `plugins/catalog.toml` SSOT,按本机 target triple 从 GitHub Release 下载对应 `.tar.gz`,sha256 fail-closed 校验后交给 `install_local`,`ZHUYE_PLUGIN_RELEASE_API` 可整体覆盖清单端点,行为锚点 C23)。**校验和载体随上游发布流水线而异**(指针 e10ad34e 对真实 Release 核对):主 `v*` Release(`release.yml`)把逐资产 `.sha256` 合并为一份 `SHA256SUMS.txt` 后删除,附件里**没有** sidecar;逐资产 sidecar 只见于 `plugin-<name>-v*` 独立 Release。`expected_checksum` 聚合清单优先(**存在即权威**,缺条目不降级去猜 sidecar)、sidecar 回退、皆无即 fail-closed,且先于归档下载解析(缺载体不浪费流量);上游改校验载体布局时同步这里与 C23 的三种 mock 布局(main / standalone / none)。**裸名只放行 `kind == "binary-release"`,判定只看 `kind`、不猜目录名** —— `binary-local`(`browser`,以及指针 `b8b12892` 起登记进 catalog 的 `code-search`)不产出 Release 资产,裸名必须在触网前本地拒绝并给目录安装指引(行为锚点 C24;误判成分发型会打到 `releases/latest` 找一个永不存在的资产,报成误导性的「平台缺失」)。这类插件只能按目录 / 归档安装(`install_local`,行为锚点 C25) |
+| `cli/plugin/{mod,release,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(list/info/enable/disable 对齐 `@builtin` 与内置插件裸名、`load_bundled_with_profile`、`Pure` 预设白名单;install 自指针 62ddd352 起经引擎 `install_local` 支持 `.tar.gz`/`.tgz` 归档直装,`.zip` 显式拒绝;**裸名 = Release 平台下载** —— `release.rs` 内嵌 submodule `plugins/catalog.toml` SSOT,按本机 target triple 从 GitHub Release 下载对应 `.tar.gz`,sha256 fail-closed 校验后交给 `install_local`,`ZHUYE_PLUGIN_RELEASE_API` 可整体覆盖清单端点,行为锚点 C23)。**校验和载体随上游发布流水线而异**(指针 e10ad34e 对真实 Release 核对):主 `v*` Release(`release.yml`)把逐资产 `.sha256` 合并为一份 `SHA256SUMS.txt` 后删除,附件里**没有** sidecar;逐资产 sidecar 只见于 `plugin-<name>-v*` 独立 Release。`expected_checksum` 聚合清单优先(**存在即权威**,缺条目不降级去猜 sidecar)、sidecar 回退、皆无即 fail-closed,且先于归档下载解析(缺载体不浪费流量);上游改校验载体布局时同步这里与 C23 的三种 mock 布局(main / standalone / none)。**裸名只放行 `kind == "binary-release"`,判定只看 `kind`、不猜目录名** —— `binary-local`(`browser`,以及指针 `b8b12892` 起登记进 catalog 的 `code-search`)不产出 Release 资产,裸名必须在触网前本地拒绝并给目录安装指引(行为锚点 C24;误判成分发型会打到 `releases/latest` 找一个永不存在的资产,报成误导性的「平台缺失」)。这类插件只能按目录 / 归档安装(`install_local`,行为锚点 C25) |
 | `cli/secrets.rs` | `secrets` 子命令:set / list / delete(走 `zhuye_secrets`) |
 | `cli/task.rs` | `task` 与 `task team` CRUD(`TaskManager` + 团队同步) |
 | `cli/update.rs` | `update` 自更新检查与执行 |
@@ -70,7 +70,7 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
    bootstrap 的 `PreferenceTool`、pre_loop 注入侧三方共用
    `$ZHUYE_HOME/preferences.json`(`zhuye_config::data_path_or_relative`,
    每次全量「load → 改 → save」不养进程内副本)。实现照搬引擎
-   `runtime/zhuye-cli/src/commands/preference.rs`(指针 2eb2937 引入),
+   `runtime/cli/src/commands/preference.rs`(指针 2eb2937 引入;2b723bc2 前目录名为 `zhuye-cli`),
    两侧漂移时以引擎为准同步;装配面四件同步见 [crate 篇](../../AGENTS.md)
    契约 13。
 

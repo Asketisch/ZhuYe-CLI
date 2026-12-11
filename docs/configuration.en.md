@@ -5,7 +5,7 @@
 > The TUI's CLI flags, data directory, environment variables, and the
 > commonly used config.toml sections. The complete field-level definition of
 > config.toml is provided by the core engine — see the submodule's
-> [zhuye-agent/docs/configuration.en.md](../zhuye-agent/docs/configuration.en.md).
+> [zhuye-agent/docs/guides/configuration.en.md](../zhuye-agent/docs/guides/configuration.en.md).
 > For commands and key bindings see [slash-commands.md](slash-commands.en.md);
 > for architecture see [architecture.md](architecture.en.md).
 
@@ -38,7 +38,8 @@ Launching without a subcommand starts the TUI. Common flags (see
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
-            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
+            [-i PATH]... [--plugin PATH]... [--disable-plugin ID]...
+            [--plugin-profile standard|pure] [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
@@ -48,6 +49,8 @@ zhuye-cli --agent reviewer --prompt "review current branch" # select an agent pr
 zhuye-cli --prompt-profile concise                          # activate a prompt-profile layer
 zhuye-cli -i ./diagram.png --prompt "analyze diagram"       # attach an image at launch
 zhuye-cli --plugin ./my-plugin                              # load an extra local plugin directory
+zhuye-cli --disable-plugin plan-mode                        # disable a bundled plugin by id (repeatable)
+zhuye-cli --plugin-profile pure                             # pure preset (core essentials + whitelisted only; alias --profile)
 zhuye-cli --resume sess_abc123                              # resume a specific session
 zhuye-cli -c                                                # continue the last session
 zhuye-cli -r 2                                              # resume the 2nd most recent session
@@ -121,11 +124,11 @@ document):
 | `[notifications.tui]` | Terminal notification toggles and channels |
 | `[telemetry]` | `redact` / `max_bytes` / `record_tool_schemas`, etc. |
 | `[model_discovery]` | Runtime resolution rules for `model = "free"` |
-| `[plugins]` | `enabled_plugins` / `disabled_plugins` — gated bundled plugin toggles (web-search / notebook on by default; explicit disable = tool unregistered) |
+| `[plugins]` | `profile` (`standard` \| `pure`), `enabled_plugins` / `disabled_plugins` — bundled plugin preset and overrides (`plan-mode` / `goal-mode` / `smart-prompt` / `web-search`, etc. follow the profile gate; explicit disable keeps tools/surfaces unmounted; CLI `--plugin-profile` / `--disable-plugin` override per run) |
 | `[subagent_models]` | Subagent-only model endpoints (v1 section name `[subagent_providers]`; the old name migrates on load) |
 
 ## 5. Further Reading
 
-- [zhuye-agent/docs/configuration.en.md](../zhuye-agent/docs/configuration.en.md) —— complete config.toml field definitions (external link, submodule; includes the v1 → v2 migration table)
+- [zhuye-agent/docs/guides/configuration.en.md](../zhuye-agent/docs/guides/configuration.en.md) —— complete config.toml field definitions (external link, submodule; includes the v1 → v2 migration table)
 - [slash-commands.md](slash-commands.en.md) —— runtime adjustment entry points such as `/model` and `/permissions`
 - [SECURITY.md](../SECURITY.en.md) —— the security perspective on the permission chain, sandbox, and redaction

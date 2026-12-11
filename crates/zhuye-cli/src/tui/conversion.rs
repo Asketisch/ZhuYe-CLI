@@ -594,6 +594,8 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
             }
             UiEventKind::Notice(line)
         }
+        PluginsConfigured(pc) => UiEventKind::PluginsConfigured(pc),
+        PluginState(ps) => UiEventKind::PluginState(ps),
     };
     Some(UiEvent { kind })
 }
@@ -1835,5 +1837,38 @@ mod tests {
                 is_background_wake: false
             } if turn_id == tid
         ));
+    }
+
+    #[test]
+    fn plugins_configured_and_plugin_state_convert_cleanly() {
+        use zhuye_protocol::{BundledPluginStatus, PluginsConfiguredEvent, event_msg::EventMsg};
+        let payload = PluginsConfiguredEvent {
+            profile: "pure".into(),
+            active_plugins: vec!["goal-mode".into()],
+            disabled_plugins: vec!["plan-mode".into()],
+            bundled_plugins: vec![BundledPluginStatus {
+                name: "goal-mode".into(),
+                default_enabled: true,
+                enabled: true,
+                disabled_explicitly: false,
+            }],
+        };
+
+        let configured = convert_event(zhuye_protocol::Event::new(
+            "cfg-1",
+            EventMsg::PluginsConfigured(payload.clone()),
+        ))
+        .unwrap();
+        assert_eq!(
+            configured.kind,
+            UiEventKind::PluginsConfigured(payload.clone())
+        );
+
+        let state = convert_event(zhuye_protocol::Event::new(
+            "q-1",
+            EventMsg::PluginState(payload.clone()),
+        ))
+        .unwrap();
+        assert_eq!(state.kind, UiEventKind::PluginState(payload));
     }
 }

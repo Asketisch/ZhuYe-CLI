@@ -249,3 +249,152 @@ def test_gated_plugin_disabled_unregisters_web_search(tui, mock_script, sandbox)
         # 直调被禁用的工具 → 未注册错误(tool not found),而非执行错误。
         txt2 = s.wait_text("✗ web_search", timeout=30)
         assert "tool not found" in txt2, f"禁用后直调应报未注册错误:\n{txt2[-600:]}"
+
+
+def test_bundled_plan_mode_default_on_registers_plan_tools(tui, mock_script) -> None:
+    """G7 默认 Standard 预设下 `plan-mode` 内置插件挂载 PlanWrite 等规划工具。"""
+    from tui_pty import text_reply, tool_call
+
+    script = mock_script(
+        [
+            tool_call("tool_search", {"query": "PlanWrite"}),
+            text_reply("G7_OK"),
+        ]
+    )
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("find plan tool")
+        s.key("enter")
+        txt = s.wait_text("✓ tool_search", timeout=30)
+        assert "PlanWrite [builtin]" in txt, (
+            f"默认开启 plan-mode 时 tool_search 应命中 PlanWrite:\n{txt[-600:]}"
+        )
+
+
+def test_disabled_plan_mode_fails_closed(tui, mock_script, sandbox) -> None:
+    """G8 `--disable-plugin plan-mode`: fail-closed 拒配 `--plan-mode` 与 `/plan` 控制面。"""
+    from tui_pty import TuiSession, text_reply, tool_call
+
+    # 1. `--plan-mode` 与 `--disable-plugin plan-mode` 冲突 → 启动期非 0 退出。
+    with TuiSession(
+        sandbox,
+        args=["--plan-mode", "--disable-plugin", "plan-mode"],
+        env=sandbox.mock_env(),
+        cols=100,
+        rows=30,
+    ) as bad:
+        deadline = time.monotonic() + 20
+        rc = None
+        while time.monotonic() < deadline:
+            rc = bad.returncode()
+            if rc is not None:
+                break
+            time.sleep(0.1)
+        assert rc is not None and rc != 0, f"禁用 plan-mode + --plan-mode 必须非 0 退出, rc={rc}"
+        assert "plan-mode" in bad.raw_output(), (
+            f"错误输出应提及 plan-mode:\n{bad.raw_output()[-500:]}"
+        )
+
+    # 2. `--disable-plugin plan-mode` 启动后工具面无 PlanWrite/ExitPlanMode 且 `/plan` 收到 plugin_disabled 错误不挂死。
+    script = mock_script(
+        [
+            tool_call("tool_search", {"query": "PlanWrite"}),
+            tool_call("PlanWrite", {"path": "x.md", "content": "blocked"}),
+            text_reply("G8_DONE"),
+        ]
+    )
+    with tui(args=["--disable-plugin", "plan-mode"], script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("check plan tools")
+        s.key("enter")
+        txt = s.wait_text("✓ tool_search", timeout=30)
+        assert "PlanWrite [builtin]:" not in txt, (
+            f"禁用 plan-mode 后不应注册 PlanWrite:\n{txt[-600:]}"
+        )
+        assert "ExitPlanMode [builtin]:" not in txt, (
+            f"禁用 plan-mode 后不应注册 ExitPlanMode:\n{txt[-600:]}"
+        )
+        txt_call = s.wait_text("✗ PlanWrite", timeout=30)
+        assert "tool not found" in txt_call, (
+            f"禁用 plan-mode 后直调 PlanWrite 应报未注册错误:\n{txt_call[-600:]}"
+        )
+        s.wait_idle(timeout=20)
+
+        s.type_text("/")
+        s._pump(settle=0.4, max_wait=0.8)
+        s.type_text("plan ship feature")
+        s._pump(settle=0.4, max_wait=0.8)
+        s.key("enter")
+        txt2 = s.wait_text("plan-mode", timeout=20)
+        assert "未启用" in txt2 or "plugin_disabled" in txt2, (
+            f"禁用态提交 /plan 应返回明确错误提示:\n{txt2[-600:]}"
+        )
+
+
+def test_pure_profile_disables_default_plugins_unless_whitelisted(
+    tui, mock_script, sandbox
+) -> None:
+    """G9 `--plugin-profile pure` 关闭非基座默认插件,并允许白名单精确放行。"""
+    from tui_pty import text_reply, tool_call
+
+    # 1. Pure 预设下: web-search 与 smart-prompt 关闭, `/status` 显示 profile=pure。
+    script = mock_script(
+        [
+            tool_call("tool_search", {"query": "web_search"}),
+            text_reply("G9_PURE"),
+        ]
+    )
+    with tui(args=["--plugin-profile", "pure"], script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/")
+        s._pump(settle=0.4, max_wait=0.8)
+        s.type_text("status")
+        s._pump(settle=0.4, max_wait=0.8)
+        s.key("enter")
+        txt_st = s.wait_text("profile=pure", timeout=20)
+        assert "profile=pure" in txt_st
+
+        s.type_text("/")
+        s._pump(settle=0.4, max_wait=0.8)
+        s.type_text("prompt")
+        s._pump(settle=0.4, max_wait=0.8)
+        s.key("enter")
+        txt_pr = s.wait_text("smart-prompt", timeout=20)
+        assert "已禁用" in txt_pr, f"pure 预设下 /prompt 应提示 smart-prompt 已禁用:\n{txt_pr[-600:]}"
+
+        s.type_text("search tools under pure")
+        s.key("enter")
+        txt_ts = s.wait_text("✓ tool_search", timeout=30)
+        assert "No tools matched" in txt_ts, f"pure 下 web_search 不应注册:\n{txt_ts[-600:]}"
+
+    # 2. Pure + `[plugins].enabled_plugins = ["goal-mode"]` 精确放行 goal 工具。
+    _write_sandbox_config(
+        sandbox,
+        '[plugins]\nprofile = "pure"\nenabled_plugins = ["goal-mode"]\n',
+    )
+    script2 = mock_script(
+        [
+            tool_call("tool_search", {"query": "goal"}),
+            text_reply("G9_WHITELIST"),
+        ]
+    )
+    with tui(script=script2) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("search goal")
+        s.key("enter")
+        txt_g = s.wait_text("✓ tool_search", timeout=30)
+        assert "goal [builtin]" in txt_g, f"pure 放行 goal-mode 后应命中 goal:\n{txt_g[-600:]}"
+
+
+def test_plugin_overlay_lists_bundled_plugins_and_profile(tui) -> None:
+    """G10 `/plugin` overlay 在已有已装区块外展示 `Builtin Bundled Plugins` 与生效 profile。"""
+    with tui(args=["--plugin-profile", "pure"], cols=120, rows=40) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("/")
+        s._pump(settle=0.5, max_wait=1.0)
+        s.type_text("plugin")
+        s._pump(settle=0.5, max_wait=1.0)
+        s.key("enter")
+        txt = s.wait_text("Builtin Bundled Plugins", timeout=20)
+        for token in ("Installed Plugins", "Builtin Bundled Plugins", "profile=pure", "plan-mode"):
+            assert token in txt, f"/plugin overlay 应包含 {token}:\n{txt[-800:]}"

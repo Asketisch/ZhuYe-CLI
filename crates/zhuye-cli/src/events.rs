@@ -535,6 +535,8 @@ pub struct UiState {
     pub hook_engine: Option<std::sync::Arc<zhuye_hooks::HookEngine>>,
     /// `/title` 设置的自定义终端窗口标题（`None` 时按 model/mode/git 自动生成）。
     pub custom_title: Option<String>,
+    /// 当前会话生效的插件预设与启用/禁用能力快照（启动期读取并在 `PluginsConfigured`/`PluginState` 到达时更新）。
+    pub plugin_capabilities: Option<zhuye_protocol::PluginsConfiguredEvent>,
 }
 
 /// 后台任务运行态（镜像 `zhuye_protocol::BackgroundTaskStatusMirror`）。
@@ -908,6 +910,7 @@ impl Default for UiState {
             memory_store: None,
             hook_engine: None,
             custom_title: None,
+            plugin_capabilities: None,
         }
     }
 }

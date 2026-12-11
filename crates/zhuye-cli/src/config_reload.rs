@@ -31,6 +31,7 @@ pub(crate) struct ConfigReloadDeps {
     pub plugin_runtime: Option<SharedPluginRuntime>,
     pub hook_engine: Option<Arc<zhuye_hooks::HookEngine>>,
     pub lifecycle_tx: tokio::sync::mpsc::Sender<zhuye_protocol::Event>,
+    pub plugin_overrides: crate::bootstrap::CliPluginOverrides,
     pub cancel: CancellationToken,
 }
 
@@ -128,7 +129,11 @@ pub(crate) fn spawn_config_reload_task(
             if changed.is_err() {
                 break;
             }
-            let new_cfg = rx.borrow().clone();
+            let mut new_cfg = rx.borrow().clone();
+            deps.plugin_overrides.apply(&mut new_cfg);
+            if prev == new_cfg {
+                continue;
+            }
             match handle_reload(&prev, &new_cfg, &registry, &agent_cfg, &path, &ui_tx, &deps).await
             {
                 Ok(()) => {}
@@ -467,6 +472,7 @@ mod tests {
                 // 测试装配不涉及插件提示词段与流量变换,sink 置 None。
                 prompt_sections_sink: None,
                 traffic_transforms_sink: None,
+                extra: Default::default(),
             },
         )
         .await;
@@ -488,6 +494,7 @@ mod tests {
             plugin_runtime: Some(plugin_rt.clone()),
             hook_engine: Some(hooks),
             lifecycle_tx,
+            plugin_overrides: Default::default(),
             cancel: CancellationToken::new(),
         };
 
@@ -562,6 +569,7 @@ mod tests {
             plugin_runtime: None,
             hook_engine: Some(hooks),
             lifecycle_tx,
+            plugin_overrides: Default::default(),
             cancel: CancellationToken::new(),
         };
 
@@ -600,5 +608,29 @@ mod tests {
             ui_ev.kind,
             crate::adapter::UiEventKind::ConfigReloaded { .. }
         ));
+    }
+
+    #[test]
+    fn cli_plugin_overrides_survive_disk_reload_merge() {
+        let overrides = crate::bootstrap::CliPluginOverrides {
+            plugin_profile: Some(zhuye_protocol::PluginProfile::Pure),
+            disable_plugins: vec!["plan-mode".into()],
+        };
+        let mut disk_cfg = ZhuyeConfig::default();
+        overrides.apply(&mut disk_cfg);
+        assert_eq!(
+            disk_cfg.plugins.profile,
+            zhuye_protocol::PluginProfile::Pure
+        );
+        assert_eq!(
+            disk_cfg.plugins.disabled_plugins,
+            vec!["plan-mode".to_string()]
+        );
+        // 幂等再应用不重复追加。
+        overrides.apply(&mut disk_cfg);
+        assert_eq!(
+            disk_cfg.plugins.disabled_plugins,
+            vec!["plan-mode".to_string()]
+        );
     }
 }

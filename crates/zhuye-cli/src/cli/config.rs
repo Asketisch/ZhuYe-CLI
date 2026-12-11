@@ -104,6 +104,7 @@ pub fn allowed_keys() -> &'static [&'static str] {
         "model.context_window",
         "model.reasoning_effort",
         "hooks.enabled",
+        "plugins.profile",
         "prompt_guard.enabled",
     ]
 }
@@ -182,6 +183,11 @@ pub fn apply_set(cfg: &mut ZhuyeConfig, key: &str, value: &str) -> Result<(), St
                 .collect();
             cfg.hooks.enabled = Some(items);
         }
+        "plugins.profile" => {
+            cfg.plugins.profile = value
+                .parse::<zhuye_protocol::PluginProfile>()
+                .map_err(|e| format!("invalid plugin profile '{value}': {e}"))?;
+        }
         "prompt_guard.enabled" => {
             let sec = cfg.prompt_guard.get_or_insert_with(Default::default);
             sec.enabled = Some(parse_bool(value, key)?);
@@ -229,6 +235,7 @@ pub fn apply_unset(cfg: &mut ZhuyeConfig, key: &str) -> Result<(), String> {
             }
         }
         "hooks.enabled" => cfg.hooks.enabled = None,
+        "plugins.profile" => cfg.plugins.profile = zhuye_protocol::PluginProfile::default(),
         "prompt_guard.enabled" => cfg.prompt_guard = None,
         _ => return Err(format!("unknown key '{key}'; run `zhuye-cli config ls`")),
     }
@@ -311,6 +318,7 @@ pub fn current_value_of(cfg: &ZhuyeConfig, key: &str) -> String {
             .enabled
             .clone()
             .map_or_else(String::new, |v| v.join(",")),
+        "plugins.profile" => cfg.plugins.profile.as_str().to_string(),
         "prompt_guard.enabled" => cfg
             .prompt_guard
             .as_ref()
@@ -431,6 +439,11 @@ model = "claude-3-5-sonnet-latest"
         assert_eq!(current_value_of(&cfg, "google.api_key"), "AIz…234");
         apply_unset(&mut cfg, "google.model").unwrap();
         assert_eq!(current_value_of(&cfg, "google.model"), "<unset>");
+        apply_set(&mut cfg, "plugins.profile", "pure").unwrap();
+        assert_eq!(current_value_of(&cfg, "plugins.profile"), "pure");
+        apply_unset(&mut cfg, "plugins.profile").unwrap();
+        assert_eq!(current_value_of(&cfg, "plugins.profile"), "standard");
+        assert!(apply_set(&mut cfg, "plugins.profile", "invalid").is_err());
         assert!(apply_set(&mut cfg, "nope", "x").is_err());
     }
 }

@@ -37,67 +37,101 @@ nonminimal_bool    = { level = "allow", priority = 10 }
 manual_div_ceil    = { level = "allow", priority = 10 }
 
 [workspace.dependencies]
+# ── 上游 submodule 原生裸包名镜像（供子模块内 crate 通过 `workspace = true` 继承解析）──
 # protocol 层
-zhuye-protocol = { path = "zhuye-agent/crates/protocol/zhuye-protocol" }
+protocol = { path = "zhuye-agent/crates/protocol/protocol" }
 
 # abilities 层
-zhuye-llm        = { path = "zhuye-agent/crates/abilities/zhuye-llm", features = ["experimental"] }
-zhuye-tools      = { path = "zhuye-agent/crates/abilities/zhuye-tools", features = ["experimental"] }
-zhuye-hooks      = { path = "zhuye-agent/crates/abilities/zhuye-hooks", features = ["experimental"] }
-zhuye-skills     = { path = "zhuye-agent/crates/abilities/zhuye-skills" }
-zhuye-bm25       = { path = "zhuye-agent/crates/abilities/zhuye-bm25" }
-zhuye-memory     = { path = "zhuye-agent/crates/abilities/zhuye-memory", features = ["experimental"] }
-zhuye-agent-def  = { path = "zhuye-agent/crates/abilities/zhuye-agent-def" }
-zhuye-prompt     = { path = "zhuye-agent/crates/abilities/zhuye-prompt", features = ["experimental"] }
-zhuye-compact    = { path = "zhuye-agent/crates/abilities/zhuye-compact", features = ["experimental"] }
-zhuye-recovery   = { path = "zhuye-agent/crates/abilities/zhuye-recovery" }
-zhuye-notes      = { path = "zhuye-agent/crates/abilities/zhuye-notes" }
-zhuye-sanitize   = { path = "zhuye-agent/crates/abilities/zhuye-sanitize" }
-# zhuye-kms 上游 8da90e5 起由 abilities 归位 integrations(plugins/kms 的能力本体),
-# 镜像路径同步跟随(见 CONTRIBUTING.md「submodule 工作流」)。
-zhuye-kms        = { path = "zhuye-agent/crates/integrations/zhuye-kms" }
+llm       = { path = "zhuye-agent/crates/abilities/llm", features = ["experimental"] }
+tools     = { path = "zhuye-agent/crates/abilities/tools", features = ["experimental"] }
+hooks     = { path = "zhuye-agent/crates/abilities/hooks", features = ["experimental"] }
+skills    = { path = "zhuye-agent/crates/abilities/skills" }
+bm25      = { path = "zhuye-agent/crates/abilities/bm25" }
+memory    = { path = "zhuye-agent/crates/abilities/memory", features = ["experimental"] }
+agent-def = { path = "zhuye-agent/crates/abilities/agent-def" }
+prompt    = { path = "zhuye-agent/crates/abilities/prompt", features = ["experimental"] }
+compact   = { path = "zhuye-agent/crates/abilities/compact", features = ["experimental"] }
+recovery  = { path = "zhuye-agent/crates/abilities/recovery" }
+notes     = { path = "zhuye-agent/crates/abilities/notes" }
+sanitize  = { path = "zhuye-agent/crates/abilities/sanitize" }
 
 # resources 层
-# v0.1.8-develop:zhuye-fs / zhuye-git 为 submodule 新增 crate,
-# 被可达核心 crate 以 workspace 继承引用(memory/tools/rollout/stream/exec),
-# 必须在此镜像声明(见 AGENTS.md 关键约束 1)。
-zhuye-fs          = { path = "zhuye-agent/crates/resources/zhuye-fs" }
-zhuye-git         = { path = "zhuye-agent/crates/resources/zhuye-git" }
-zhuye-config      = { path = "zhuye-agent/crates/resources/zhuye-config", features = ["experimental"] }
-zhuye-permissions = { path = "zhuye-agent/crates/resources/zhuye-permissions", features = ["experimental"] }
-zhuye-plugin      = { path = "zhuye-agent/crates/resources/zhuye-plugin" }
-zhuye-rollout     = { path = "zhuye-agent/crates/resources/zhuye-rollout", features = ["experimental"] }
-zhuye-telemetry   = { path = "zhuye-agent/crates/resources/zhuye-telemetry" }
-zhuye-sandbox     = { path = "zhuye-agent/crates/resources/zhuye-sandbox", features = ["experimental"] }
-zhuye-ast         = { path = "zhuye-agent/crates/resources/zhuye-ast" }
-zhuye-audit       = { path = "zhuye-agent/crates/resources/zhuye-audit" }
-zhuye-secrets     = { path = "zhuye-agent/crates/resources/zhuye-secrets" }
-zhuye-wasm        = { path = "zhuye-agent/crates/resources/zhuye-wasm" }
-
-# integrations 层
-zhuye-mcp           = { path = "zhuye-agent/crates/integrations/zhuye-mcp" }
-zhuye-lsp           = { path = "zhuye-agent/crates/integrations/zhuye-lsp" }
-zhuye-stream        = { path = "zhuye-agent/crates/integrations/zhuye-stream", features = ["experimental"] }
-zhuye-integration   = { path = "zhuye-agent/crates/integrations/zhuye-integration" }
-zhuye-model-routing = { path = "zhuye-agent/crates/integrations/zhuye-model-routing" }
+config      = { path = "zhuye-agent/crates/resources/config", features = ["experimental"] }
+permissions = { path = "zhuye-agent/crates/resources/permissions", features = ["experimental"] }
+plugin      = { path = "zhuye-agent/crates/resources/plugin" }
+rollout     = { path = "zhuye-agent/crates/resources/rollout", features = ["experimental"] }
+telemetry   = { path = "zhuye-agent/crates/resources/telemetry" }
+sandbox     = { path = "zhuye-agent/crates/resources/sandbox", features = ["experimental"] }
+secrets     = { path = "zhuye-agent/crates/resources/secrets" }
+audit       = { path = "zhuye-agent/crates/resources/audit" }
+fs          = { path = "zhuye-agent/crates/resources/fs" }
+git         = { path = "zhuye-agent/crates/resources/git" }
+ast         = { path = "zhuye-agent/crates/resources/ast" }
+wasm        = { path = "zhuye-agent/crates/resources/wasm" }
 
 # orchestration 层
-# 注:zhuye-goal 是 zhuye-core 的传递依赖(core Cargo.toml 引用),必须声明;
-# zhuye-task/subagent 被 TUI 直接依赖。v1.x 起 submodule 的 facade/CLI crate
-# (zhuye/zhuye-exec)以 workspace 继承方式引用 discussion/pipeline,
-# 因此镜像必须列全,否则外层解析继承时缺表报错。
-zhuye-task        = { path = "zhuye-agent/crates/orchestration/zhuye-task", features = ["experimental"] }
-zhuye-subagent    = { path = "zhuye-agent/crates/orchestration/zhuye-subagent", features = ["experimental"] }
-zhuye-goal        = { path = "zhuye-agent/crates/orchestration/zhuye-goal", features = ["experimental"] }
-zhuye-discussion  = { path = "zhuye-agent/crates/orchestration/zhuye-discussion" }
-zhuye-pipeline    = { path = "zhuye-agent/crates/orchestration/zhuye-pipeline", features = ["experimental"] }
+subagent   = { path = "zhuye-agent/crates/orchestration/subagent", features = ["experimental"] }
+discussion = { path = "zhuye-agent/crates/orchestration/discussion" }
+task       = { path = "zhuye-agent/crates/orchestration/task", features = ["experimental"] }
+pipeline   = { path = "zhuye-agent/crates/orchestration/pipeline", features = ["experimental"] }
+goal       = { path = "zhuye-agent/crates/orchestration/goal", features = ["experimental"] }
 
-# runtime 层(核心引擎)
-# 注:develop 起 submodule 移除了 zhuye crate(顶层二进制由 zhuye/zhuye-cli facade 取代)。
-zhuye-core    = { path = "zhuye-agent/crates/runtime/zhuye-core", features = ["experimental"] }
-zhuye-session = { path = "zhuye-agent/crates/runtime/zhuye-session" }
-zhuye         = { path = "zhuye-agent/crates/runtime/zhuye" }
-zhuye-exec    = { path = "zhuye-agent/crates/runtime/zhuye-exec" }
+# integrations 层
+mcp           = { path = "zhuye-agent/crates/integrations/mcp" }
+lsp           = { path = "zhuye-agent/crates/integrations/lsp" }
+integration   = { path = "zhuye-agent/crates/integrations/integration" }
+stream        = { path = "zhuye-agent/crates/integrations/stream", features = ["experimental"] }
+model-routing = { path = "zhuye-agent/crates/integrations/model-routing" }
+
+# runtime 层
+core    = { path = "zhuye-agent/crates/runtime/core", features = ["experimental"] }
+session = { path = "zhuye-agent/crates/runtime/session" }
+exec    = { path = "zhuye-agent/crates/runtime/exec" }
+facade  = { path = "zhuye-agent/crates/runtime/facade" }
+
+# ── 下游 `crates/zhuye-cli` 沿用的 `zhuye-*` 包名别名镜像 ──
+# 上游 `896a5018` 去掉 crate 目录与 `[package].name` 的 `zhuye-` 前缀并保留
+# `[lib] name = "zhuye_*"`,这里通过 `package = "..."` 保持 `crates/zhuye-cli`
+# 既有依赖键与 `use zhuye_*::` 零改动。
+zhuye-protocol    = { package = "protocol", path = "zhuye-agent/crates/protocol/protocol" }
+zhuye-llm         = { package = "llm", path = "zhuye-agent/crates/abilities/llm", features = ["experimental"] }
+zhuye-tools       = { package = "tools", path = "zhuye-agent/crates/abilities/tools", features = ["experimental"] }
+zhuye-hooks       = { package = "hooks", path = "zhuye-agent/crates/abilities/hooks", features = ["experimental"] }
+zhuye-skills      = { package = "skills", path = "zhuye-agent/crates/abilities/skills" }
+zhuye-bm25        = { package = "bm25", path = "zhuye-agent/crates/abilities/bm25" }
+zhuye-memory      = { package = "memory", path = "zhuye-agent/crates/abilities/memory", features = ["experimental"] }
+zhuye-agent-def   = { package = "agent-def", path = "zhuye-agent/crates/abilities/agent-def" }
+zhuye-prompt      = { package = "prompt", path = "zhuye-agent/crates/abilities/prompt", features = ["experimental"] }
+zhuye-compact     = { package = "compact", path = "zhuye-agent/crates/abilities/compact", features = ["experimental"] }
+zhuye-recovery    = { package = "recovery", path = "zhuye-agent/crates/abilities/recovery" }
+zhuye-notes       = { package = "notes", path = "zhuye-agent/crates/abilities/notes" }
+zhuye-sanitize    = { package = "sanitize", path = "zhuye-agent/crates/abilities/sanitize" }
+zhuye-kms         = { package = "kms", path = "zhuye-agent/crates/integrations/kms" }
+zhuye-fs          = { package = "fs", path = "zhuye-agent/crates/resources/fs" }
+zhuye-git         = { package = "git", path = "zhuye-agent/crates/resources/git" }
+zhuye-config      = { package = "config", path = "zhuye-agent/crates/resources/config", features = ["experimental"] }
+zhuye-permissions = { package = "permissions", path = "zhuye-agent/crates/resources/permissions", features = ["experimental"] }
+zhuye-plugin      = { package = "plugin", path = "zhuye-agent/crates/resources/plugin" }
+zhuye-rollout     = { package = "rollout", path = "zhuye-agent/crates/resources/rollout", features = ["experimental"] }
+zhuye-telemetry   = { package = "telemetry", path = "zhuye-agent/crates/resources/telemetry" }
+zhuye-sandbox     = { package = "sandbox", path = "zhuye-agent/crates/resources/sandbox", features = ["experimental"] }
+zhuye-ast         = { package = "ast", path = "zhuye-agent/crates/resources/ast" }
+zhuye-audit       = { package = "audit", path = "zhuye-agent/crates/resources/audit" }
+zhuye-secrets     = { package = "secrets", path = "zhuye-agent/crates/resources/secrets" }
+zhuye-wasm        = { package = "wasm", path = "zhuye-agent/crates/resources/wasm" }
+zhuye-mcp         = { package = "mcp", path = "zhuye-agent/crates/integrations/mcp" }
+zhuye-lsp         = { package = "lsp", path = "zhuye-agent/crates/integrations/lsp" }
+zhuye-stream      = { package = "stream", path = "zhuye-agent/crates/integrations/stream", features = ["experimental"] }
+zhuye-integration = { package = "integration", path = "zhuye-agent/crates/integrations/integration" }
+zhuye-model-routing = { package = "model-routing", path = "zhuye-agent/crates/integrations/model-routing" }
+zhuye-task        = { package = "task", path = "zhuye-agent/crates/orchestration/task", features = ["experimental"] }
+zhuye-subagent    = { package = "subagent", path = "zhuye-agent/crates/orchestration/subagent", features = ["experimental"] }
+zhuye-goal        = { package = "goal", path = "zhuye-agent/crates/orchestration/goal", features = ["experimental"] }
+zhuye-discussion  = { package = "discussion", path = "zhuye-agent/crates/orchestration/discussion" }
+zhuye-pipeline    = { package = "pipeline", path = "zhuye-agent/crates/orchestration/pipeline", features = ["experimental"] }
+zhuye-core        = { package = "core", path = "zhuye-agent/crates/runtime/core", features = ["experimental"] }
+zhuye-session     = { package = "session", path = "zhuye-agent/crates/runtime/session" }
+zhuye-exec        = { package = "exec", path = "zhuye-agent/crates/runtime/exec" }
 
 # ── 通用外部依赖(与核心 workspace 对齐版本)──
 tokio              = { version = "1", features = ["full"] }

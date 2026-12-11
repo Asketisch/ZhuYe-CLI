@@ -928,3 +928,39 @@ def test_plugin_install_code_search_from_directory(sandbox) -> None:
     assert r_rm.returncode == 0, f"卸载应成功:rc={r_rm.returncode}: {r_rm.stderr}"
     r_after = run_cli(sandbox, "plugin", "list")
     assert "code-search@inline" not in r_after.stdout, "卸载后不应再列出插件"
+
+
+def test_bundled_plugin_cli_and_profile_config_roundtrip(sandbox) -> None:
+    """C26 内建 bundled 插件全周期(`list`/`info`/`disable`/`enable`)与 `plugins.profile` 读写。"""
+    r_ls = run_cli(sandbox, "plugin", "list")
+    assert r_ls.returncode == 0, f"plugin list 失败:{r_ls.stderr}"
+    for token in ("Builtin bundled plugins", "plan-mode", "goal-mode", "smart-prompt"):
+        assert token in r_ls.stdout, f"plugin list 应含 {token}:\n{r_ls.stdout}"
+
+    r_info = run_cli(sandbox, "plugin", "info", "plan-mode")
+    assert r_info.returncode == 0, f"plugin info plan-mode 失败:{r_info.stderr}"
+    assert "plan-mode@builtin" in r_info.stdout
+    assert "scope           : builtin" in r_info.stdout
+    assert "status          : enabled" in r_info.stdout
+
+    r_dis = run_cli(sandbox, "plugin", "disable", "plan-mode")
+    assert r_dis.returncode == 0, f"plugin disable plan-mode 失败:{r_dis.stderr}"
+    r_info_dis = run_cli(sandbox, "plugin", "info", "plan-mode")
+    assert "status          : disabled" in r_info_dis.stdout
+
+    r_ena = run_cli(sandbox, "plugin", "enable", "plan-mode@builtin")
+    assert r_ena.returncode == 0, f"plugin enable plan-mode@builtin 失败:{r_ena.stderr}"
+    r_info_ena = run_cli(sandbox, "plugin", "info", "plan-mode")
+    assert "status          : enabled" in r_info_ena.stdout
+
+    r_set = run_cli(sandbox, "config", "set", "plugins.profile", "pure")
+    assert r_set.returncode == 0, f"config set plugins.profile pure 失败:{r_set.stderr}"
+    r_doc = run_cli(sandbox, "doctor", "--dump-config")
+    assert r_doc.returncode == 0
+    doc_json = json.loads(r_doc.stdout)
+    assert doc_json["plugins"]["profile"] == "pure"
+
+    r_unset = run_cli(sandbox, "config", "unset", "plugins.profile")
+    assert r_unset.returncode == 0
+    r_doc2 = run_cli(sandbox, "doctor", "--dump-config")
+    assert json.loads(r_doc2.stdout)["plugins"]["profile"] == "standard"

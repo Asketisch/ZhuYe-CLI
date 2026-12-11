@@ -4,7 +4,7 @@
 
 > TUI 的启动参数、数据目录、环境变量与 config.toml 常用节。config.toml 的
 > 完整字段定义由核心引擎提供,见 submodule 的
-> [zhuye-agent/docs/configuration.md](../zhuye-agent/docs/configuration.md)。
+> [zhuye-agent/docs/guides/configuration.md](../zhuye-agent/docs/guides/configuration.md)。
 > 命令与按键参考见 [slash-commands.md](slash-commands.md);架构见
 > [architecture.md](architecture.md)。
 
@@ -35,7 +35,8 @@
 
 ```bash
 zhuye-cli [--cwd PATH] [--prompt TEXT] [--agent NAME] [--prompt-profile NAME]
-            [-i PATH]... [--plugin PATH]... [-c] [-r N] [--resume ID]
+            [-i PATH]... [--plugin PATH]... [--disable-plugin ID]...
+            [--plugin-profile standard|pure] [-c] [-r N] [--resume ID]
             [--plan-mode | --full-auto] [--fullscreen] [--auto-root]
             [--ephemeral-tasks] [--ephemeral-teams]
 
@@ -45,6 +46,8 @@ zhuye-cli --agent reviewer --prompt "审查当前分支"  # 指定 agent 档案�
 zhuye-cli --prompt-profile concise         # 启用会话 prompt-profile 层
 zhuye-cli -i ./diagram.png --prompt "分析图" # 附加图片启动
 zhuye-cli --plugin ./my-plugin             # 加载本地插件目录
+zhuye-cli --disable-plugin plan-mode       # 按 id 禁用内置插件(可多次传递)
+zhuye-cli --plugin-profile pure            # 纯净预设(只启用基座必需插件与显式放行项;别名 --profile)
 zhuye-cli --resume sess_abc123             # 恢复指定 session
 zhuye-cli -c                               # 继续上一次会话
 zhuye-cli -r 2                             # 恢复最近第 2 个 session
@@ -113,11 +116,11 @@ max_attempts = 10                   # 单次模型调用总尝试上限(含自�
 | `[notifications.tui]` | 终端通知开关与通道 |
 | `[telemetry]` | `redact` / `max_bytes` / `record_tool_schemas` 等 |
 | `[model_discovery]` | `model = "free"` 的运行时解析规则 |
-| `[plugins]` | `enabled_plugins` / `disabled_plugins` —— 门控型 bundled 插件开关(web-search / notebook 默认开,显式禁用 = 工具不进注册表) |
+| `[plugins]` | `profile`(`standard` \| `pure`)、`enabled_plugins` / `disabled_plugins` —— 内置插件预设与显式开关(`plan-mode` / `goal-mode` / `smart-prompt` / `web-search` 等随预设门控,`disabled_plugins` 显式禁用时工具/控制面不挂载;CLI `--plugin-profile` / `--disable-plugin` 可临时覆盖) |
 | `[subagent_models]` | 子代理专用模型端点(v1 段名 `[subagent_providers]`,旧名读入时自动迁移) |
 
 ## 5. 深入阅读
 
-- [zhuye-agent/docs/configuration.md](../zhuye-agent/docs/configuration.md) —— config.toml 完整字段定义(外链,submodule;含 v1 → v2 迁移表)
+- [zhuye-agent/docs/guides/configuration.md](../zhuye-agent/docs/guides/configuration.md) —— config.toml 完整字段定义(外链,submodule;含 v1 → v2 迁移表)
 - [slash-commands.md](slash-commands.md) —— `/model`、`/permissions` 等运行时调整入口
 - [SECURITY.md](../SECURITY.md) —— 权限链、沙箱与脱敏的安全视角

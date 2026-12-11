@@ -294,6 +294,7 @@ pub(crate) fn dump_effective_config(cfg: &zhuye_config::ZhuyeConfig) -> serde_js
         "mcp_servers": mcp,
         "lsp_servers": cfg.lsp_servers.servers.len(),
         "plugins": {
+            "profile": cfg.plugins.profile.as_str(),
             "enabled_plugins": cfg.plugins.enabled_plugins,
             "disabled_plugins": cfg.plugins.disabled_plugins,
             "marketplaces": cfg.plugins.marketplaces.keys().cloned().collect::<Vec<_>>(),
@@ -338,6 +339,7 @@ mod tests {
             ..Default::default()
         });
         let dump = dump_effective_config(&cfg);
+        assert_eq!(dump["plugins"]["profile"], "standard");
         let serialized = serde_json::to_string(&dump).unwrap();
         assert!(!serialized.contains("super-secret-token-value"));
         assert!(!serialized.contains("cred-secret-xyz"));

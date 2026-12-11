@@ -58,19 +58,20 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
    子命令必须多线程 `Runtime::new()`(跨 task 等待,current_thread 死锁,例外细节见
    cli 篇)。新增入口时按此选 runtime,不要把 TUI 路径改成多线程。
 6. **`unsafe` 边界**:`bootstrap.rs::run` 中的 `maybe_bridge_sandbox_os_level` 仅在构造 `tokio` runtime 之前的纯单线程启动期调用一次(SAFETY 论证在注释内),不得在异步/多线程期复制 `unsafe set_var` 写法;其余 unsafe 集中在 tui_core(见该篇)。
-7. **PlanWrite 三件套**:EnterPlanMode / ExitPlanMode / PlanWrite 必须一起注册
-   (ALWAYS_ON_TOOLS 含 PlanWrite,缺注册即 "tool not found")。上游 8da90e5 起
-   TUI 内置工具注册走单一事实源 `zhuye_tools::register_builtin_tools_with_gates`
-   (exec / lib facade 共用),三件套在其中保证 —— **勿在本仓 bootstrap 手工
-   内联追加工具注册**,新增装配需求对齐 headless `zhuye-exec/src/headless.rs`
-   参照物(`bootstrap_wiring.rs` 头注释)。
-8. **门控型 bundled 插件装配**(上游 8da90e5 基建):门控判定单一事实源是
-   `zhuye_plugin::bundled_plugin_enabled`(默认表 `BUNDLED_PLUGIN_DEFAULTS`);
-   bootstrap.rs 三处接线 —— 工具注册经 `bundled_tool_gates`(web-search /
-   notebook 默认开,`[plugins].disabled_plugins` 显式禁用 = 不进注册表)、
+6. **PlanWrite 三件套与 `plan-mode` 插件门控**:EnterPlanMode / ExitPlanMode / PlanWrite
+   统一经单一事实源 `zhuye_tools::register_builtin_tools_with_gates` 按 `plan-mode` 内置插件
+   开关与 `PluginProfile` 门控注册(`--plan-mode` 开启时若 `plan-mode` 禁用则 fail-closed 拒启)
+   —— **勿在本仓 bootstrap 手工内联追加工具注册**,新增装配需求对齐 headless
+   `zhuye-agent/crates/runtime/exec/src/headless.rs` 参照物(`bootstrap_wiring.rs` 头注释)。
+8. **门控型 bundled 插件装配**(上游 `8da90e5` 基建,`2b723bc2` 扩至 `PluginProfile`):
+   门控判定单一事实源是 `zhuye_plugin::bundled_plugin_enabled_with_profile`(默认表
+   `BUNDLED_PLUGIN_DEFAULTS`,预设 `PluginProfile::{Standard, Pure}`);
+   `TuiArgs` 支持 `--disable-plugin` 与 `--plugin-profile`(`--profile`),并通过
+   `CliPluginOverrides` + `watcher_seed_config` 在热重载期间持续生效;
+   bootstrap.rs 三处接线 —— 工具注册经 `bundled_tool_gates_with_profile`、
    verify-hooks 插件启用 = `enable_hook_names` 注入 `verification` / `test_runner`
-   (build_engine 前)、bootstrap_lsp 的 `lsp_plugin_disabled` 参数
-   (`plugins.is_disabled("lsp")`,config 激活语义不变)。改插件装配时三处同步。
+   (build_engine 前)、bootstrap_lsp 的 `lsp_disabled` 参数
+   (`plugins.is_disabled("lsp") || (profile == Pure && !enabled.any("lsp"))`)。改插件装配时同步。
 9. **导出 / 落盘统一走 `zhuye_fs::write_atomic`**,不要手写 temp+rename。
 10. **v1.12 子代理装配点**(`bootstrap_wiring::build_m5`):引擎 `c34c5a1`
     起要求装配点传 `factory.set_rollout_base(zhuye_rollout::path::default_base())`
@@ -234,8 +235,8 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       校验载体 / catalog 平台矩阵),升级指针时都应对真实 Release 核对一次。
     - **指针 `b8b12892`(新增 `code-search` 插件)**:引擎 2 提交,既有 crate 零 `.rs` 变更 ——
       协议 / experimental 门控 / `zhuye-config` / `zhuye-exec/src` 全零变更,`default_runtime_plugins`
-      仍 13 件,无新增装配点(本节不扩)。新增 `crates/integrations/zhuye-code-search`
-      (Remote `coidx-http-server` / Local 代理本机 `coidx-mcp-server` / Degraded 三态)与
+      仍 13 件,无新增装配点(本节不扩)。新增 `crates/integrations/code-search`
+      (原名 `zhuye-code-search`;Remote `coidx-http-server` / Local 代理本机 `coidx-mcp-server` / Degraded 三态)与
       `plugins/code-search`,后者在 catalog 里是 **`kind = "binary-local"`**(与 `browser` 同类,
       只出 `scripts/build_code_search_plugin.sh`,不产出 Release 资产)。本仓三处:
       ① **不进依赖图** —— 按上游该 crate 的禁止事项(与 `zhuye-browser` / `zhuye-memory-distill`
@@ -248,6 +249,19 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       —— 本仓 `crates/` 对 `ui_hints` / `extension_center` 零引用,TUI 无扩展中心面板可挂,
       应由该视图的批次同批接线(记入 tests/COVERAGE.md §8)。`commands` / `skills` /
       `mcp_servers` 三槽走既有 `bootstrap_plugins_v2` 通道,不受影响。
+    - **指针 `2b723bc2`(post-v0.1.24 架构收敛批次)**:引擎侧 ① 全部 39 个 workspace crate 目录与包名
+      去掉 `zhuye-` 前缀(lib 保留 `zhuye_*`);根 `Cargo.toml` 采用「无前缀包路径镜像(含 16 个
+      `experimental` feature)+ `zhuye-* = { package = "...", ... }` 兼容别名」双层声明,
+      `scripts/check_workspace_mirror.py` 双向校验,`scripts/create_tag.sh` 锁文件检查改按成员列表判定;
+      ② 引入 `PluginProfile::{Standard, Pure}` 与 `plan-mode` / `goal-mode` / `smart-prompt` 插件化
+      (`default_runtime_plugins` 按 `zhuye_session::plugins` 单一事实源装配,含 `smart-prompt` 与 `plan-mode`),
+      协议新增 `EventMsg::{PluginsConfigured, PluginState}`,工具层移除 `[tool_defer]` 静态门控(归插件管理);
+      ③ 旁路构造收口:`bootstrap_wiring::build_side_channel_factory` 委托 `zhuye_session::build_side_channel_factory`
+      (`session_side_channel_post_m4_hook(true)` + 外层保留 `prompt_guard`/`guard_stats` 设置),自动获得旁路挂载的 `plan-mode`/`smart-prompt`;
+      ④ `[goal]` config 段移除,`wire_goal_queue_plugin` 改用 `EffectiveProfile` 驱动;
+      ⑤ `bootstrap.rs` / `tui/mod.rs` / `config_reload.rs` 新增 `CliPluginOverrides` + `watcher_seed_config`,
+      使 `--disable-plugin` 与 `--plugin-profile` 在 `ConfigWatcher` 首次磁盘活动与后续配置重载期间持续保活。
+      `experimental_surface.rs` 扩至 27 项断言锚定新增 `PluginProfile` / `PluginsConfigured` / `PluginState` 消费面。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
 

@@ -40,12 +40,12 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 
 | 想了解什么(引擎侧) | 读 `zhuye-agent/` 内哪篇 |
 |---|---|
-| 协议契约:Op / EventMsg / Item / Submission | [crates/protocol/](zhuye-agent/crates/protocol/AGENTS.md) · [zhuye-protocol/](zhuye-agent/crates/protocol/zhuye-protocol/AGENTS.md) |
-| 能力原语:模型 / 工具 / hook | [crates/abilities/](zhuye-agent/crates/abilities/AGENTS.md) · [zhuye-llm/](zhuye-agent/crates/abilities/zhuye-llm/AGENTS.md) · [zhuye-tools/](zhuye-agent/crates/abilities/zhuye-tools/AGENTS.md) · [zhuye-hooks/](zhuye-agent/crates/abilities/zhuye-hooks/AGENTS.md) |
-| 资源层:配置 / 权限 / 插件 / 持久化 | [crates/resources/](zhuye-agent/crates/resources/AGENTS.md) · [zhuye-plugin/](zhuye-agent/crates/resources/zhuye-plugin/AGENTS.md) |
+| 协议契约:Op / EventMsg / Item / Submission | [crates/protocol/](zhuye-agent/crates/protocol/AGENTS.md) · [protocol/](zhuye-agent/crates/protocol/protocol/AGENTS.md) |
+| 能力原语:模型 / 工具 / hook | [crates/abilities/](zhuye-agent/crates/abilities/AGENTS.md) · [llm/](zhuye-agent/crates/abilities/llm/AGENTS.md) · [tools/](zhuye-agent/crates/abilities/tools/AGENTS.md) · [hooks/](zhuye-agent/crates/abilities/hooks/AGENTS.md) |
+| 资源层:配置 / 权限 / 插件 / 持久化 | [crates/resources/](zhuye-agent/crates/resources/AGENTS.md) · [plugin/](zhuye-agent/crates/resources/plugin/AGENTS.md) |
 | 多 agent 编排:子代理 / 讨论 / 任务 | [crates/orchestration/](zhuye-agent/crates/orchestration/AGENTS.md) |
 | 外部集成:MCP / LSP / git | [crates/integrations/](zhuye-agent/crates/integrations/AGENTS.md) |
-| 运行时与入口:AgentThread / StateGraph / headless / 引擎 CLI | [crates/runtime/](zhuye-agent/crates/runtime/AGENTS.md) · [zhuye-core/](zhuye-agent/crates/runtime/zhuye-core/AGENTS.md) · [zhuye-exec/](zhuye-agent/crates/runtime/zhuye-exec/AGENTS.md) · [zhuye-cli/](zhuye-agent/crates/runtime/zhuye-cli/AGENTS.md) |
+| 运行时与入口:AgentThread / StateGraph / headless / 引擎 CLI | [crates/runtime/](zhuye-agent/crates/runtime/AGENTS.md) · [core/](zhuye-agent/crates/runtime/core/AGENTS.md) · [exec/](zhuye-agent/crates/runtime/exec/AGENTS.md) · [cli/](zhuye-agent/crates/runtime/cli/AGENTS.md) |
 | 引擎侧脚本 / 双 SDK / 测试分层 | [scripts/](zhuye-agent/scripts/AGENTS.md) · [sdks/](zhuye-agent/sdks/AGENTS.md) · [tests/](zhuye-agent/tests/AGENTS.md) |
 
 ## 常用命令
@@ -91,17 +91,19 @@ make gc-deep                    # 深清理:再清 build/deps/.fingerprint(配�
 
 ### 核心引擎(submodule,只读消费,勿改)
 
-`zhuye-agent/crates/{protocol,abilities,resources,orchestration,integrations,runtime}(烛夜更名后 crate 名为 `zhuye-*`)` 六层。
+`zhuye-agent/crates/{protocol,abilities,resources,orchestration,integrations,runtime}/<name>` 六层（上游自 v0.1.24 起目录与包名去 `zhuye-` 前缀，lib 名仍为 `zhuye_*`，本仓根清单保留 `zhuye-* = { package = "...", ... }` 别名以保持消费侧 `use zhuye_*::` 稳定）。
 本 crate 直接依赖的关键 crate:zhuye-core(AgentThread)、zhuye-exec(exec/serve/login)、zhuye-session(共享引导装配)、
 zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secrets、zhuye-plugin、zhuye-skills、zhuye-hooks、zhuye-mcp、zhuye-lsp、zhuye-task、zhuye-pipeline、zhuye-rollout、zhuye-telemetry、zhuye-subagent、zhuye-protocol。
 
 ## 关键约束(改代码前必读)
 
 1. **Cargo 不支持嵌套 workspace**:核心 crate **不**列入本仓库 `workspace.members`,
-   只用 `path` 依赖(`zhuye-core = { path = "zhuye-agent/crates/runtime/zhuye-core" }`)。
+   只用 `path` 依赖(`core = { path = "zhuye-agent/crates/runtime/core" }` 镜像声明与
+   `zhuye-core = { package = "core", path = "zhuye-agent/crates/runtime/core" }` 兼容别名)。
    核心 crate 大量 `workspace = true` 继承依赖会解析到**本仓库**根 `[workspace.dependencies]`,
-   因此该段必须**完整声明**核心引用的全部 zhuye-* 与外部依赖 —— 升级 submodule 或新增
-   核心 crate 依赖时,同步补声明,否则跨 workspace 解析失败。详见 [CONTRIBUTING.md](CONTRIBUTING.md) 的「submodule 工作流」小节。
+   因此该段必须**完整声明**核心引用的全部无前缀包名 + 兼容 `zhuye-*` 别名与外部依赖 ——
+   升级 submodule 或新增核心 crate 依赖时,同步补声明,否则跨 workspace 解析失败。
+   `make check-mirror` 会双向核对两套镜像;详见 [CONTRIBUTING.md](CONTRIBUTING.md) 的「submodule 工作流」小节。
 2. **ratatui/crossterm 是 nornagon fork**(根 `Cargo.toml` `[patch.crates-io]` 固定 rev),
    依赖官方版没有的 unstable feature(`scrolling-regions`、`unstable-backend-writer`、
    `rendered-line-info`、`WidgetRef`、`event-stream`、`bracketed-paste`)。不要改回 crates.io 官方版。
@@ -130,10 +132,14 @@ zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secr
 6. `tui_core/` 为本仓库自包含的呈现原语,行为以本仓库代码为准;第三方来源与
    许可证见 [NOTICE](NOTICE)。
 7. 历史 vendored 不可达测试门控(`tui-upstream-tests`)已在 Phase 0 清理:`textarea` / `notifications` / `markdown` / `motion` 等活跃原语纯单测已并入默认 `cargo test`,其余不可达上游测试面已移除(不再保留长期坏掉的隐藏编译面)。
-8. Plan mode 写盘:PlanWrite 工具把 plan markdown 写到 `<workspace>/.zhuye/plan/<name>.md`,
-   ExitPlanMode 读取;`PlanWriteTool` 必须与 Enter/ExitPlanMode 一起注册 —— 上游 8da90e5 起
-   由单一事实源 `zhuye_tools::register_builtin_tools_with_gates` 保证,本仓 `bootstrap.rs`
+8. **Plan mode 写盘与插件门控**:PlanWrite 工具把 plan markdown 写到 `<workspace>/.zhuye/plan/<name>.md`,
+   ExitPlanMode 读取;`PlanWriteTool` / `EnterPlanMode` / `ExitPlanMode` 三件套由内置插件
+   `plan-mode` 门控提供(`bundled_plugin_enabled_with_profile`),统一经单一事实源
+   `zhuye_tools::register_builtin_tools_with_gates` 注册;若传 `--plan-mode` 时 `plan-mode`
+   被禁用或处于 `--plugin-profile pure` 未放行,启动期 fail-closed 拒启,本仓 `bootstrap.rs`
    勿手工内联追加工具注册(见 `crates/zhuye-cli/AGENTS.md` 约束 7/8)。
+   CLI `--disable-plugin` 与 `--plugin-profile` 通过 `CliPluginOverrides` + `watcher_seed_config`
+   在 `ConfigWatcher` 热重载期间持续保留,防止磁盘 `config.toml` 监听冲掉进程级覆盖。
 9. **slash 命令单一事实源架构**:所有 slash 命令声明、别名、可见性与状态统一定义在
    `crates/zhuye-cli/src/slash/registry.rs` 的 `SLASH_REGISTRY`,由
    `crate::slash::parse_slash` 唯一解析,并经 `tui/slash_exec.rs::execute_slash`

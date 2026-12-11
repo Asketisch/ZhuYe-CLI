@@ -21,7 +21,7 @@ AI Agent 工作流。本仓库是**单 crate workspace**:仅 `crates/zhuye-cli`
 ```
 zhuye-agent (核心引擎,submodule 提供方)
   └─ crates/{protocol,abilities,resources,orchestration,integrations,runtime}
-  └─ zhuye-core (AgentThread + StateGraph)
+  └─ core (zhuye_core, AgentThread + StateGraph)
 
 ZhuYe-CLI (本仓库)  ──submodule──► zhuye-agent
   └─ crates/zhuye-cli (ratatui 交互界面 + 事件循环)
@@ -93,7 +93,7 @@ wire 协议(Submission / Op / EventMsg)的演进属于引擎仓库,本仓库只�
   来源与许可证见 [NOTICE](../NOTICE)。
 
 引擎侧的分层架构(六层 crate 组织、StateGraph 状态转移)见 submodule 的
-[zhuye-agent/docs/architecture.md](../zhuye-agent/docs/architecture.md)。
+[zhuye-agent/docs/architecture/architecture.md](../zhuye-agent/docs/architecture/architecture.md)。
 
 ## 6. 构建 profile 策略
 
@@ -116,4 +116,4 @@ wire 协议(Submission / Op / EventMsg)的演进属于引擎仓库,本仓库只�
 - [AGENTS.md](../AGENTS.md) —— AI 助手工作契约:模块分层、关键约束、开发流程检查表
 - [docs/configuration.md](configuration.md) —— 数据目录、启动参数、环境变量
 - [docs/development.md](development.md) —— 构建、测试分层、验证矩阵
-- [zhuye-agent/docs/architecture.md](../zhuye-agent/docs/architecture.md) —— 引擎侧架构参考(外链,submodule)
+- [zhuye-agent/docs/architecture/architecture.md](../zhuye-agent/docs/architecture/architecture.md) —— 引擎侧架构参考(外链,submodule)
