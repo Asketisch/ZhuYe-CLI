@@ -39,6 +39,16 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      # 临时埋点:在图节点边界与回合收尾的每个 await 前后打点,
+      # 精确定位「回合收尾卡在哪个 await」。埋点只加 tracing::info,
+      # 不改任何控制流,不影响结论。
+      - name: Apply diagnostic instrumentation
+        run: |
+          set -eu
+          cd zhuye-agent
+          git apply --verbose ../.github/diag/diag-instr.patch
+          git --no-pager diff --stat
+
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:

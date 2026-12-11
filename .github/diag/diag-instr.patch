@@ -1,0 +1,66 @@
+From 095c00dd9b3b39c0f2cbb2bb5c64c9c911941c4a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=AE=8B=E6=96=B0=E4=BA=AE?=
+ <songxinliang@hungrystudio.com>
+Date: Fri, 11 Dec 2026 15:54:26 +0800
+Subject: [PATCH] =?UTF-8?q?chore(diag):=20=E4=B8=B4=E6=97=B6=E5=9F=8B?=
+ =?UTF-8?q?=E7=82=B9,=E5=AE=9A=E4=BD=8D=E5=9B=9E=E5=90=88=E6=94=B6?=
+ =?UTF-8?q?=E5=B0=BE=E5=8D=A1=E5=9C=A8=E5=93=AA=E4=B8=AA=20await?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ crates/runtime/zhuye-core/src/graph/mod.rs                   | 2 ++
+ crates/runtime/zhuye-core/src/submission_loop/turn_runner.rs | 3 +++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/crates/runtime/zhuye-core/src/graph/mod.rs b/crates/runtime/zhuye-core/src/graph/mod.rs
+index 2b96155b..b3dd6f6d 100644
+--- a/crates/runtime/zhuye-core/src/graph/mod.rs
++++ b/crates/runtime/zhuye-core/src/graph/mod.rs
+@@ -70,12 +70,14 @@ impl StateGraph {
+         self.state.metrics.mark_started();
+         let mut node = GraphNode::PreLoop;
+         loop {
++            tracing::info!("DIAG: graph node enter {node:?}");
+             let next = match node {
+                 GraphNode::PreLoop => nodes::pre_loop(&mut self.state, &self.ctx).await,
+                 GraphNode::ModelCall => nodes::model_call(&mut self.state, &self.ctx).await,
+                 GraphNode::ToolExec => nodes::tool_exec(&mut self.state, &self.ctx).await,
+                 GraphNode::CheckStop => nodes::check_stop(&mut self.state, &self.ctx).await,
+             };
++            tracing::info!("DIAG: graph node exit {node:?}");
+             let Some(next) = next else {
+                 // 自然终止来自 check_stop 返回 None(= allow)。若
+                 // model_call / tool_exec 返回 None,turn 为异常结束,
+diff --git a/crates/runtime/zhuye-core/src/submission_loop/turn_runner.rs b/crates/runtime/zhuye-core/src/submission_loop/turn_runner.rs
+index 14d523bc..afd3ee4f 100644
+--- a/crates/runtime/zhuye-core/src/submission_loop/turn_runner.rs
++++ b/crates/runtime/zhuye-core/src/submission_loop/turn_runner.rs
+@@ -1167,6 +1167,7 @@ async fn finalize_turn(
+             })
+             .await
+             .resolve();
++        tracing::info!("DIAG: TurnSettled dispatch returned");
+         for payload in settled_decision.emitted_events {
+             match serde_json::from_value::<EventMsg>(payload) {
+                 Ok(msg) => {
+@@ -1177,6 +1178,7 @@ async fn finalize_turn(
+                 }
+             }
+         }
++        tracing::info!("DIAG: before TurnComplete send");
+ 
+         let _ = turn_tx
+             .send(Event::new(
+@@ -1188,6 +1190,7 @@ async fn finalize_turn(
+                 }),
+             ))
+             .await;
++        tracing::info!("DIAG: TurnComplete sent");
+     }
+ 
+     // 必须在 `.take()` 消费 deferred_error 之前捕获失败码、消息与 tried 摘要，
+-- 
+2.50.1 (Apple Git-155)
+
