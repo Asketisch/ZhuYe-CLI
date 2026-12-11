@@ -1,0 +1,170 @@
+# 临时诊断:定位 macOS runner 上「回合收尾」挂死的具体阻塞点。
+#
+# 背景(2026-12-11):macos-15-intel runner 镜像 20261207.0896 上,
+# 功能覆盖层 15 个用例稳定失败(回合永不结束 / spinner 不消失);
+# 同代码在旧镜像 20260824.0482 全绿;本地 macOS 与 ubuntu/windows 全绿。
+#
+# 本 workflow 分两个 job:
+#   probe-subproc: 廉价探针 —— 在失败镜像上给 git / rustc / 子进程 spawn
+#                   计时,先排除「某个外部命令在新宿主机上挂死」。
+#   probe-hang:    昂贵探针 —— 起真 TUI,复现挂死后用 macOS `sample`
+#                   抓原生栈,定位到底卡在哪个 syscall / 哪个线程。
+#
+# 用完即删(与 tmp-runner-probe.yml 同性质)。
+
+name: tmp-turn-hang-diag
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe-subproc:
+    name: probe subproc (macos-15-intel)
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Probe subprocess timings
+        run: |
+          set -u
+          echo "### runner image / os ###"
+          sw_vers || true
+          uname -a || true
+          git --version || true
+          rustc --version || true
+
+          ISO_HOME="$(mktemp -d)"
+          ISO_CWD="$(mktemp -d)"
+          echo "### isolated HOME=$ISO_HOME CWD=$ISO_CWD ###"
+
+          run_probe() {
+            local label="$1"; shift
+            local start end rc
+            start=$(date +%s)
+            "$@" >/dev/null 2>&1 &
+            local pid=$!
+            # 最多等 20s,超时即判定「挂死」并杀掉
+            local waited=0
+            while kill -0 "$pid" 2>/dev/null; do
+              sleep 1
+              waited=$((waited+1))
+              if [ "$waited" -ge 20 ]; then
+                echo "  [HANG] $label 超过 20s 未退出 —— 杀掉"
+                kill -9 "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                echo "$label HANG(>20s)"
+                return 0
+              fi
+            done
+            wait "$pid" 2>/dev/null
+            rc=$?
+            end=$(date +%s)
+            echo "  [ok] $label 耗时 $((end-start))s rc=$rc"
+            echo "$label ok ${end}s rc=$rc"
+          }
+
+          echo "### 1) git 在隔离 HOME + 非仓库 cwd 下的行为 ###"
+          export HOME="$ISO_HOME"
+          cd "$ISO_CWD"
+          run_probe "git status --porcelain=v1 -z" git status --porcelain=v1 -z
+          run_probe "git diff --numstat HEAD" git diff --numstat HEAD
+          run_probe "git rev-parse --short --quiet HEAD" git rev-parse --short --quiet HEAD
+          run_probe "git --version" git --version
+
+          echo "### 2) rustc / cargo ###"
+          run_probe "rustc --version" rustc --version
+
+          echo "### 3) 通用子进程 spawn ###"
+          run_probe "/bin/echo hello" /bin/echo hello
+          run_probe "/bin/sh -c true" /bin/sh -c true
+
+          echo "### 4) 进程树快照 ###"
+          ps -eo pid,ppid,stat,wchan,etime,command | head -40 || true
+
+      - name: Upload probe summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: subproc-probe
+          path: |
+            /tmp/diag/*.txt
+          if-no-files-found: ignore
+
+  probe-hang:
+    name: probe hang (macos-15-intel)
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest pyte
+
+      - name: Build release binary
+        run: cargo build --release -p zhuye-cli --locked
+
+      - name: Reproduce hang and sample stacks
+        run: |
+          set -u
+          mkdir -p /tmp/diag
+          cd tests/functional
+          ( python3 -m pytest test_turn.py::test_agent_reply_uses_marker_prefix \
+                      -q --tb=short > /tmp/diag/pytest.log 2>&1 ; echo "pytest rc=$?" > /tmp/diag/pytest.rc ) &
+          PY=$!
+
+          for i in $(seq 1 12); do
+            sleep 5
+            {
+              echo "===== sample #$i $(date -u +%H:%M:%S) ====="
+              echo "--- ps tree (zhuye-cli / git / rustc) ---"
+              ps -eo pid,ppid,stat,wchan,etime,command | \
+                grep -E 'zhuye-cli|git|rustc|pytest|python' | grep -v grep || true
+              PID=$(pgrep -n zhuye-cli 2>/dev/null || true)
+              if [ -n "${PID:-}" ]; then
+                echo "--- macOS sample of zhuye-cli pid=$PID ---"
+                sample "$PID" 2 -file "/tmp/diag/sample_$i.txt" >/dev/null 2>&1 || true
+                echo "--- lsof of zhuye-cli (child fds) ---"
+                lsof -p "$PID" 2>/dev/null | head -40 || true
+              else
+                echo "(no zhuye-cli process yet)"
+              fi
+            } > "/tmp/diag/tick_$i.txt" 2>&1
+          done
+
+          wait "$PY" || true
+          echo "### pytest log ###"
+          tail -60 /tmp/diag/pytest.log || true
+          echo "### samples present ###"
+          ls -la /tmp/diag/ || true
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hang-diag
+          path: /tmp/diag
+          if-no-files-found: ignore
