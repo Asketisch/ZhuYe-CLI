@@ -169,10 +169,11 @@ jobs:
         # 用**正确**的包名构建到 submodule 自己的 target 目录,让用例直接
         # 命中已存在的二进制,不必走它那条已失效的兜底路径。
         run: |
-          set -eu
-          cd zhuye-agent
-          cargo build --locked -p mcp --bin mock_mcp_server
-          ls -la target/debug/mock_mcp_server
+          # 跨平台写法:Windows runner 默认 shell 是 PowerShell(`set -eu`
+          # 不是合法参数),故不用 `set -eu` / `cd`,改用 cargo 自身的
+          # `--manifest-path` 指定 submodule 的 workspace 根。
+          cargo build --locked --manifest-path zhuye-agent/Cargo.toml \
+            -p mcp --bin mock_mcp_server
 
       - name: cargo test
         run: cargo test --workspace --locked --all-targets
