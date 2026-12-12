@@ -152,6 +152,28 @@ jobs:
         with:
           workspaces: '. -> target'
 
+      - name: Pre-build mock_mcp_server into the submodule target dir
+        # `zhuye-agent/crates/runtime/exec/tests/mcp_integration.rs` 的
+        # `manager_start_server_real_subprocess` 用例要起一个真的 mock MCP
+        # server 子进程,二进制路径按 **submodule 自己的 workspace root** 推算
+        # (`zhuye-agent/target/<profile>/mock_mcp_server`)。
+        #
+        # 但本仓的 cargo 构建产物落在**外层** `target/`(嵌套 workspace 场景下
+        # 外层 workspace 才是构建根),外层构建不会在 submodule target 目录里
+        # 留下该二进制 —— 用例的兜底逻辑本会自行 `cargo build` 一次,然而它
+        # 用的包名 `zhuye-mcp` 在 submodule 2026-11 的 crate 去前缀重构后已
+        # 改名为 `mcp`,构建必然失败,子进程 spawn 报 NotFound,用例恒红
+        # (2026-12-12 起 ubuntu test job 持续失败,见 tests/COVERAGE.md)。
+        #
+        # submodule 是只读消费边界(勿在其内修改),故在本仓侧补一次预构建:
+        # 用**正确**的包名构建到 submodule 自己的 target 目录,让用例直接
+        # 命中已存在的二进制,不必走它那条已失效的兜底路径。
+        run: |
+          set -eu
+          cd zhuye-agent
+          cargo build --locked -p mcp --bin mock_mcp_server
+          ls -la target/debug/mock_mcp_server
+
       - name: cargo test
         run: cargo test --workspace --locked --all-targets
 
