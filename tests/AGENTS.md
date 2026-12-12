@@ -53,7 +53,7 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 | W | `test_flow.py` | 审批 / AskUser / loop / 恢复边界 / 信号 |
 | G | `test_plugin.py` | 插件面(slash 注入 / plugin overlay 内建清单 / 门控插件 `disabled_plugins` 与 `PluginProfile`) |
 | H | `test_http_mock.py` | 真实 HTTP 链路(进程内 mock Anthropic SSE) |
-| U | `test_pty_helpers.py` | 测试设施自检(含 U10–U12 `lib.sh` scratchpad 清扫助手的真跑 bash 行为级用例) |
+| U | `test_pty_helpers.py` | 测试设施自检(含 U3b/U3c 沙箱工具链 hermetic 回归、U10–U12 `lib.sh` scratchpad 清扫助手的真跑 bash 行为级用例) |
 | D | `test_differential.py` | TUI 版本差分(需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,经 `run_differential.sh` 显式启用) |
 | L / F | `live/test_workflow_live.py`、`live/test_full_feature_live.py` | live 层(不在默认套件) |
 | — | `live/cli_e2e.sh` + `live/cli_e2e_scenarios/` + `e2e_gateway/run.sh` | 双轨全链路端到端演练(8 组 21 场景:网关轨 `ZHUYE_E2E_GATEWAY=1` 经 `e2e-gateway` 进 CI 门禁;真模型轨 `ZHUYE_LIVE=1` 本地/夜间演练) |
@@ -68,6 +68,19 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 收尾只删「快照之后新增 + 属主进程已退出 + 归当前用户 + 纯数字 pid」的孤儿
 目录(存活 / 存量 / 非 pid 命名一律不碰;快照不可读时不删任何东西),并把
 「清完无残留」折成一条 tcase 进门禁。
+
+### 沙箱的工具链 hermetic(硬约束)
+
+`Sandbox.env()` 隔离 `HOME`,但**必须**让已装 toolchain 对子进程可见:
+`RUSTUP_HOME` / `CARGO_HOME` 指回宿主真实路径(仅当目录确实存在),并设
+`RUSTUP_AUTO_INSTALL=0` 兜底。
+
+原因(2026-12-12 macOS CI 事故,§COVERAGE D21):`HOME` 被隔离后,rustup
+代理(`cargo` binstub)在自己的 `RUSTUP_HOME`(默认 `$HOME/.rustup`)里
+找不到已装 toolchain,于是**联网自动安装**;该下载在 macOS 15.8.3 runner
+上**永久挂起**,`verification` Stop hook 的 `cargo test` 子进程永不退出,
+把整个回合拖死 —— 表现为**所有**能力断言一起红,而根因在设施里。
+U3b / U3c 钉死这条(变异验证:摘掉 `RUSTUP_AUTO_INSTALL` 即红)。
 
 ## 覆盖自审机制(`tools/coverage_audit.py`,全仓唯一落点)
 
@@ -116,6 +129,16 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 7. 动 `tests/lib.sh` 的 scratchpad 清扫助手(U10–U12)必须跑真 bash 的行为级
    用例逐分支验证并做变异核对(摘掉任一守卫须有测试变红);清扫属删除动作,
    安全取舍(快照差集 / 存活判定 / 归主判定 / 快照可读性)一个都不能少。
+8. `test` job(cargo 编译面)在 `cargo test` 前**预构建** `mock_mcp_server`:
+   `cargo build --locked --manifest-path zhuye-agent/Cargo.toml -p mcp
+   --bin mock_mcp_server`。submodule 的 `mcp_integration` 用例按
+   **submodule 自己的** workspace root 推算该二进制路径
+   (`zhuye-agent/target/<profile>/mock_mcp_server`),而本仓构建产物落在外层
+   `target/`,两边不一致;其自带兜底用的包名 `zhuye-mcp` 在 submodule 的
+   crate 去前缀重构后已改名 `mcp`,构建必然失败 → 子进程 spawn 报
+   NotFound → 用例恒红(§COVERAGE D22)。**命令必须单行写完且不含
+   shell 专有语法**(Windows runner 默认 shell 是 PowerShell:`set -eu` 与
+   行尾续行反斜杠都会让 job 直接失败)。
 
 ## 禁止事项
 
