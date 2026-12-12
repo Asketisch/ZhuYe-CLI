@@ -170,10 +170,10 @@ jobs:
         # 命中已存在的二进制,不必走它那条已失效的兜底路径。
         run: |
           # 跨平台写法:Windows runner 默认 shell 是 PowerShell(`set -eu`
-          # 不是合法参数),故不用 `set -eu` / `cd`,改用 cargo 自身的
-          # `--manifest-path` 指定 submodule 的 workspace 根。
-          cargo build --locked --manifest-path zhuye-agent/Cargo.toml \
-            -p mcp --bin mock_mcp_server
+          # 不是合法参数;行尾续行反斜杠也会被当成普通字符传给 cargo),
+          # 故不用 `set -eu` / `cd` / 续行,改用 cargo 自身的
+          # `--manifest-path` 指定 submodule 的 workspace 根,单行写完。
+          cargo build --locked --manifest-path zhuye-agent/Cargo.toml -p mcp --bin mock_mcp_server
 
       - name: cargo test
         run: cargo test --workspace --locked --all-targets
