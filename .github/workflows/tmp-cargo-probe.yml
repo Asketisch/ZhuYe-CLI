@@ -1,0 +1,183 @@
+# 临时诊断:定位 macOS runner 上 `verification` Stop hook 的 `cargo test`
+# 子进程为何挂死(15.8.3 挂 / 15.7.9 不挂)。
+#
+# 已知(前一轮 instrumented probe 的证据):
+#   - Stop hook dispatch 永不返回 → TurnComplete 不发 → spinner 不消失;
+#   - 挂死时存在子进程 `.../rustup/1.29.1/libexec/bin/cargo test`(父进程 zhuye-cli)。
+#
+# 本 workflow 在指定镜像上回答一个问题:
+#   在「HOME 被隔离到沙箱」这一测试夹具前提下,`sh -c 'cargo test'` 到底
+#   表现出什么行为(报错退出 / 挂死 / 成功)?各变量(RUSTUP_HOME /
+#   RUSTUP_TOOLCHAIN / PATH)分别起什么作用?
+#
+# 用完即删。
+
+name: tmp-cargo-probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "runner image(20261207.0896=macOS15.8.3 失败;20260824.0482=macOS15.7.9 通过)"
+        default: "20261207.0896"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe (macos-15-intel)
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest pyte
+
+      - name: Probe cargo behaviour under isolated HOME
+        run: |
+          set -u
+          mkdir -p /tmp/probe
+          {
+            echo "### runner ###"
+            sw_vers
+            uname -a
+            echo "### PATH ###"
+            echo "$PATH"
+            echo "### rust env ###"
+            env | grep -iE '^(RUST|CARGO)' || echo "(no RUST*/CARGO* env)"
+            echo "### cargo resolution ###"
+            command -v cargo || echo "(cargo NOT on PATH)"
+            type -a cargo || true
+            ls -la "$(command -v cargo 2>/dev/null || echo /nonexistent)" 2>/dev/null || true
+            echo "### rustup home ###"
+            ls -la "${RUSTUP_HOME:-$HOME/.rustup}" 2>/dev/null || echo "(no rustup home)"
+            rustup toolchain list 2>&1 || true
+            rustup show 2>&1 || true
+          } > /tmp/probe/env.txt 2>&1
+          cat /tmp/probe/env.txt
+
+      - name: Probe cargo test variants under isolated HOME
+        run: |
+          set -u
+          mkdir -p /tmp/probe/sandbox/home /tmp/probe/sandbox/cwd
+          SB=/tmp/probe/sandbox
+
+          # 变体 1:完全复刻测试夹具 —— 只改 HOME,cwd 为空目录(非 git 仓库、无 Cargo.toml)
+          (
+            cd "$SB/cwd"
+            echo "===== variant 1: HOME=sandbox only ====="
+            start=$(date +%s)
+            HOME="$SB/home" timeout 40 sh -c 'cargo test' > /tmp/probe/v1.out 2>&1
+            rc=$?
+            end=$(date +%s)
+            echo "rc=$rc elapsed=$((end-start))s"
+            head -30 /tmp/probe/v1.out
+          ) > /tmp/probe/v1.txt 2>&1 || true
+
+          # 变体 2:补 RUSTUP_HOME(指向真实 toolchain 目录),HOME 仍隔离
+          (
+            cd "$SB/cwd"
+            echo "===== variant 2: HOME=sandbox + RUSTUP_HOME=real ====="
+            start=$(date +%s)
+            HOME="$SB/home" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+              timeout 40 sh -c 'cargo test' > /tmp/probe/v2.out 2>&1
+            rc=$?
+            end=$(date +%s)
+            echo "rc=$rc elapsed=$((end-start))s"
+            head -30 /tmp/probe/v2.out
+          ) > /tmp/probe/v2.txt 2>&1 || true
+
+          # 变体 3:只设 RUSTUP_TOOLCHAIN=stable,HOME 仍隔离
+          (
+            cd "$SB/cwd"
+            echo "===== variant 3: HOME=sandbox + RUSTUP_TOOLCHAIN=stable ====="
+            start=$(date +%s)
+            HOME="$SB/home" RUSTUP_TOOLCHAIN=stable \
+              timeout 40 sh -c 'cargo test' > /tmp/probe/v3.out 2>&1
+            rc=$?
+            end=$(date +%s)
+            echo "rc=$rc elapsed=$((end-start))s"
+            head -30 /tmp/probe/v3.out
+          ) > /tmp/probe/v3.txt 2>&1 || true
+
+          # 变体 4:隔离 HOME 且 PATH 里没有 cargo —— 模拟「命令不存在」
+          (
+            cd "$SB/cwd"
+            echo "===== variant 4: HOME=sandbox, PATH without cargo ====="
+            start=$(date +%s)
+            HOME="$SB/home" PATH=/usr/bin:/bin \
+              timeout 40 sh -c 'cargo test' > /tmp/probe/v4.out 2>&1
+            rc=$?
+            end=$(date +%s)
+            echo "rc=$rc elapsed=$((end-start))s"
+            head -30 /tmp/probe/v4.out
+          ) > /tmp/probe/v4.txt 2>&1 || true
+
+          for f in /tmp/probe/v1.txt /tmp/probe/v2.txt /tmp/probe/v3.txt /tmp/probe/v4.txt; do
+            echo "########## $f ##########"
+            cat "$f" 2>/dev/null || true
+          done
+
+      - name: Run functional test and capture app log at 1s granularity
+        run: |
+          set -u
+          mkdir -p /tmp/probe/e2e
+          cd tests/functional
+
+          # 后台高频抓应用日志:15.7.9 上整轮 3.9s 就结束,
+          # 5s 间隔会错过沙箱被清理的窗口,故用 1s 间隔。
+          (
+            for i in $(seq 1 60); do
+              for f in /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/logs/tui-*.log; do
+                [ -f "$f" ] || continue
+                cp "$f" "/tmp/probe/e2e/app_log_$i.txt" 2>/dev/null || true
+              done
+              for f in /var/folders/*/*/T/zhuye-cli-test-*/home/.zhuye/sessions/*/*/*/*.jsonl; do
+                [ -f "$f" ] || continue
+                cp "$f" "/tmp/probe/e2e/session_$i.jsonl" 2>/dev/null || true
+              done
+              sleep 1
+            done
+          ) &
+          CPID=$!
+
+          python3 -m pytest test_turn.py::test_agent_reply_uses_marker_prefix \
+            -q --tb=short > /tmp/probe/e2e/pytest.log 2>&1
+          echo "pytest rc=$?" > /tmp/probe/e2e/pytest.rc
+          kill "$CPID" 2>/dev/null || true
+
+          echo "### pytest rc ###"; cat /tmp/probe/e2e/pytest.rc
+          echo "### pytest log ###"; tail -30 /tmp/probe/e2e/pytest.log
+          echo "### captured app log (DIAG + Stop) ###"
+          for f in /tmp/probe/e2e/app_log_*.txt; do
+            [ -f "$f" ] || continue
+            echo "--- $f ---"
+            sed -e 's/\x1b\[[0-9;]*m//g' "$f" | grep -E 'DIAG:|Stop hook|verification' || true
+          done
+          echo "### captured session ###"
+          for f in /tmp/probe/e2e/session_*.jsonl; do
+            [ -f "$f" ] || continue
+            echo "--- $f ---"
+            cat "$f"
+            break
+          done
+
+      - name: Upload probe artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-probe-${{ github.run_id }}
+          path: /tmp/probe
+          if-no-files-found: ignore
