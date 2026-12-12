@@ -22,8 +22,8 @@ on:
   workflow_dispatch:
     inputs:
       image:
-      description: "runner image(20261207.0896=macOS15.8.3 失败;20260824.0482=macOS15.7.9 通过)"
-      default: "20261207.0896"
+        description: "runner image(20261207.0896=macOS15.8.3 失败;20260824.0482=macOS15.7.9 通过)"
+        default: "20261207.0896"
 
 permissions:
   contents: read
