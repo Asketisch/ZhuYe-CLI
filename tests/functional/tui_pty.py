@@ -149,6 +149,26 @@ class Sandbox:
         而 `TuiSession` 的 `env` 参数是**合并语义**(以 os.environ 为底),
         boot 类用例要测「无 provider / TOML 说了算」必须真正删掉该键,
         仅在传入副本上 pop 无效。
+
+        **工具链 hermetic(2026-12-12 macOS CI 事故)**:
+        HOME 被隔离后,rustup 代理(`cargo`/`rustc` 的 binstub)在自己的
+        `RUSTUP_HOME`(= `$HOME/.rustup`,已随 HOME 一起被隔离)里找不到
+        已装 toolchain,于是**自动安装** —— 而自动安装要联网下载组件。
+        在 macOS 15.8.3 runner 上该下载**永久挂起**(卡在
+        "downloading 6 components"),`verification` Stop hook 的
+        `cargo test` 子进程因此永不退出,回合收尾事件永不发出,
+        表现为 15 个用例「回合收尾(spinner 消失)」超时。
+
+        两道保险:
+        1. 把 `RUSTUP_HOME` / `CARGO_HOME` 指回宿主真实路径(仅当宿主
+           自己显式设置过、或默认路径确实存在时)—— 已装 toolchain 立即
+           可见,代理**不触发自动安装**,`cargo test` 秒退(沙箱 cwd 无
+           Cargo.toml → 报 "could not find Cargo.toml" → 验证命令失败
+           但可执行 → hook 正常放行)。宿主的 toolchain 不被改动,只是
+           被**读取**;
+        2. `RUSTUP_AUTO_INSTALL=0` —— 万一仍找不到 toolchain,rustup
+           **立即报错退出**而不是联网下载,杜绝「子进程永久挂起」这一
+           类把整个回合拖死的失败模式(rustup 官方开关)。
         """
         env = dict(os.environ)
         env["HOME"] = str(self.home)
@@ -157,6 +177,19 @@ class Sandbox:
         # crossterm 在 TERM=dumb / 缺省下不渲染(non-ANSI terminal)。
         if not env.get("TERM") or env["TERM"] == "dumb":
             env["TERM"] = "xterm-256color"
+        # 工具链 hermetic:已装 toolchain 必须对隔离子进程可见,
+        # 否则 rustup 代理会触发联网自动安装(见本函数 docstring)。
+        real_home = os.environ.get("HOME")
+        if real_home:
+            for var, sub in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")):
+                # 宿主已显式设置就尊重宿主设置;否则按 `$HOME/<sub>` 推导
+                # —— 只在目录确实存在时指过去,避免指到一个空壳路径。
+                if not env.get(var):
+                    candidate = Path(real_home) / sub
+                    if candidate.is_dir():
+                        env[var] = str(candidate)
+        # 兜底:找不到 toolchain 时立即失败,而不是联网下载(可能永久挂起)。
+        env.setdefault("RUSTUP_AUTO_INSTALL", "0")
         if extra:
             for key, value in extra.items():
                 if value is None:

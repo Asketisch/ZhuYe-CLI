@@ -351,6 +351,8 @@
 | U1 | `normalize` 折叠空白 | 折行/多空白 → 单空格 |
 | U2 | Sandbox 隔离 | 两个沙箱 HOME / cwd 互不相同 + 预写空 config |
 | U3 | `Sandbox.env()` | HOME 指向隔离目录,TERM 可渲染,宿主 HOME 不泄漏 |
+| U3b | 沙箱 env 工具链 hermetic | `RUSTUP_AUTO_INSTALL=0` 必设;`RUSTUP_HOME`/`CARGO_HOME` 若给出则指向宿主真实目录(非沙箱 HOME)且目录确实存在 |
+| U3c | 沙箱 env 下 `cargo test` 及时退出 | 用沙箱 env 真跑一次 `cargo test`(cwd = 沙箱空目录),60s 内必须退出 —— 退出码不限(无 `Cargo.toml` / 127 均属正常),**只锁「不永久挂起」** |
 | U4 | `cleanup()` | 隔离目录整体删除,不留残留 |
 | U5 | `session_files()` | 按 `YYYY/MM/DD/<id>.jsonl` 层级找会话文件 |
 | U6 | 按键表覆盖 | TUI 用到的全部快捷键都有非空字节序列 |
@@ -365,7 +367,10 @@
 > 引擎 `[coordinator]` 便笺目录 `/tmp/zhuye-<pid>` 只建不删(根因在引擎
 > `ensure_scratchpad` 无对称清理,见 §6 D20),清扫是带删除的动作,故用真跑
 > bash 的用例逐分支钉死安全取舍;6 项守卫变异验证均红(属主 `-O` 判定单用户
-> 环境造不出异主目录,变异不可达,记录在 D20)。
+> 环境造不出异主目录,变异不可达,记录在 D20)。U3b / U3c 守的是**沙箱工具链
+> hermetic**:隔离 `HOME` 后 rustup 代理会联网自动安装 toolchain,在 macOS
+> 15.8.3 runner 上该下载永久挂起,把回合收尾拖死(见 §6 D21)—— 这类故障
+> 表现为「所有能力断言一起红」,根因却在设施里,故用设施自身的单测钉死。
 
 ### H 组 真实 HTTP 链路(`test_http_mock.py`)
 
@@ -541,6 +546,7 @@
 | D18 | **e2e 驱动 `TuiDriver.turn()` 单帧快拍误判收尾**:assistant 消息按逐模型调用落盘(见引擎侧 D7 的落盘面),回合中段 `count > baseline` 早已成立;「屏幕无 spinner」的单帧快拍在慢机上与弹窗处理 / 渲染错帧时提前返回 —— e2e-gateway 门禁(ubuntu)首跑 `plan_revise` 第二回合在「弹窗已按 `1` 但审批未处理完、`write b.txt` 未执行」时被判收尾,批准与落盘两条断言双失败;macOS / Windows 快机 0.4s 内整回合完成,窗口被掩盖 | 7779c13 CI run 46429438146 ubuntu `functional suite (ubuntu)` 的 `Run e2e-gateway suite` 步骤;本地会话 JSONL 实证:turn 2 的 `ExitPlanMode` assistant 消息先于审批入盘 | **已修**:`live/cli_e2e_lib.py` 的 `turn()` / `wait_idle()` 收尾判定加两重守卫 —— ① 屏上有待决交互弹窗(plan / 审批 / 提问锚点)一律不判收尾;② 收尾候选静置 0.6s 后二次确认(仍不忙、无弹窗、静置窗内无新落盘)才返回。回归单测 `test_pty_helpers.py` U9a / U9b / U9c(变异验证:旧判据下 U9b / U9c 恒红)。同批修 `cli_e2e.sh` 失败细节被 `tcase` 吞进 /dev/null 的可观测性问题(细节改打 stderr) |
 | D19 | **`zhuye-core` 后台任务进程组终止在 macOS 上不生效**:`background_tasks::spawn_command_tests::{session_cancel_kills_running_task, session_cancel_kills_background_descendants}` 两条恒红 —— 取消会话后后台 shell 未被终止(`取消后任务未终止`),其后代进程仍继续写文件(`assertion failed: !escaped.exists()`)。**非本次升级引入**:在 submodule **旧指针 `611b20c`** 的独立 worktree 跑同组测试,得到**完全相同的两条失败**(246 passed / 2 failed 中的同两项);`background_tasks.rs` 在 `611b20c..7157b5d2` 四提交区间内**零改动** | `zhuye-agent/crates/runtime/core/src/background_tasks.rs`（原 `zhuye-core` 目录）;A/B 复现:submodule 旧指针 worktree(`git worktree add /tmp/zy-old 611b20c`)跑 `cargo test -p zhuye-core --lib background_tasks` → `7 passed; 2 failed`(同两项) | **未修**(记录)。归因为 submodule 侧 macOS 进程组/`kill` 语义问题;`zhuye-agent/` 是只读消费边界,**不在本仓修改**。影响面:仅引擎内后台命令的取消终止路径,TUI 侧「后台任务取消」依赖引擎行为。补救路径:上游修好后随下次 submodule 升级自动转绿;在此之前本仓不因该失败阻断合流(与 D12 / D13 等既有平台耦合项同口径) |
 | D20 | **引擎 coordinator 便笺目录 `/tmp/zhuye-<pid>` 只建不删,孤儿累积**:`[coordinator] enabled` 下 `ensure_scratchpad` 在 `/tmp/zhuye-<pid>/<sanitized-cwd>/<session_id>/scratchpad` 建目录(前缀写死 `/tmp`,不随 `TMPDIR`),全引擎无任何删除逻辑;读取方永远按「当前进程 pid」拼路径(`build_scratchpad_path`),属主进程一退出这份目录就再无人能访问。实测本机累积 312 个(约 200 个来自引擎 pytest/Rust 测试,其余来自 Desktop 测试与双轨套件;内含文件全是测试夹具 `outside.md` / `inside.md` / `coord-plan.md`)。变异验证期间还实证 pid 复用盲区:死目录的 pid 被新进程(Siri 服务)复用时 kill -0 成功,「存活即保留」的保守规则认不出它,只能手工判认后删除 | `zhuye-agent/crates/orchestration/task/src/coordinator.rs`（原 `zhuye-task` 目录）;引擎 Rust/pytest 与 Desktop 测试未清残留 | **本仓侧已缓解**:双轨套件收尾清扫钩子(`tests/lib.sh` U10–U12 + `cli_e2e.sh` 先清后验 tcase)让本仓套件不再累积;产品级修复(会话退出时清理 / 启动时 GC 死 pid)归引擎侧,随上游升级跟进 |
+| D21 | **macOS CI 功能覆盖层 15 条恒红:回合收尾永不发生**(2026-12-12):`functional suite (macos)` 在 runner 镜像 `20261207.0896`(macOS 15.8.3)上恒失败 —— 15 条用例(T 组 / P 组 / W 组 / G 组 / K 组 / S 组 / H 组各若干)全部卡在「回合收尾(spinner 消失)」超时;同代码在镜像 `20260824.0482`(macOS 15.7.9)、ubuntu、windows 全绿。**根因**:沙箱隔离 `HOME` 后,rustup 代理(`cargo` binstub)的 `RUSTUP_HOME`(默认 `$HOME/.rustup`,随 HOME 一起被隔离)里找不到已装 toolchain,于是**联网自动安装**;该下载在 15.8.3 上**永久挂起**(卡在 "downloading 6 components",原生栈显示 rustup 主线程 `__psynch_cvwait` + tokio worker `kevent`),`verification` Stop hook 的 `cargo test` 子进程永不退出 → `Stop` hook dispatch 永不返回 → `TurnComplete` 永不发出 → spinner 不消失。定位证据:instrumented probe 的最后一个标记是 "before Stop hook dispatch";`ps` 见 `cargo test` 子进程;A/B 对照 —— 补 `RUSTUP_HOME=<宿主真实路径>` 后 15.8.3 **秒退**,输出与 15.7.9 结束态逐字相同 | `tests/functional/tui_pty.py::Sandbox.env()`;引擎侧 `zhuye-agent/crates/abilities/hooks/src/builtins/verification.rs`(Stop hook 跑 `sh -c "cargo test"`,5 分钟超时);两镜像 rustup 版本相同(1.29.1),差异只在下载路径 | **已修**(测试设施侧):`Sandbox.env()` 加两道保险 —— ① `RUSTUP_HOME`/`CARGO_HOME` 指回宿主真实路径(仅当目录确实存在),已装 toolchain 立即可见,代理不再触发自动安装;② `RUSTUP_AUTO_INSTALL=0` 兜底,万一仍找不到 toolchain 则**立即报错退出**而非联网下载,杜绝「子进程永久挂起」拖死回合。产品侧**不改**:`verification` Stop hook 默认开启是**既定契约**(README「为什么要换到空目录」明写),引擎 `exec` 侧同口径;回归单测 `test_pty_helpers.py` U3b / U3c(变异验证:摘掉 `RUSTUP_AUTO_INSTALL` 即红) |
 
 ---
 
@@ -556,7 +562,7 @@
 | `functional/test_keys.py` | 11 条(键盘交互) |
 | `functional/test_cli.py` | 26 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 为 62ddd352 `.tar.gz` 归档直装 + `.zip` 拒绝;C23 为裸名 Release 平台下载 + sha256 fail-closed,覆盖主 Release 聚合清单与独立插件 sidecar 两种校验载体;C24/C25 为 b8b12892 `binary-local` 裸名拒绝与 `code-search` 目录安装;C26 为 2b723bc2 bundled 插件全周期与 `plugins.profile` 读写) |
 | `functional/test_render.py` | 10 条(渲染与视觉;V10 为 2e903947 长单行回复回归) |
-| `functional/test_pty_helpers.py` | 14 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18;U10–U12 为 `lib.sh` scratchpad 清扫助手的真 bash 行为级用例,见 §6 D20) |
+| `functional/test_pty_helpers.py` | 16 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18;U10–U12 为 `lib.sh` scratchpad 清扫助手的真 bash 行为级用例,见 §6 D20;U3b/U3c 为沙箱工具链 hermetic 回归,见 §6 D21) |
 | `functional/test_session.py` | 9 条 |
 | `functional/test_plugin.py` | 10 条(G1–G4 通过本仓 `zhuye-cli` 安装 `plugins/plugin-demo`;G5–G9 测门控插件与 `PluginProfile`;G10 测 `/plugin` 浮层预设与内建插件展示;全 10 条恒跑) |
 | `functional/test_coverage_audit.py` | 4 条 |

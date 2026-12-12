@@ -59,6 +59,85 @@ def test_sandbox_env_points_home_at_isolation(tmp_path: Path) -> None:
         sb.cleanup()
 
 
+def test_sandbox_env_is_toolchain_hermetic(tmp_path: Path) -> None:
+    """U3b 沙箱 env 必须对**已装 toolchain** 可见,且禁用 rustup 自动安装。
+
+    事故背景(2026-12-12 macOS CI):HOME 被隔离后,rustup 代理
+    (`cargo`/`rustc` 的 binstub)在自己的 RUSTUP_HOME(= `$HOME/.rustup`,
+    随 HOME 一起被隔离)里找不到已装 toolchain,于是**联网自动安装**。
+    在 macOS 15.8.3 runner 上该下载永久挂起(卡在
+    "downloading 6 components"),`verification` Stop hook 的
+    `cargo test` 子进程永不退出 → 回合收尾事件永不发出 →
+    15 个用例「回合收尾(spinner 消失)」超时。
+
+    两道保险都要在:
+      1. RUSTUP_HOME / CARGO_HOME 指向宿主真实路径(仅当目录确实存在),
+         让已装 toolchain 可见 —— 代理不触发自动安装;
+      2. RUSTUP_AUTO_INSTALL=0 —— 万一仍找不到,rustup 立即报错退出
+         而不是联网下载,杜绝「子进程永久挂起」这一类拖死回合的失败模式。
+    """
+    sb = Sandbox.create(prefix="u3b-")
+    try:
+        env = sb.env()
+        # 第 2 道保险:无论宿主是否装了 toolchain,都必须禁止自动安装。
+        assert env.get("RUSTUP_AUTO_INSTALL") == "0", (
+            "必须禁用 rustup 自动安装,否则找不到 toolchain 时会联网下载"
+            "(macOS 15.8.3 runner 上该下载永久挂起)"
+        )
+        # 第 1 道保险:RUSTUP_HOME 若给出,必须指向宿主真实目录(非沙箱),
+        # 且该目录必须确实存在 —— 指到空壳路径等于没设。
+        rustup_home = env.get("RUSTUP_HOME")
+        if rustup_home:
+            assert not str(rustup_home).startswith(str(sb.home)), (
+                f"RUSTUP_HOME 不应指向沙箱 HOME:{rustup_home}"
+            )
+            assert Path(rustup_home).is_dir(), (
+                f"RUSTUP_HOME 指向的目录应存在:{rustup_home}"
+            )
+        cargo_home = env.get("CARGO_HOME")
+        if cargo_home:
+            assert not str(cargo_home).startswith(str(sb.home)), (
+                f"CARGO_HOME 不应指向沙箱 HOME:{cargo_home}"
+            )
+    finally:
+        sb.cleanup()
+
+
+def test_sandbox_env_toolchain_probe_terminates(tmp_path: Path) -> None:
+    """U3c 沙箱 env 下 `cargo test` 必须**及时退出**(不永久挂起)。
+
+    这是 U3b 的行为级兜底:直接用沙箱 env 跑一次 `cargo test`
+    (cwd = 沙箱空目录,无 Cargo.toml),断言它在有限时间内退出 ——
+    而不是像 macOS 15.8.3 事故那样卡在 rustup 自动安装的下载上。
+
+    只在 `cargo` 确实在 PATH 上时跑(否则跳过);断言只看「有没有超时」,
+    不看退出码 —— 命令不存在(127)与「无 Cargo.toml」都是**正常**结局。
+    """
+    sb = Sandbox.create(prefix="u3c-")
+    try:
+        env = sb.env()
+        if shutil.which("cargo", path=env.get("PATH")) is None:
+            pytest.skip("cargo 不在 PATH,跳过 toolchain 行为级断言")
+        env["ZHUYE_CLI_BIN"] = str(sb.cwd)
+        try:
+            proc = subprocess.run(
+                ["sh", "-c", "cargo test"],
+                cwd=str(sb.cwd),
+                env=env,
+                capture_output=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail(
+                "沙箱 env 下 `cargo test` 超时未退出 —— rustup 自动安装又挂起了"
+                "(2026-12-12 macOS 15.8.3 CI 事故)"
+            )
+        # 只断言「及时退出」;退出码可为 0/非 0/127(命令不存在),均属正常。
+        assert proc.returncode is not None
+    finally:
+        sb.cleanup()
+
+
 def test_sandbox_cleanup_removes_everything(tmp_path: Path) -> None:
     """U4 cleanup 后隔离目录整体消失(不留残留)。"""
     sb = Sandbox.create(prefix="u4-")
