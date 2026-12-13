@@ -25,13 +25,12 @@ use crate::term::viewport::prepare_bottom_viewport;
 use crate::tui_core::history_cell::HistoryCell;
 use crate::tui_core::insert_history::insert_history_lines;
 use crate::tui_core::tui::FrameRequester;
-use crossterm::SynchronizedUpdate;
 use crossterm::event::Event;
 use crossterm::terminal::size as term_size;
 use layout::BottomStackLayout;
 use ratatui::text::Line;
 use std::env;
-use std::io::stdout;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -77,7 +76,7 @@ pub async fn run_async(
         let mut session_rx = thread.subscribe_session();
         let tx = event_tx.clone();
         let tasks = Arc::clone(&state.background_tasks);
-        let mut s = tasks.lock().unwrap();
+        let mut s = tasks.lock();
         s.spawn(async move {
             while let Some(protocol_event) = session_rx.recv().await {
                 if let Some(ui_event) = conversion::convert_event(protocol_event) {
@@ -95,7 +94,7 @@ pub async fn run_async(
         let mut lifecycle_rx = runtime.lifecycle_rx;
         let tx = event_tx.clone();
         let tasks = Arc::clone(&state.background_tasks);
-        let mut s = tasks.lock().unwrap();
+        let mut s = tasks.lock();
         s.spawn(async move {
             while let Some(protocol_event) = lifecycle_rx.recv().await {
                 if let Some(ui_event) = conversion::convert_event(protocol_event) {
@@ -117,7 +116,7 @@ pub async fn run_async(
             .ok()
             .and_then(|v| v.parse().ok())
             .map_or(zhuye_llm::SMART_SWITCH_POLL_SECS, |s: u64| s.clamp(1, 3600));
-        let mut s = tasks.lock().unwrap();
+        let mut s = tasks.lock();
         s.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(poll_secs));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -408,79 +407,61 @@ pub async fn run_async(
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<InputTick>();
     {
         let tx = input_tx.clone();
-        state
-            .background_tasks
-            .lock()
-            .unwrap()
-            .spawn_blocking(move || {
-                loop {
-                    match poll_event(Duration::from_millis(200)) {
-                        Ok(Some(ev)) => {
-                            if tx.send(InputTick::Event(ev)).is_err() {
-                                break;
-                            }
-                        }
-                        Ok(None) => {
-                            if tx.send(InputTick::Tick).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(InputTick::TerminalDead(e.to_string()));
+        state.background_tasks.lock().spawn_blocking(move || {
+            loop {
+                match poll_event(Duration::from_millis(200)) {
+                    Ok(Some(ev)) => {
+                        if tx.send(InputTick::Event(ev)).is_err() {
                             break;
                         }
                     }
+                    Ok(None) => {
+                        if tx.send(InputTick::Tick).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(InputTick::TerminalDead(e.to_string()));
+                        break;
+                    }
                 }
-            });
+            }
+        });
     }
 
-    loop {
-        // ── 1. 排空代理事件 ─────────────────────────────────────────────
-        // 预取终端尺寸：供 try_recv 循环内即时补齐 history_tail，让文字与
-        // 工具调用按真实发生顺序交错（adapter 在 ToolStarted 边界 flush 流式
-        // 文字；主循环必须在每个事件后立刻渲染对应 history 项，而非延迟到
-        // 全部事件排空后才补齐——否则同一帧内文字永远排在工具之前）。
-        let (width, height) = term_size().unwrap_or((80, 24));
-        let wrap_width = width.max(2).saturating_sub(2);
+    const FRAME_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
+    let mut dirty = true;
+    let mut last_draw_at = Instant::now() - FRAME_COALESCE_INTERVAL;
+    let mut coalesce_deadline: Option<tokio::time::Instant> = None;
+    let mut last_title_key: Option<(String, zhuye_protocol::PermissionMode, Option<String>)> = None;
+    let (mut width, mut height) = term_size().unwrap_or((80, 24));
+    let mut input_closed = false;
+
+    'main: loop {
+        // ── 1. 排空代理事件（若有事件到达才查询终端尺寸）─────────────────
         let mut notify_triggers = history_render::notify::NotifyTriggers::new();
-        while let Ok(ui_event) = event_rx.try_recv() {
-            notify_triggers.observe(&ui_event.kind);
-            let extra = adapter::apply_event(&mut state, ui_event);
-            pending_history_lines.extend(extra);
-            // 即时补齐：本事件刚 push 进 state.history 的项（如 ToolCall）
-            // 立刻渲染成行追加到 pending，与前后 AgentDelta 的流式行按真实
-            // 时间顺序交错。
-            while state.history_tail < state.history.len() {
-                pending_history_lines.extend(history_render::history_item_to_lines(
-                    &state.history[state.history_tail],
-                    wrap_width,
-                    &state.cwd,
-                ));
-                state.history_tail += 1;
-            }
-            // 钳内存:长会话下 history 原本无上限增长。history_tail 同步下调,
-            // 否则游标会指错位。
-            adapter::trim_history(&mut state.history, &mut state.history_tail);
-        }
-        // Plan 审批弹窗 / mode 段可能因事件改变 → 同步 composer 占位符。
-        sync_plan_mode_visuals(&mut state);
-        // 终端标题跟随 model / permission mode 变化(对齐 codex / claude code:
-        // 切窗口时能从标签页看出当前在哪个模型、什么权限模式)。
-        // 此前只在启动时设一次,之后再也不更新。
-        {
-            let active_model = state.status_model.as_deref().unwrap_or(&status_model);
-            let title = terminal_title_for(
-                active_model,
-                &status_cwd,
-                status_git_branch.as_deref(),
-                state.permission_mode,
-                state.custom_title.as_deref(),
+        if let Ok(first_ev) = event_rx.try_recv() {
+            (width, height) = term_size().unwrap_or((width, height));
+            let wrap_width = width.max(2).saturating_sub(2);
+            apply_single_ui_event(
+                &mut state,
+                first_ev,
+                wrap_width,
+                &mut pending_history_lines,
+                &mut notify_triggers,
             );
-            if title != last_title {
-                crate::term::terminal::set_terminal_title(&title);
-                last_title = title;
+            dirty = true;
+            while let Ok(ui_event) = event_rx.try_recv() {
+                apply_single_ui_event(
+                    &mut state,
+                    ui_event,
+                    wrap_width,
+                    &mut pending_history_lines,
+                    &mut notify_triggers,
+                );
             }
         }
+
         // 回合完成 / 需审批 / 出错 → 终端通知(写裸 stdout,与帧缓冲分离)。
         // 纯对话回合不通知(用户还在看屏幕);跑得够久的长回合例外。
         if let Some(msg) = notify_triggers.message_with(state.notify_section.as_ref()) {
@@ -497,126 +478,147 @@ pub async fn run_async(
             history_render::notify::notify(&mut notifier, "ZhuYe finished.");
         }
 
-        if state.composer.is_in_paste_burst() {
-            let _ = state.composer.flush_paste_burst_if_due();
-            for msg in state.composer.take_notices() {
-                state.history.push(adapter::UiHistoryItem::Notice(msg));
-            }
+        if flush_paste_burst_state(&mut state) {
+            dirty = true;
         }
 
         // ── /loop 调度:到点则把 command 当作一次 user input 提交给 agent。 ──
-        // 本地状态机:`/loop <secs> <cmd>` 设 next_fire,每帧比较 now;
-        // 触发后把 next_fire 推后一个 interval,实现稳态循环。
-        // slash 命令(如 `/status`)在此不走 composer,直接当文本提交 ——
-        // 这样既能循环触发 slash 本地动作,也能循环发普通 prompt。
-        if let Some(ls) = state.loop_state.as_mut() {
-            if Instant::now() >= ls.next_fire {
-                let command = ls.command.clone();
-                let interval = ls.interval_secs;
-                ls.next_fire = Instant::now() + Duration::from_secs(interval);
-                state
-                    .history
-                    .push(adapter::UiHistoryItem::User(command.clone()));
-                spawn_user_text_submission(&thread, &event_tx, &state.plugin_runtime, command);
-            }
-        }
-
-        // ── 2. 同步流式宽度 + reflow 兜底 ──────────────────────────────────
-        // width/wrap_width 已在阶段 1 预取；终端宽度变化时同步流式控制器，
-        // 保持 stable 行行长一致。
-        state.sync_stream_width(width);
-        // Resize 后 reflow：推倒旧宽度 history，history_tail 重置为 0。
-        if state.needs_terminal_reflow {
-            state.history_tail = 0;
-            pending_history_lines.clear();
-        }
-        // 无条件补齐：阶段 1 的逐事件补齐只覆盖「经 event_rx 到达、由
-        // apply_event push」的 history 项；本循环捕获所有【非事件流】路径 push
-        // 的项——slash 命令（/status /effort /goal 等）在阶段 6 handle_event 里
-        // 直接 push 的 Notice、/loop 触发（上方）push 的 User 消息。reflow 时
-        // history_tail 已重置为 0，本循环用新宽度重建全部 scrollback；否则仅
-        // 追加本帧新出现的尾部项。history_tail 是单调游标（reflow 外只增），
-        // 与阶段 1 共享同一游标，故不会重复渲染。
-        while state.history_tail < state.history.len() {
-            pending_history_lines.extend(history_render::history_item_to_lines(
-                &state.history[state.history_tail],
-                wrap_width,
-                &state.cwd,
-            ));
-            state.history_tail += 1;
-        }
-
-        // ── 3. HUD(老 TUI 双行:identity + metrics;窄屏折叠) ────────────
-        tick_frame = tick_frame.wrapping_add(1);
-        // 优先用 SessionConfigured 提供的模型名,环境变量 fallback。
-        let model_for_hud = state.status_model.as_deref().unwrap_or(&status_model);
-        state.status_line = Some(history_render::statusline::render_identity_line(
-            &state.palette,
-            state.busy,
-            tick_frame,
-            model_for_hud,
-            &status_cwd,
-            status_git_branch.as_deref(),
-            state.pending.approval.is_some(),
-            &state.context_usage,
-            state.vim_enabled,
-            state.permission_mode,
-            state.pending.plan_enter_request.is_some(),
-            crate::term::terminal::screen_reader_enabled(),
-        ));
-        state.metrics_line = Some(history_render::statusline::render_metrics_line(
-            &state.palette,
-            &state.history,
-        ));
-
-        // ── 4. 叠加层(会话记录 / diff / 任务 / 会话,备屏)──────────────
-        if state
-            .overlay
-            .as_ref()
-            .is_some_and(LocalOverlay::is_alt_screen)
+        if let Some(ls) = state.loop_state.as_mut()
+            && Instant::now() >= ls.next_fire
         {
-            let _ = guard.enter_alt_screen();
-            guard
-                .terminal()
-                .draw(|frame| overlay::render_alt_screen_overlay(frame, &state, width))?;
-        } else {
-            let _ = guard.leave_alt_screen();
+            let command = ls.command.clone();
+            let interval = ls.interval_secs;
+            ls.next_fire = Instant::now() + Duration::from_secs(interval);
+            state
+                .history
+                .push(adapter::UiHistoryItem::User(command.clone()));
+            spawn_user_text_submission(&thread, &event_tx, &state.plugin_runtime, command);
+            dirty = true;
+        }
 
-            // ── 5. ZhuYe 顺序：先 shrink/贴底，再 flush history，再 draw ──
-            let (live_text_lines, live_h) = render::compute_live_region(&mut state, width);
+        if dirty || state.needs_terminal_reflow || state.history_tail < state.history.len() {
+            (width, height) = term_size().unwrap_or((width, height));
+            let wrap_width = width.max(2).saturating_sub(2);
 
-            if fullscreen {
+            // Plan 审批弹窗 / mode 段可能因事件改变 → 同步 composer 占位符（带去重）。
+            sync_plan_mode_visuals(&mut state);
+            // 终端标题仅在关键要素变更时才重算并按需写入 OSC。
+            {
+                let active_model = state.status_model.as_deref().unwrap_or(&status_model);
+                let title_unchanged = last_title_key.as_ref().is_some_and(|(m, pm, ct)| {
+                    m == active_model && *pm == state.permission_mode && *ct == state.custom_title
+                });
+                if !title_unchanged {
+                    let title = terminal_title_for(
+                        active_model,
+                        &status_cwd,
+                        status_git_branch.as_deref(),
+                        state.permission_mode,
+                        state.custom_title.as_deref(),
+                    );
+                    if title != last_title {
+                        crate::term::terminal::set_terminal_title(&title);
+                        last_title = title;
+                    }
+                    last_title_key = Some((
+                        active_model.to_string(),
+                        state.permission_mode,
+                        state.custom_title.clone(),
+                    ));
+                }
+            }
+
+            // ── 2. 同步流式宽度 + reflow 兜底 ─────────────────────────────
+            state.sync_stream_width(width);
+            if state.needs_terminal_reflow {
+                state.history_tail = 0;
                 pending_history_lines.clear();
-                state.needs_terminal_reflow = false;
-                guard.terminal().draw(|frame| {
-                    render::draw_fullscreen(frame, &mut state, height, &live_text_lines, live_h)
+            }
+            while state.history_tail < state.history.len() {
+                pending_history_lines.extend(history_render::history_item_to_lines(
+                    &state.history[state.history_tail],
+                    wrap_width,
+                    &state.cwd,
+                ));
+                state.history_tail += 1;
+            }
+
+            // ── 3. HUD(identity + 增量缓存 metrics) ───────────────────────
+            tick_frame = tick_frame.wrapping_add(1);
+            let model_for_hud = state.status_model.as_deref().unwrap_or(&status_model);
+            state.status_line = Some(history_render::statusline::render_identity_line(
+                &state.palette,
+                state.busy,
+                tick_frame,
+                model_for_hud,
+                &status_cwd,
+                status_git_branch.as_deref(),
+                state.pending.approval.is_some(),
+                &state.context_usage,
+                state.vim_enabled,
+                state.permission_mode,
+                state.pending.plan_enter_request.is_some(),
+                crate::term::terminal::screen_reader_enabled(),
+            ));
+            refresh_metrics_line_cached(&mut state);
+
+            // ── 4/5. 同步帧绘制（alt-screen overlay / fullscreen / inline）─
+            let screen_size = ratatui::layout::Size::new(width, height);
+            if state
+                .overlay
+                .as_ref()
+                .is_some_and(LocalOverlay::is_alt_screen)
+            {
+                let _ = guard.enter_alt_screen();
+                guard.sync_frame(|terminal| {
+                    terminal.draw_with_screen_size(screen_size, |frame| {
+                        overlay::render_alt_screen_overlay(frame, &mut state, width)
+                    })
                 })?;
             } else {
+                let _ = guard.leave_alt_screen();
+                let (live_text_lines, live_h) = render::compute_live_region(&mut state, width);
                 let stack = BottomStackLayout::compute(&state, width, height, live_h);
-                let desired = stack.inline_viewport_height(height);
 
-                let draw_result = stdout().sync_update(|_| -> std::io::Result<()> {
-                    if state.needs_terminal_reflow {
-                        guard
-                            .terminal()
-                            .clear_scrollback_and_visible_screen_ansi()?;
-                        state.needs_terminal_reflow = false;
-                    }
-
-                    prepare_bottom_viewport(guard.terminal(), width, height, desired)?;
-
-                    if !pending_history_lines.is_empty() {
-                        let lines = std::mem::take(&mut pending_history_lines);
-                        insert_history_lines(guard.terminal(), lines)?;
-                    }
-
-                    guard.terminal().draw(|frame| {
-                        render::draw(frame, &mut state, height, &live_text_lines, live_h)
+                if fullscreen {
+                    pending_history_lines.clear();
+                    state.needs_terminal_reflow = false;
+                    guard.sync_frame(|terminal| {
+                        terminal.draw_with_screen_size(screen_size, |frame| {
+                            render::draw_fullscreen_with_stack(
+                                frame,
+                                &mut state,
+                                &stack,
+                                live_text_lines,
+                            )
+                        })
                     })?;
-                    Ok(())
-                })?;
-                draw_result?;
+                } else {
+                    let desired = stack.inline_viewport_height(height);
+                    guard.sync_frame(|terminal| {
+                        if state.needs_terminal_reflow {
+                            terminal.clear_scrollback_and_visible_screen_ansi()?;
+                            state.needs_terminal_reflow = false;
+                        }
+                        terminal.set_known_screen_size(screen_size);
+                        prepare_bottom_viewport(terminal, width, height, desired)?;
+
+                        if !pending_history_lines.is_empty() {
+                            let lines = std::mem::take(&mut pending_history_lines);
+                            insert_history_lines(terminal, lines)?;
+                        }
+
+                        terminal.draw_with_screen_size(screen_size, |frame| {
+                            render::draw_with_stack(frame, &mut state, &stack, live_text_lines)
+                        })?;
+                        Ok(())
+                    })?;
+                }
             }
+
+            dirty = false;
+            coalesce_deadline = None;
+            last_draw_at = Instant::now();
         }
 
         if is_first {
@@ -624,55 +626,154 @@ pub async fn run_async(
             continue;
         }
 
-        // ── 6. 等待输入 / agent / frame 请求 ──────────────────────────────
-        tokio::select! {
-            maybe_tick = input_rx.recv() => {
-                match maybe_tick {
-                    Some(InputTick::Event(event)) => {
-                        if key_router::handle_event(
-                            event,
-                            &mut state,
-                            &mut guard,
-                            &thread,
-                            &event_tx,
-                            &_frame_requester,
-                            fullscreen,
-                        )? {
-                            break;
+        // ── 6. 脏标志驱动等待：空闲不重绘；流式增量最多合并 16ms ──────────
+        let paste_delay =
+            crate::tui_core::public_widgets::composer_input::ComposerInput::recommended_flush_delay(
+            );
+        let mut paste_deadline = state
+            .composer
+            .is_in_paste_burst()
+            .then(|| tokio::time::Instant::from_std(Instant::now() + paste_delay));
+
+        while !dirty {
+            let next_deadline = match (coalesce_deadline, paste_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            tokio::select! {
+                maybe_tick = input_rx.recv(), if !input_closed => {
+                    match maybe_tick {
+                        Some(InputTick::Event(event)) => {
+                            if key_router::handle_event(
+                                event,
+                                &mut state,
+                                &mut guard,
+                                &thread,
+                                &event_tx,
+                                &_frame_requester,
+                                fullscreen,
+                            )? {
+                                break 'main;
+                            }
+                            for _ in 0..63 {
+                                match input_rx.try_recv() {
+                                    Ok(InputTick::Event(next_ev)) => {
+                                        if key_router::handle_event(
+                                            next_ev,
+                                            &mut state,
+                                            &mut guard,
+                                            &thread,
+                                            &event_tx,
+                                            &_frame_requester,
+                                            fullscreen,
+                                        )? {
+                                            break 'main;
+                                        }
+                                    }
+                                    Ok(InputTick::Tick) => {}
+                                    Ok(InputTick::TerminalDead(msg)) => {
+                                        anyhow::bail!("终端输入流失效: {msg}");
+                                    }
+                                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                                        input_closed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            dirty = true;
+                            coalesce_deadline = None;
+                        }
+                        // 心跳:在活跃 spinner / 到点 / 粘贴突发刷新落盘时触发重绘。
+                        Some(InputTick::Tick) => {
+                            if state.busy && !crate::term::terminal::screen_reader_enabled() {
+                                dirty = true;
+                            }
+                            if flush_paste_burst_state(&mut state) {
+                                dirty = true;
+                                paste_deadline = None;
+                            }
+                            if let Some(ls) = state.loop_state.as_ref()
+                                && Instant::now() >= ls.next_fire
+                            {
+                                dirty = true;
+                            }
+                        }
+                        // 终端失效:带错误退出,TerminalGuard Drop 恢复终端状态。
+                        Some(InputTick::TerminalDead(msg)) => {
+                            anyhow::bail!("终端输入流失效: {msg}");
+                        }
+                        None => {
+                            input_closed = true;
                         }
                     }
-                    // 心跳:本轮无输入,落回循环顶部重绘(驱动 spinner / 动画)。
-                    Some(InputTick::Tick) => {}
-                    // 终端失效:带错误退出,TerminalGuard Drop 恢复终端状态。
-                    Some(InputTick::TerminalDead(msg)) => {
-                        anyhow::bail!("终端输入流失效: {msg}");
-                    }
-                    // 发送端关闭只发生在退出路径;继续等 agent 事件直到退出。
-                    None => {}
                 }
-            }
-            Some(ui_event) = event_rx.recv() => {
-                let mut triggers = history_render::notify::NotifyTriggers::new();
-                triggers.observe(&ui_event.kind);
-                let extra = adapter::apply_event(&mut state, ui_event);
-                pending_history_lines.extend(extra);
-                // 即时补齐 history_tail（与 try_recv 批量路径一致），确保
-                // 单事件路径下文字与工具调用也按真实顺序交错。
-                while state.history_tail < state.history.len() {
-                    pending_history_lines.extend(history_render::history_item_to_lines(
-                        &state.history[state.history_tail],
+                Some(ui_event) = event_rx.recv() => {
+                    (width, height) = term_size().unwrap_or((width, height));
+                    let wrap_width = width.max(2).saturating_sub(2);
+                    let mut triggers = history_render::notify::NotifyTriggers::new();
+                    let mut all_delta = is_coalesceable_delta(&ui_event.kind);
+                    apply_single_ui_event(
+                        &mut state,
+                        ui_event,
                         wrap_width,
-                        &state.cwd,
-                    ));
-                    state.history_tail += 1;
+                        &mut pending_history_lines,
+                        &mut triggers,
+                    );
+                    for _ in 0..255 {
+                        let Ok(next_ev) = event_rx.try_recv() else {
+                            break;
+                        };
+                        all_delta &= is_coalesceable_delta(&next_ev.kind);
+                        apply_single_ui_event(
+                            &mut state,
+                            next_ev,
+                            wrap_width,
+                            &mut pending_history_lines,
+                            &mut triggers,
+                        );
+                    }
+                    if let Some(msg) = triggers.message_with(state.notify_section.as_ref()) {
+                        history_render::notify::notify(&mut notifier, &msg);
+                    }
+                    if all_delta
+                        && state.overlay.is_none()
+                        && !state.needs_terminal_reflow
+                        && last_draw_at.elapsed() < FRAME_COALESCE_INTERVAL
+                    {
+                        coalesce_deadline.get_or_insert_with(|| {
+                            tokio::time::Instant::from_std(last_draw_at + FRAME_COALESCE_INTERVAL)
+                        });
+                    } else {
+                        dirty = true;
+                        coalesce_deadline = None;
+                    }
                 }
-                sync_plan_mode_visuals(&mut state);
-                if let Some(msg) = triggers.message_with(state.notify_section.as_ref()) {
-                    history_render::notify::notify(&mut notifier, &msg);
+                _ = draw_rx.recv() => {
+                    dirty = true;
+                    coalesce_deadline = None;
                 }
-            }
-            _ = draw_rx.recv() => {
-                // FrameRequester 触发的重绘；下一轮循环会 draw。
+                _ = async {
+                    match next_deadline {
+                        Some(d) => tokio::time::sleep_until(d).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if coalesce_deadline.is_some_and(|d| next_deadline == Some(d)) {
+                        coalesce_deadline = None;
+                        dirty = true;
+                    }
+                    if paste_deadline.is_some_and(|d| next_deadline == Some(d)) {
+                        paste_deadline = None;
+                        if flush_paste_burst_state(&mut state) {
+                            dirty = true;
+                        } else if state.composer.is_in_paste_burst() {
+                            paste_deadline = Some(tokio::time::Instant::from_std(
+                                Instant::now() + paste_delay,
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -702,8 +803,86 @@ pub async fn run_async(
     // TUI 退出时级联取消会话令牌:在飞子代理的 child_token 挂在它之下,
     // 关窗不留后台残任务;随后 abort 本地后台 pump 任务,防止事件丢失。
     runtime.cancel.cancel();
-    state.background_tasks.lock().unwrap().abort_all();
+    state.background_tasks.lock().abort_all();
     Ok(())
+}
+
+#[inline]
+fn flush_paste_burst_state(state: &mut UiState) -> bool {
+    if !state.composer.is_in_paste_burst() {
+        return false;
+    }
+    let flushed = state.composer.flush_paste_burst_if_due();
+    let mut has_notice = false;
+    for msg in state.composer.take_notices() {
+        state.history.push(adapter::UiHistoryItem::Notice(msg));
+        has_notice = true;
+    }
+    flushed || has_notice
+}
+
+#[inline]
+fn is_coalesceable_delta(kind: &UiEventKind) -> bool {
+    matches!(
+        kind,
+        UiEventKind::AgentDelta(_)
+            | UiEventKind::Thinking(_)
+            | UiEventKind::ToolOutputDelta { .. }
+            | UiEventKind::ToolArgsDelta { .. }
+    )
+}
+
+fn apply_single_ui_event(
+    state: &mut UiState,
+    ui_event: UiEvent,
+    wrap_width: u16,
+    pending_history_lines: &mut Vec<Line<'static>>,
+    notify_triggers: &mut history_render::notify::NotifyTriggers,
+) {
+    notify_triggers.observe(&ui_event.kind);
+    let extra = adapter::apply_event(state, ui_event);
+    pending_history_lines.extend(extra);
+    // 即时补齐：本事件刚 push 进 state.history 的项（如 ToolCall）立刻渲染成行追加到
+    // pending，与前后 AgentDelta 的流式行按真实时间顺序交错。
+    while state.history_tail < state.history.len() {
+        pending_history_lines.extend(history_render::history_item_to_lines(
+            &state.history[state.history_tail],
+            wrap_width,
+            &state.cwd,
+        ));
+        state.history_tail += 1;
+    }
+    let trimmed = adapter::trim_history_with_count(&mut state.history, &mut state.history_tail);
+    if trimmed > 0 {
+        state.history_trimmed_total = state.history_trimmed_total.saturating_add(trimmed as u64);
+    }
+}
+
+fn refresh_metrics_line_cached(state: &mut UiState) {
+    let len = state.history.len();
+    let cache = &state.metrics_cache;
+    if cache.palette == Some(state.palette)
+        && cache.epoch == state.history_epoch
+        && cache.trimmed_total == state.history_trimmed_total
+        && state.metrics_line.is_some()
+        && cache.scanned_len <= len
+    {
+        let has_new_tool = state.history[cache.scanned_len..]
+            .iter()
+            .any(|item| matches!(item, UiHistoryItem::ToolCall { .. }));
+        state.metrics_cache.scanned_len = len;
+        if !has_new_tool {
+            return;
+        }
+    }
+    state.metrics_line = Some(history_render::statusline::render_metrics_line(
+        &state.palette,
+        &state.history,
+    ));
+    state.metrics_cache.palette = Some(state.palette);
+    state.metrics_cache.scanned_len = len;
+    state.metrics_cache.epoch = state.history_epoch;
+    state.metrics_cache.trimmed_total = state.history_trimmed_total;
 }
 
 /// 构造终端标签页标题。
@@ -717,38 +896,40 @@ pub(crate) fn terminal_title_for(
     permission_mode: zhuye_protocol::PermissionMode,
     custom_title: Option<&str>,
 ) -> String {
-    let mut title = match custom_title.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(custom) => format!("{custom} · ZhuYe · {model}"),
-        None => format!("ZhuYe · {model}"),
-    };
+    let mut title = String::with_capacity(64);
+    if let Some(custom) = custom_title.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = write!(title, "{custom} · ZhuYe · {model}");
+    } else {
+        let _ = write!(title, "ZhuYe · {model}");
+    }
     if permission_mode != zhuye_protocol::PermissionMode::Auto {
-        title.push_str(&format!(" · [{permission_mode:?}]"));
+        let _ = write!(title, " · [{permission_mode:?}]");
     }
     if let Some(branch) = git_branch {
-        title.push_str(&format!(" · git:({branch})"));
+        let _ = write!(title, " · git:({branch})");
     } else if !cwd.is_empty() {
         // 非 git 仓库时用目录名,让多个标签页仍可区分。
-        let name = std::path::Path::new(cwd)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| cwd.to_string());
-        title.push_str(&format!(" · {name}"));
+        if let Some(name) = std::path::Path::new(cwd).file_name() {
+            let _ = write!(title, " · {}", name.to_string_lossy());
+        } else {
+            let _ = write!(title, " · {cwd}");
+        }
     }
     title
 }
 
-/// 同步 plan 模式的可见反馈:composer 占位符。
-///
-/// Plan 模式时占位符改为「describe the task or /exit-plan …」,其余模式还原默认。
-/// 边框 / HUD mode 段分别由 composer 渲染层与 `render_identity_line` 处理,这里只管占位符。
-/// 放在事件 drain 之后与启动期调用,保证 mode 切换即时反映。
+/// 同步 plan 模式的可见反馈:composer 占位符（权限模式未变化时跳过重设）。
 fn sync_plan_mode_visuals(state: &mut UiState) {
+    if state.last_placeholder_mode == Some(state.permission_mode) {
+        return;
+    }
     use zhuye_protocol::PermissionMode as Pm;
     let placeholder = match state.permission_mode {
         Pm::Plan => "describe the task or /exit-plan to leave plan mode",
         _ => "Send a message… (shift+enter for newline)",
     };
     state.composer.set_placeholder(placeholder.to_string());
+    state.last_placeholder_mode = Some(state.permission_mode);
 }
 
 /// M2:删除一个 session 的全部落盘文件 —— JSONL 主文件 + 轮转副本

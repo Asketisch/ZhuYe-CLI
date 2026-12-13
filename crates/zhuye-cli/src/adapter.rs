@@ -367,10 +367,11 @@ pub fn agent_replies_in_order(history: &[UiHistoryItem]) -> Vec<String> {
             continue;
         };
         if prev_was_streamed && is_streamed {
-            replies
-                .last_mut()
-                .expect("prev_was_streamed 为 true 时必有上一条")
-                .push_str(text);
+            if let Some(last) = replies.last_mut() {
+                last.push_str(text);
+            } else {
+                replies.push(text.clone());
+            }
         } else {
             replies.push(text.clone());
         }
@@ -397,18 +398,27 @@ pub const MAX_HISTORY_ENTRIES: usize = 5_000;
 /// 只为兜住「一整轮正文挤成一行」的极端情形。
 pub const MAX_UNCOMMITTED_LIVE_BYTES: usize = 256;
 
-/// 把 `state.history` 钳到 [`MAX_HISTORY_ENTRIES`],丢弃最旧的条目。
+/// 把 `state.history` 钳到 [`MAX_HISTORY_ENTRIES`],丢弃最旧的条目,并返回实际裁剪条数。
 ///
 /// `history_tail` 是主循环的「已刷进 scrollback 的游标」,按 `history` 下标
 /// 寻址 —— 从前端裁剪必须同步下调它,否则游标会指向错位的条目(表现为
 /// scrollback 重复渲染或漏渲染)。
-pub fn trim_history(history: &mut Vec<UiHistoryItem>, history_tail: &mut usize) {
+pub fn trim_history_with_count(
+    history: &mut Vec<UiHistoryItem>,
+    history_tail: &mut usize,
+) -> usize {
     let excess = history.len().saturating_sub(MAX_HISTORY_ENTRIES);
     if excess == 0 {
-        return;
+        return 0;
     }
     history.drain(..excess);
     *history_tail = history_tail.saturating_sub(excess);
+    excess
+}
+
+/// 把 `state.history` 钳到 [`MAX_HISTORY_ENTRIES`],丢弃最旧的条目。
+pub fn trim_history(history: &mut Vec<UiHistoryItem>, history_tail: &mut usize) {
+    let _ = trim_history_with_count(history, history_tail);
 }
 
 /// 应用 UI 事件。
@@ -561,6 +571,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                     tool: name,
                     raw: String::new(),
                     preview,
+                    preview_dirty: false,
                 });
             }
         }
@@ -584,9 +595,12 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             // (live 预览此后不再需要,完整参数已随本次工具调用落 scrollback)。
             let args_summary = state
                 .tool_args
-                .iter()
+                .iter_mut()
                 .find(|s| s.call_id == call_id)
-                .and_then(|s| crate::views::tool_args::format_args_summary(&s.preview));
+                .and_then(|s| {
+                    s.ensure_preview_fresh();
+                    crate::views::tool_args::format_args_summary(&s.preview)
+                });
             state.tool_args.retain(|s| s.call_id != call_id);
             // 优先用 begin 记下的 tool_name；取不到就退化为 call_id。
             let name = state
@@ -613,9 +627,11 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                 && tl.call_id == call_id
             {
                 tl.tail.push_str(&delta);
-                let overflow = tl.tail.len().saturating_sub(4096);
-                if overflow > 0 {
-                    // 按字符边界截掉头部(尾部才是当前输出)。
+                // 摊销头部裁剪成本:超过 8KiB 高水位时一次裁回 4KiB 窗口,避免每次增量搬移字节。
+                const KEEP_TAIL_BYTES: usize = 4096;
+                const HIGH_WATER_BYTES: usize = 8192;
+                if tl.tail.len() > HIGH_WATER_BYTES {
+                    let overflow = tl.tail.len() - KEEP_TAIL_BYTES;
                     let boundary = (overflow..tl.tail.len())
                         .find(|i| tl.tail.is_char_boundary(*i))
                         .unwrap_or(tl.tail.len());
@@ -656,24 +672,24 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                             tool,
                             raw: String::new(),
                             preview: crate::views::tool_args::ToolArgsPreview::default(),
+                            preview_dirty: false,
                         });
                         state.tool_args.len() - 1
                     });
                 let entry = &mut state.tool_args[idx];
                 entry.raw.push_str(&delta);
-                // 原始片段上限 ~64KiB:超长参数(write 大文件)不再继续累积,
-                // 预览仍靠已累积部分渲染,不会把内存吃穿。
+                // 原始片段上限 ~64KiB,高水位 +8KiB 摊销前端 replace_range 搬移开销;
+                // 并把部分 JSON 解析延迟到渲染/ToolCompleted 瞬间按需计算。
                 const MAX_RAW: usize = 64 * 1024;
-                if entry.raw.len() > MAX_RAW {
+                const HIGH_WATER_RAW: usize = MAX_RAW + 8192;
+                if entry.raw.len() > HIGH_WATER_RAW {
                     let cut = entry.raw.len() - MAX_RAW;
                     let boundary = (cut..entry.raw.len())
                         .find(|i| entry.raw.is_char_boundary(*i))
                         .unwrap_or(entry.raw.len());
                     entry.raw.replace_range(..boundary, "");
                 }
-                let tool_name = entry.tool.clone();
-                entry.preview =
-                    crate::views::tool_args::preview_from_partial_json(&entry.raw, &tool_name);
+                entry.preview_dirty = true;
             }
         }
         UiEventKind::ConfigReloaded {
@@ -684,6 +700,7 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
             // 热重载后界面持有的 config 必须一起换掉 —— 否则 `/model` 等
             // 依赖配置的路径仍按旧值解析(「已重载」只是提示,行为没变)。
             state.zhuye_config = Some(*config);
+            crate::term::terminal::refresh_screen_reader_cache();
             if let Some(cmds) = plugin_commands {
                 let entries = cmds
                     .into_iter()
@@ -1215,6 +1232,7 @@ fn upsert_plan_history(state: &mut UiState, markdown: String) {
         .find(|h| matches!(h, UiHistoryItem::Plan(_)))
     {
         *slot = UiHistoryItem::Plan(markdown);
+        state.history_epoch = state.history_epoch.wrapping_add(1);
     } else {
         state.history.push(UiHistoryItem::Plan(markdown));
     }

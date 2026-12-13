@@ -765,7 +765,7 @@ pub(crate) fn handle_key<T: TerminalOps>(
                 };
                 if let (Some(store), Some(tool)) = (state.persistent_permissions.clone(), tool_name)
                 {
-                    state.background_tasks.lock().unwrap().spawn(async move {
+                    state.background_tasks.lock().spawn(async move {
                         if let Err(e) = store
                             .add(zhuye_permissions::PermissionRule {
                                 tool: tool.clone(),
@@ -798,6 +798,7 @@ pub(crate) fn handle_key<T: TerminalOps>(
                     state.confirm = None;
                     state.history.clear();
                     state.history_tail = 0;
+                    state.history_epoch = state.history_epoch.wrapping_add(1);
                     guard.clear_scrollback_and_visible_screen()?;
                     state
                         .history

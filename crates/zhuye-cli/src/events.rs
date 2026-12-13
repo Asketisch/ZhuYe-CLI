@@ -6,9 +6,10 @@ use crate::tui_core::public_widgets::composer_input::ComposerInput;
 use crate::tui_core::streaming::controller::StreamController;
 use crate::views::tasks_pager::TasksPager;
 use crate::views::transcript_pager::TranscriptPager;
-use std::collections::{HashMap, HashSet};
+use parking_lot::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::task::JoinSet;
 
@@ -537,6 +538,50 @@ pub struct UiState {
     pub custom_title: Option<String>,
     /// 当前会话生效的插件预设与启用/禁用能力快照（启动期读取并在 `PluginsConfigured`/`PluginState` 到达时更新）。
     pub plugin_capabilities: Option<zhuye_protocol::PluginsConfiguredEvent>,
+    /// 非追加式历史变更世代号（清空 / 原地更新 Plan 时递增，用于精确使增量渲染缓存失效）。
+    pub(crate) history_epoch: u64,
+    /// 通过 `trim_history` 从前端累计裁剪掉的历史条目数（用于缓存同步前端弹出）。
+    pub(crate) history_trimmed_total: u64,
+    /// 最近一次同步进 composer 的权限模式（避免每帧无变更重设占位符）。
+    pub(crate) last_placeholder_mode: Option<zhuye_protocol::PermissionMode>,
+    /// HUD 第 2 行（工具调用统计）的增量缓存。
+    pub(crate) metrics_cache: MetricsLineCache,
+    /// 全屏模式历史区的增量渲染缓存。
+    pub(crate) fullscreen_cache: FullscreenRenderCache,
+    /// 进行中工具输出流最近一次转义解析的行缓存。
+    pub(crate) tool_live_cache: ToolLiveRenderCache,
+}
+
+/// HUD 第 2 行增量缓存：仅当新增 `ToolCall`、历史重置/裁剪或主题变更时重算。
+#[derive(Debug, Default)]
+pub(crate) struct MetricsLineCache {
+    pub(crate) palette: Option<crate::term::theme::Palette>,
+    pub(crate) scanned_len: usize,
+    pub(crate) epoch: u64,
+    pub(crate) trimmed_total: u64,
+}
+
+/// 工具输出流（`tool_live`）尾部行的增量缓存，避免静止时每帧重复跑 ANSI 转义解析。
+#[derive(Debug, Default)]
+pub(crate) struct ToolLiveRenderCache {
+    pub(crate) call_id: String,
+    pub(crate) tail_len: usize,
+    pub(crate) tail_hash: u64,
+    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
+}
+
+/// 全屏模式历史区的增量渲染缓存，按条维护渲染产物并在新消息到达时 O(Δ) 追加。
+#[derive(Debug, Default)]
+pub(crate) struct FullscreenRenderCache {
+    pub(crate) width: u16,
+    pub(crate) theme_revision: u64,
+    pub(crate) screen_reader: bool,
+    pub(crate) epoch: u64,
+    pub(crate) trimmed_total: u64,
+    pub(crate) item_line_counts: VecDeque<usize>,
+    pub(crate) lines: Vec<ratatui::text::Line<'static>>,
+    pub(crate) total_rows: usize,
+    pub(crate) overwide_count: usize,
 }
 
 /// 后台任务运行态（镜像 `zhuye_protocol::BackgroundTaskStatusMirror`）。
@@ -614,6 +659,19 @@ pub struct ToolArgsStream {
     pub raw: String,
     /// 人读预览。
     pub preview: crate::views::tool_args::ToolArgsPreview,
+    /// 标记 `raw` 自上次提取 `preview` 后是否已变更（将解析延迟到渲染/完成时刻）。
+    pub preview_dirty: bool,
+}
+
+impl ToolArgsStream {
+    /// 若自上次计算后有新增量，立即刷新人读预览；否则零成本返回。
+    pub fn ensure_preview_fresh(&mut self) {
+        if self.preview_dirty {
+            self.preview =
+                crate::views::tool_args::preview_from_partial_json(&self.raw, &self.tool);
+            self.preview_dirty = false;
+        }
+    }
 }
 
 /// v1.x Tier 4.5:一条 session 记录（用于 `/resume` / `/fork` 等 overlay 列表）。
@@ -911,6 +969,12 @@ impl Default for UiState {
             hook_engine: None,
             custom_title: None,
             plugin_capabilities: None,
+            history_epoch: 0,
+            history_trimmed_total: 0,
+            last_placeholder_mode: None,
+            metrics_cache: MetricsLineCache::default(),
+            fullscreen_cache: FullscreenRenderCache::default(),
+            tool_live_cache: ToolLiveRenderCache::default(),
         }
     }
 }

@@ -390,8 +390,9 @@ pub(crate) fn overlay_scroll_key(state: &mut UiState, code: KeyCode) -> bool {
 }
 
 /// 绘制全屏 alt-screen 浮层。
-pub(crate) fn render_alt_screen_overlay(frame: &mut Frame<'_>, state: &UiState, width: u16) {
-    let Some(ref overlay) = state.overlay else {
+pub(crate) fn render_alt_screen_overlay(frame: &mut Frame<'_>, state: &mut UiState, width: u16) {
+    let history_stamp = (state.history_epoch, state.history_trimmed_total);
+    let Some(ref mut overlay) = state.overlay else {
         return;
     };
     match overlay {
@@ -402,6 +403,7 @@ pub(crate) fn render_alt_screen_overlay(frame: &mut Frame<'_>, state: &UiState, 
             frame,
             &state.history,
             &state.cwd,
+            history_stamp,
             TasksPaneData::Tasks {
                 plan_steps: &state.plan_steps,
                 agents: &state.agents,
@@ -413,6 +415,7 @@ pub(crate) fn render_alt_screen_overlay(frame: &mut Frame<'_>, state: &UiState, 
             frame,
             &state.history,
             &state.cwd,
+            history_stamp,
             TasksPaneData::Sessions { entries },
             width,
         ),

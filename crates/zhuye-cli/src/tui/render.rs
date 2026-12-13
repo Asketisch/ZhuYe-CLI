@@ -8,12 +8,39 @@ use super::overlay;
 use crate::events::UiState;
 use crate::history_render;
 use crate::tui_core::custom_terminal::Frame;
-use crate::tui_core::history_cell::HistoryCell;
-use crate::tui_core::markdown_render::render_markdown_text;
+use crate::tui_core::markdown_render::render_markdown_text_with_width_and_cwd;
 use crate::views::interaction_widgets;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
+
+/// 向下对齐至有效 UTF-8 字符边界（兼容 MSRV 1.89）。
+#[inline]
+fn floor_char_boundary_compat(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+/// 轻量 FNV-1a 64-bit 哈希，用于工具流尾部的缓存校验。
+#[inline]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[inline]
+fn line_visual_rows(line: &Line<'_>, width: u16) -> (usize, bool) {
+    let wrap_w = usize::from(width.max(1));
+    let w = line.width().max(1);
+    (w.div_ceil(wrap_w), w > wrap_w)
+}
 
 /// 计算 live 区要渲染的折行内容及总高度。
 ///
@@ -23,10 +50,9 @@ use ratatui::widgets::{Paragraph, Wrap};
 /// - `tool_args` 进行中工具参数渐进预览
 /// - `tool_live` 正在运行工具的输出尾部
 pub(crate) fn compute_live_region(state: &mut UiState, width: u16) -> (Vec<Line<'static>>, u16) {
-    // 优先级 0：思考流（reasoning delta 缓冲）。
+    // 优先级 0：思考流（reasoning delta 缓冲，直接按切片构行免去额外 String 克隆）。
     if !state.live_thinking.is_empty() {
-        let cell = crate::history_render::cells::thinking_cell(state.live_thinking.clone());
-        let lines = cell.display_lines(width);
+        let lines = crate::history_render::cells::thinking_cell_lines(&state.live_thinking);
         let h = lines_height(&lines, width);
         return (lines, h);
     }
@@ -44,12 +70,13 @@ pub(crate) fn compute_live_region(state: &mut UiState, width: u16) -> (Vec<Line<
 
     // 一般路径：显示 `state.live` 中尚未提交进 scrollback 的部分。
     if !state.live.is_empty() {
-        let bound = state.committed_live_len.min(state.live.len());
+        let bound = floor_char_boundary_compat(&state.live, state.committed_live_len);
         let uncommitted_raw = &state.live[bound..];
-        let display = history_render::sanitize_agent_display_text(uncommitted_raw);
+        let display = history_render::sanitize_agent_display_cow(uncommitted_raw);
         let display = display.trim_end_matches('\n');
         if !display.is_empty() {
-            let mut live_text = render_markdown_text(display);
+            let mut live_text =
+                render_markdown_text_with_width_and_cwd(display, None, Some(&state.cwd));
             let streaming_marker =
                 Line::from(Span::styled("○ ", Style::default().fg(Color::DarkGray)));
             if let Some(first) = live_text.lines.first_mut() {
@@ -65,11 +92,12 @@ pub(crate) fn compute_live_region(state: &mut UiState, width: u16) -> (Vec<Line<
         }
     }
 
-    // 工具参数流式预览（最多显示 3 个并行工具）。
+    // 工具参数流式预览（按需刷新可见的最多 3 个并行工具，跳过不可见解析）。
     if !state.tool_args.is_empty() {
         let dim = Style::default().fg(Color::DarkGray);
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        for s in state.tool_args.iter().take(3) {
+        let mut lines: Vec<Line<'static>> = Vec::with_capacity(6);
+        for s in state.tool_args.iter_mut().take(3) {
+            s.ensure_preview_fresh();
             if let Some(primary) =
                 crate::views::tool_args::format_primary(&s.tool, &s.preview.primary)
             {
@@ -87,27 +115,44 @@ pub(crate) fn compute_live_region(state: &mut UiState, width: u16) -> (Vec<Line<
         }
     }
 
-    // 工具输出流式 tail（最多 10 行，转义终端控制序列）。
+    // 工具输出流式 tail（最多 10 行，转义终端控制序列，命中缓存免重复解析）。
     if let Some(tl) = &state.tool_live {
         let tail = tl.tail.trim_end_matches('\n');
         if !tail.is_empty() {
-            let owned: Vec<&str> = tail.lines().collect();
-            let skip = owned.len().saturating_sub(10);
+            let tail_hash = fnv1a_64(tail.as_bytes());
+            let cache = &mut state.tool_live_cache;
+            if cache.call_id == tl.call_id
+                && cache.tail_len == tail.len()
+                && cache.tail_hash == tail_hash
+                && !cache.lines.is_empty()
+            {
+                let h = lines_height(&cache.lines, width);
+                return (cache.lines.clone(), h);
+            }
+
+            let mut rev_tail: Vec<&str> = Vec::with_capacity(10);
+            for line in tail.lines().rev().take(10) {
+                rev_tail.push(line);
+            }
             let dim = Style::default().fg(Color::DarkGray);
-            let mut lines: Vec<Line<'static>> = Vec::with_capacity(owned.len() - skip);
-            for (i, l) in owned.iter().enumerate().skip(skip) {
+            let mut lines: Vec<Line<'static>> = Vec::with_capacity(rev_tail.len());
+            for (idx, l) in rev_tail.iter().rev().enumerate() {
                 let mut safe_line = crate::ansi_escape::ansi_escape_line(l);
                 for span in &mut safe_line.spans {
                     span.style = span.style.fg(Color::DarkGray);
                 }
-                if i == skip {
-                    let mut spans = vec![Span::styled(format!("⚒ {} ▷ ", tl.tool), dim)];
-                    spans.extend(safe_line.spans);
-                    lines.push(Line::from(spans));
-                } else {
-                    lines.push(safe_line);
+                if idx == 0 {
+                    safe_line
+                        .spans
+                        .insert(0, Span::styled(format!("⚒ {} ▷ ", tl.tool), dim));
                 }
+                lines.push(safe_line);
             }
+            cache.call_id.clear();
+            cache.call_id.push_str(&tl.call_id);
+            cache.tail_len = tail.len();
+            cache.tail_hash = tail_hash;
+            cache.lines = lines.clone();
             let h = lines_height(&lines, width);
             return (lines, h);
         }
@@ -128,23 +173,20 @@ pub(crate) fn lines_height(lines: &[Line<'_>], width: u16) -> u16 {
     rows.max(if lines.is_empty() { 0 } else { 1 })
 }
 
-/// inline 视口渲染。
-pub(crate) fn draw(
+/// inline 视口渲染（消费 `live_lines` 所有权，避免每帧 `.to_vec()` 克隆）。
+pub(crate) fn draw_with_stack(
     frame: &mut Frame<'_>,
     state: &mut UiState,
-    screen_height: u16,
-    live_lines: &[Line<'static>],
-    live_h: u16,
+    stack: &BottomStackLayout,
+    live_lines: Vec<Line<'static>>,
 ) {
     let area = frame.area();
-    let width = area.width;
-    let stack = BottomStackLayout::compute(state, width, screen_height, live_h);
     let status_h = stack.status_h;
     let layout = stack.split_inline(area);
 
     if !live_lines.is_empty() {
         frame.render_widget_ref(
-            Paragraph::new(live_lines.to_vec()).wrap(Wrap { trim: false }),
+            Paragraph::new(live_lines).wrap(Wrap { trim: false }),
             layout[0],
         );
     }
@@ -189,40 +231,127 @@ pub(crate) fn draw(
     overlay::render_centered_overlays(frame, state, area);
 }
 
-/// 全屏模式渲染：历史区占满顶部剩余空间，其余交互条/composer/HUD 贴底。
-pub(crate) fn draw_fullscreen(
+/// inline 视口渲染（兼容测试直接传切片签名）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn draw(
     frame: &mut Frame<'_>,
     state: &mut UiState,
     screen_height: u16,
     live_lines: &[Line<'static>],
     live_h: u16,
 ) {
+    let stack = BottomStackLayout::compute(state, frame.area().width, screen_height, live_h);
+    draw_with_stack(frame, state, &stack, live_lines.to_vec());
+}
+
+fn sync_fullscreen_cache(state: &mut UiState, width: u16) {
+    let theme_revision = crate::tui_core::render::highlight::syntax_theme_revision();
+    let screen_reader = crate::term::terminal::screen_reader_enabled();
+    let epoch = state.history_epoch;
+    let trimmed_total = state.history_trimmed_total;
+    let cache = &mut state.fullscreen_cache;
+
+    let mut rebuild = cache.width != width
+        || cache.theme_revision != theme_revision
+        || cache.screen_reader != screen_reader
+        || cache.epoch != epoch
+        || trimmed_total < cache.trimmed_total;
+
+    if !rebuild && trimmed_total > cache.trimmed_total {
+        let delta_trim = usize::try_from(trimmed_total - cache.trimmed_total).unwrap_or(usize::MAX);
+        if delta_trim >= cache.item_line_counts.len() {
+            rebuild = true;
+        } else {
+            let mut drop_lines = 0usize;
+            for _ in 0..delta_trim {
+                drop_lines += cache.item_line_counts.pop_front().unwrap_or(0);
+            }
+            let actual_drop = drop_lines.min(cache.lines.len());
+            for line in cache.lines.drain(..actual_drop) {
+                let (rows, overwide) = line_visual_rows(&line, width);
+                cache.total_rows = cache.total_rows.saturating_sub(rows);
+                if overwide {
+                    cache.overwide_count = cache.overwide_count.saturating_sub(1);
+                }
+            }
+            cache.trimmed_total = trimmed_total;
+        }
+    }
+
+    if !rebuild && state.history.len() < cache.item_line_counts.len() {
+        rebuild = true;
+    }
+
+    if rebuild {
+        cache.width = width;
+        cache.theme_revision = theme_revision;
+        cache.screen_reader = screen_reader;
+        cache.epoch = epoch;
+        cache.trimmed_total = trimmed_total;
+        cache.item_line_counts.clear();
+        cache.lines.clear();
+        cache.total_rows = 0;
+        cache.overwide_count = 0;
+    }
+
+    let start_idx = cache.item_line_counts.len();
+    for item in &state.history[start_idx..] {
+        let rendered = history_render::fullscreen_item_to_lines(item, width, &state.cwd);
+        cache.item_line_counts.push_back(rendered.len());
+        for line in &rendered {
+            let (rows, overwide) = line_visual_rows(line, width);
+            cache.total_rows = cache.total_rows.saturating_add(rows);
+            if overwide {
+                cache.overwide_count = cache.overwide_count.saturating_add(1);
+            }
+        }
+        cache.lines.extend(rendered);
+    }
+}
+
+/// 全屏模式渲染（增量历史缓存 + 无超宽折行时仅克隆可见视口窗）。
+pub(crate) fn draw_fullscreen_with_stack(
+    frame: &mut Frame<'_>,
+    state: &mut UiState,
+    stack: &BottomStackLayout,
+    live_lines: Vec<Line<'static>>,
+) {
     let area = frame.area();
     let width = area.width;
-    let stack = BottomStackLayout::compute(state, width, screen_height, live_h);
     let status_h = stack.status_h;
     let layout = stack.split_fullscreen(area);
 
-    let mut all_lines: Vec<Line<'static>> = Vec::new();
-    for item in &state.history {
-        all_lines.extend(history_render::fullscreen_item_to_lines(
-            item, width, &state.cwd,
-        ));
+    sync_fullscreen_cache(state, width);
+    {
+        let cache = &state.fullscreen_cache;
+        let wrap_total = u16::try_from(cache.total_rows).unwrap_or(u16::MAX);
+        let scroll_rows = wrap_total
+            .saturating_sub(layout[0].height)
+            .saturating_sub(state.history_scroll_offset.min(wrap_total));
+        if cache.lines.is_empty() {
+            frame.render_widget_ref(Paragraph::new(Vec::<Line<'static>>::new()), layout[0]);
+        } else if cache.overwide_count == 0 {
+            let start = usize::from(scroll_rows).min(cache.lines.len());
+            let end = start
+                .saturating_add(usize::from(layout[0].height))
+                .min(cache.lines.len());
+            frame.render_widget_ref(
+                Paragraph::new(cache.lines[start..end].to_vec()).wrap(Wrap { trim: false }),
+                layout[0],
+            );
+        } else {
+            frame.render_widget_ref(
+                Paragraph::new(cache.lines.clone())
+                    .scroll((scroll_rows, 0))
+                    .wrap(Wrap { trim: false }),
+                layout[0],
+            );
+        }
     }
-    let wrap_total = lines_height(&all_lines, width);
-    let scroll_rows = wrap_total
-        .saturating_sub(layout[0].height)
-        .saturating_sub(state.history_scroll_offset.min(wrap_total));
-    frame.render_widget_ref(
-        Paragraph::new(all_lines)
-            .scroll((scroll_rows, 0))
-            .wrap(Wrap { trim: false }),
-        layout[0],
-    );
 
     if !live_lines.is_empty() {
         frame.render_widget_ref(
-            Paragraph::new(live_lines.to_vec()).wrap(Wrap { trim: false }),
+            Paragraph::new(live_lines).wrap(Wrap { trim: false }),
             layout[1],
         );
     }
@@ -262,4 +391,17 @@ pub(crate) fn draw_fullscreen(
     }
 
     overlay::render_centered_overlays(frame, state, area);
+}
+
+/// 全屏模式渲染（兼容测试直接传切片签名）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn draw_fullscreen(
+    frame: &mut Frame<'_>,
+    state: &mut UiState,
+    screen_height: u16,
+    live_lines: &[Line<'static>],
+    live_h: u16,
+) {
+    let stack = BottomStackLayout::compute(state, frame.area().width, screen_height, live_h);
+    draw_fullscreen_with_stack(frame, state, &stack, live_lines.to_vec());
 }
