@@ -8,6 +8,7 @@
 //! overlay 模式下 ratatui 拿到全屏 buffer,可自由 `Layout::Horizontal` 分栏,
 //! 零渲染障碍、不触碰 viewport/scrollback 核心管道。
 
+use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::adapter::UiHistoryItem;
@@ -31,8 +32,20 @@ pub enum TasksPaneData<'a> {
 }
 
 #[derive(Debug, Default)]
+struct TasksTranscriptCache {
+    width: u16,
+    theme_revision: u64,
+    screen_reader: bool,
+    epoch: u64,
+    trimmed_total: u64,
+    item_line_counts: VecDeque<usize>,
+    lines: Vec<Line<'static>>,
+}
+
+#[derive(Debug, Default)]
 pub struct TasksPager {
     pub scroll_offset: usize,
+    transcript_cache: TasksTranscriptCache,
 }
 
 impl TasksPager {
@@ -40,7 +53,7 @@ impl TasksPager {
         self.scroll_offset = self.scroll_offset.saturating_sub(page);
     }
     pub fn page_down(&mut self, page: usize, max: usize) {
-        self.scroll_offset = (self.scroll_offset + page).min(max);
+        self.scroll_offset = self.scroll_offset.saturating_add(page).min(max);
     }
     pub fn jump_top(&mut self) {
         self.scroll_offset = 0;
@@ -51,10 +64,11 @@ impl TasksPager {
 
     /// 渲染双栏:左 message_list,右 task/agent 或 session 面板。
     pub fn draw(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         history: &[UiHistoryItem],
         cwd: &Path,
+        history_stamp: (u64, u64),
         pane: TasksPaneData<'_>,
         width: u16,
     ) {
@@ -99,38 +113,91 @@ impl TasksPager {
         };
 
         if show_left {
-            self.draw_message_list(frame, split[0], history, cwd, width);
+            self.draw_message_list(frame, split[0], history, cwd, history_stamp, width);
             self.draw_side_panel(frame, split[1], pane);
         } else {
             self.draw_side_panel(frame, split[0], pane);
         }
     }
 
+    fn sync_transcript_cache(
+        &mut self,
+        history: &[UiHistoryItem],
+        cwd: &Path,
+        history_stamp: (u64, u64),
+        width: u16,
+    ) {
+        let (epoch, trimmed_total) = history_stamp;
+        let theme_revision = crate::tui_core::render::highlight::syntax_theme_revision();
+        let screen_reader = crate::term::terminal::screen_reader_enabled();
+        let cache = &mut self.transcript_cache;
+
+        let mut rebuild = cache.width != width
+            || cache.theme_revision != theme_revision
+            || cache.screen_reader != screen_reader
+            || cache.epoch != epoch
+            || trimmed_total < cache.trimmed_total;
+
+        if !rebuild && trimmed_total > cache.trimmed_total {
+            let delta_trim =
+                usize::try_from(trimmed_total - cache.trimmed_total).unwrap_or(usize::MAX);
+            if delta_trim >= cache.item_line_counts.len() {
+                rebuild = true;
+            } else {
+                let mut drop_lines = 0usize;
+                for _ in 0..delta_trim {
+                    drop_lines += cache.item_line_counts.pop_front().unwrap_or(0);
+                }
+                cache.lines.drain(..drop_lines.min(cache.lines.len()));
+                cache.trimmed_total = trimmed_total;
+            }
+        }
+
+        if !rebuild && history.len() < cache.item_line_counts.len() {
+            rebuild = true;
+        }
+
+        if rebuild {
+            cache.width = width;
+            cache.theme_revision = theme_revision;
+            cache.screen_reader = screen_reader;
+            cache.epoch = epoch;
+            cache.trimmed_total = trimmed_total;
+            cache.item_line_counts.clear();
+            cache.lines.clear();
+        }
+
+        let start_idx = cache.item_line_counts.len();
+        for item in &history[start_idx..] {
+            let rendered = crate::history_render::history_item_to_lines(item, width, cwd);
+            cache.item_line_counts.push_back(rendered.len());
+            cache.lines.extend(rendered);
+        }
+    }
+
     fn draw_message_list(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         area: Rect,
         history: &[UiHistoryItem],
         cwd: &Path,
+        history_stamp: (u64, u64),
         width: u16,
     ) {
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        for item in history {
-            lines.extend(crate::history_render::history_item_to_lines(
-                item, width, cwd,
-            ));
-        }
-        if lines.is_empty() {
-            lines.push(Line::from(Span::styled(
+        self.sync_transcript_cache(history, cwd, history_stamp, width);
+        let lines = &self.transcript_cache.lines;
+        let slice = if lines.is_empty() {
+            vec![Line::from(Span::styled(
                 "(empty transcript)",
                 Style::default().fg(Color::DarkGray),
-            )));
-        }
-        let page_h = area.height as usize;
-        let max = lines.len().saturating_sub(page_h);
-        let start = self.scroll_offset.min(max);
-        let end = (start + page_h).min(lines.len());
-        let slice: Vec<Line<'static>> = lines[start..end].to_vec();
+            ))]
+        } else {
+            let page_h = area.height as usize;
+            let max = lines.len().saturating_sub(page_h);
+            let start = self.scroll_offset.min(max);
+            let end = start.saturating_add(page_h).min(lines.len());
+            lines[start..end].to_vec()
+        };
         frame.render_widget_ref(
             Paragraph::new(slice).wrap(Wrap { trim: false }).block(
                 Block::default().borders(Borders::TOP).title(Span::styled(
@@ -404,5 +471,40 @@ mod tests {
         assert!(text.contains("bg-1"), "id: {text}");
         assert!(text.contains("running"), "status: {text}");
         assert!(text.contains("sleep 1 && echo hi"), "cmd: {text}");
+    }
+
+    #[test]
+    fn page_down_saturates_instead_of_overflowing() {
+        let mut pager = TasksPager {
+            scroll_offset: usize::MAX - 3,
+            ..Default::default()
+        };
+        pager.page_down(10, 50);
+        assert_eq!(pager.scroll_offset, 50);
+    }
+
+    #[test]
+    fn transcript_cache_supports_incremental_append_and_front_trim() {
+        let mut pager = TasksPager::default();
+        let cwd = Path::new(".");
+        let mut history = vec![
+            UiHistoryItem::Notice("first".into()),
+            UiHistoryItem::Notice("second".into()),
+        ];
+        pager.sync_transcript_cache(&history, cwd, (0, 0), 80);
+        let first_len = pager.transcript_cache.lines.len();
+        assert_eq!(pager.transcript_cache.item_line_counts.len(), 2);
+
+        // 追加 1 条与前端裁剪 1 条同时发生：仅新增第 3 条并从头部弹出第 1 条对应行数。
+        let dropped_expected = pager.transcript_cache.item_line_counts[0];
+        history.remove(0);
+        history.push(UiHistoryItem::Notice("third".into()));
+        pager.sync_transcript_cache(&history, cwd, (0, 1), 80);
+        assert_eq!(pager.transcript_cache.item_line_counts.len(), 2);
+        assert_eq!(pager.transcript_cache.trimmed_total, 1);
+        assert!(
+            pager.transcript_cache.lines.len() >= first_len - dropped_expected,
+            "前端弹出与尾部追加后缓存行数应同步更新"
+        );
     }
 }

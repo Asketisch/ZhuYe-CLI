@@ -11,31 +11,37 @@
 //!
 //! 本模块是**纯逻辑**(无 IO、无全局状态),便于单测覆盖。
 
-/// 标识性字段优先级:命中即用,用来告诉用户「这个工具要对哪个东西动手」。
-const PRIMARY_KEYS: &[&str] = &[
-    "path",
-    "file_path",
-    "filename",
-    "command",
-    "pattern",
-    "url",
-    "query",
-    "name",
-    "description",
+/// 预先带双引号的标识性字段匹配串（免去每次 `scan_field` 时 `format!("\"{key}\"")` 堆分配）。
+const PRIMARY_KEY_NEEDLES: &[&str] = &[
+    "\"path\"",
+    "\"file_path\"",
+    "\"filename\"",
+    "\"command\"",
+    "\"pattern\"",
+    "\"url\"",
+    "\"query\"",
+    "\"name\"",
+    "\"description\"",
 ];
 
 /// 长正文字段优先级:工具输入里的大块文本(write 的 content / edit 的
 /// 新旧串),用于让用户看到「正文正在生成」。
-const BODY_KEYS: &[&str] = &[
-    "content",
-    "new_str",
-    "new_text",
-    "new_string",
-    "text",
-    "body",
-    "input",
-    "patch",
+const BODY_KEY_NEEDLES: &[&str] = &[
+    "\"content\"",
+    "\"new_str\"",
+    "\"new_text\"",
+    "\"new_string\"",
+    "\"text\"",
+    "\"body\"",
+    "\"input\"",
+    "\"patch\"",
 ];
+
+/// 供完整 JSON 对象查表的裸键名切片（从引号字面量截取，保持单一数据源）。
+#[inline]
+fn bare_key(needle: &str) -> &str {
+    &needle[1..needle.len() - 1]
+}
 
 /// 预览里正文尾部保留的字符数上限。
 const BODY_TAIL_CHARS: usize = 160;
@@ -68,15 +74,16 @@ pub fn preview_from_partial_json(raw: &str, tool: &str) -> ToolArgsPreview {
     if raw.trim().is_empty() {
         return ToolArgsPreview::default();
     }
-    // 路径 1:能完整解析 → 结构化取值,更准。
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw)
+    // 路径 1:仅当文本以 `}` 收尾时才尝试完整 JSON 解析（流式半截片段恒跳过 `serde_json` 失败扫描）。
+    if raw.trim_end().ends_with('}')
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(raw)
         && let Some(obj) = v.as_object()
     {
         let mut out = ToolArgsPreview::default();
-        if let Some(s) = pick_string(obj, PRIMARY_KEYS) {
+        if let Some(s) = pick_string(obj, PRIMARY_KEY_NEEDLES) {
             out.primary = Some(s);
         }
-        if let Some(s) = pick_string(obj, BODY_KEYS) {
+        if let Some(s) = pick_string(obj, BODY_KEY_NEEDLES) {
             out.body_len = s.chars().count();
             out.body_tail = Some(tail(&s, BODY_TAIL_CHARS));
         }
@@ -84,14 +91,20 @@ pub fn preview_from_partial_json(raw: &str, tool: &str) -> ToolArgsPreview {
             return out;
         }
     }
-    // 路径 2:半截 JSON → 扫描已出现的字符串字段。
+    // 路径 2:半截 JSON → 扫描已出现的字符串字段（正文直接流式窗口解码，避免为取 160 字符分配 64KiB）。
     let mut out = ToolArgsPreview::default();
-    if let Some(s) = find_partial_string(raw, PRIMARY_KEYS) {
-        out.primary = Some(s);
+    if let Some(body) = find_partial_field_raw(raw, PRIMARY_KEY_NEEDLES) {
+        let decoded = decode_partial_string(body);
+        if !decoded.trim().is_empty() {
+            out.primary = Some(decoded);
+        }
     }
-    if let Some(s) = find_partial_string(raw, BODY_KEYS) {
-        out.body_len = s.chars().count();
-        out.body_tail = Some(tail(&s, BODY_TAIL_CHARS));
+    if let Some(body) = find_partial_field_raw(raw, BODY_KEY_NEEDLES) {
+        let (char_len, tail_str) = decode_partial_body_tail(body, BODY_TAIL_CHARS);
+        if !tail_str.trim().is_empty() {
+            out.body_len = char_len;
+            out.body_tail = Some(tail_str);
+        }
     }
     // 工具名兜底:参数里一个字符串都没有时,用工具名占位,至少让用户知道
     // 「正在生成某个工具的调用」。
@@ -110,10 +123,10 @@ pub fn preview_from_partial_json(raw: &str, tool: &str) -> ToolArgsPreview {
 pub fn preview_from_complete_args(args: &serde_json::Value) -> Option<ToolArgsPreview> {
     let obj = args.as_object()?;
     let mut out = ToolArgsPreview::default();
-    if let Some(s) = pick_string(obj, PRIMARY_KEYS) {
+    if let Some(s) = pick_string(obj, PRIMARY_KEY_NEEDLES) {
         out.primary = Some(s);
     }
-    if let Some(s) = pick_string(obj, BODY_KEYS) {
+    if let Some(s) = pick_string(obj, BODY_KEY_NEEDLES) {
         out.body_len = s.chars().count();
         out.body_tail = Some(tail(&s, BODY_TAIL_CHARS));
     }
@@ -121,9 +134,12 @@ pub fn preview_from_complete_args(args: &serde_json::Value) -> Option<ToolArgsPr
 }
 
 /// 从完整 JSON 对象里按优先级取第一个字符串字段值。
-fn pick_string(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
-    for k in keys {
-        if let Some(v) = obj.get(*k)
+fn pick_string(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    needles: &[&str],
+) -> Option<String> {
+    for needle in needles {
+        if let Some(v) = obj.get(bare_key(needle))
             && let Some(s) = v.as_str()
             && !s.trim().is_empty()
         {
@@ -133,64 +149,83 @@ fn pick_string(obj: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) 
     None
 }
 
-/// 在**不完整**的 JSON 文本里找第一个出现的字符串字段值。
-///
-/// 做法:定位 `"key"`,跳到 `:` 后的第一个 `"`,再扫描到未转义的 `"` 为止
-/// (扫不到就取到文本末尾 —— 字段仍在生成中)。
-fn find_partial_string(raw: &str, keys: &[&str]) -> Option<String> {
-    for key in keys {
-        if let Some(v) = scan_field(raw, key) {
-            return Some(v);
+/// 在不完整 JSON 中查找第一个非空字符串字段的原始字符串体（紧跟开引号之后）。
+fn find_partial_field_raw<'a>(raw: &'a str, needles: &[&str]) -> Option<&'a str> {
+    for needle in needles {
+        if let Some(body) = scan_field_body(raw, needle) {
+            return Some(body);
         }
     }
     None
 }
 
-/// 扫描单个 key 的字符串值(半截 JSON 友好)。
-fn scan_field(raw: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
+/// 扫描单个带引号 key 后的原始字符串体；跳过数字/对象值及紧随开引号即闭合的空串。
+fn scan_field_body<'a>(raw: &'a str, needle: &str) -> Option<&'a str> {
     let mut search_from = 0usize;
-    while let Some(pos) = raw.get(search_from..)?.find(&needle) {
+    while let Some(pos) = raw.get(search_from..)?.find(needle) {
         let after_key = search_from + pos + needle.len();
-        let rest = raw.get(after_key..)?;
-        let rest = rest.trim_start();
-        // 该次命中后面不是 `:`(例如 key 出现在字符串值里)→ 继续往后找,
-        // 不能就此放弃整条搜索。
+        let rest = raw.get(after_key..)?.trim_start();
         let Some(after_colon) = rest.strip_prefix(':') else {
             search_from = after_key;
             continue;
         };
         let after_colon = after_colon.trim_start();
         let Some(body) = after_colon.strip_prefix('"') else {
-            // 值不是字符串(数字 / 对象 / 数组)→ 该 key 不承载文本,跳过。
             search_from = after_key;
             continue;
         };
-        let decoded = decode_partial_string(body);
-        // 找到的若是空串,继续找下一个候选(同名 key 可能出现多次)。
-        if decoded.trim().is_empty() {
-            search_from = after_key;
-            continue;
+        if has_non_whitespace_prefix(body) {
+            return Some(body);
         }
-        return Some(decoded);
+        search_from = after_key;
     }
     None
 }
 
+#[inline]
+fn has_non_whitespace_prefix(body: &str) -> bool {
+    let mut escaped = false;
+    for ch in body.chars() {
+        if escaped {
+            escaped = false;
+            if !ch.is_whitespace() && !matches!(ch, 'n' | 't' | 'r') {
+                return true;
+            }
+            continue;
+        }
+        match ch {
+            '"' => return false,
+            '\\' => escaped = true,
+            c if !c.is_whitespace() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[inline]
+fn unescape_json_char(ch: char) -> char {
+    match ch {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        other => other,
+    }
+}
+
 /// 解码半截 JSON 字符串字面量:处理常见转义,遇未转义引号即止。
 fn decode_partial_string(body: &str) -> String {
+    if !body.contains('\\')
+        && let Some(end) = body.find('"')
+    {
+        return body[..end].to_string();
+    }
     let mut out = String::new();
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
         match c {
             '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some('r') => out.push('\r'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some('/') => out.push('/'),
-                Some(other) => out.push(other),
+                Some(other) => out.push(unescape_json_char(other)),
                 None => break,
             },
             '"' => break,
@@ -198,6 +233,32 @@ fn decode_partial_string(body: &str) -> String {
         }
     }
     out
+}
+
+/// 流式解码半截正文：O(1) 空间维护最后 `tail_chars` 个字符，避免在 64KiB 正文上分配整串再裁剪。
+fn decode_partial_body_tail(body: &str, tail_chars: usize) -> (usize, String) {
+    let mut ring = std::collections::VecDeque::with_capacity(tail_chars);
+    let mut total_chars = 0usize;
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        let decoded = match c {
+            '\\' => match chars.next() {
+                Some(other) => unescape_json_char(other),
+                None => break,
+            },
+            '"' => break,
+            other => other,
+        };
+        total_chars += 1;
+        if tail_chars > 0 {
+            if ring.len() == tail_chars {
+                ring.pop_front();
+            }
+            ring.push_back(decoded);
+        }
+    }
+    let tail_str: String = ring.into_iter().collect();
+    (total_chars, tail_str)
 }
 
 /// 取字符串尾部 `n` 个字符(按字符边界,不切碎多字节码点)。

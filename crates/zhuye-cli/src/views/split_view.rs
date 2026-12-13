@@ -79,21 +79,22 @@ pub(crate) struct SplitFeedRegistry {
 }
 
 impl SplitFeedRegistry {
+    fn ensure_feed_mut(&mut self, child_id: &str, role: &str) -> Option<&mut SubagentFeed> {
+        if let Some(idx) = self.feeds.iter().position(|f| f.id == child_id) {
+            return Some(&mut self.feeds[idx]);
+        }
+        self.feeds.push(SubagentFeed::new(child_id, role));
+        self.cap_feeds();
+        self.feeds.iter_mut().rev().find(|f| f.id == child_id)
+    }
+
     /// 记录一条子代理进度输出(child_id 未知则新建条目)。
     pub(crate) fn push_progress(&mut self, child_id: &str, role: &str, text: &str) {
         if child_id.is_empty() {
             return;
         }
-        let feed = match self.feeds.iter_mut().find(|f| f.id == child_id) {
-            Some(feed) => feed,
-            None => {
-                self.feeds.push(SubagentFeed::new(child_id, role));
-                self.cap_feeds();
-                self.feeds
-                    .iter_mut()
-                    .find(|f| f.id == child_id)
-                    .expect("feed just inserted")
-            }
+        let Some(feed) = self.ensure_feed_mut(child_id, role) else {
+            return;
         };
         if !role.is_empty() {
             feed.role = role.to_string();
@@ -104,16 +105,8 @@ impl SplitFeedRegistry {
     /// 应用 QuerySubagents 快照投影(upsert 状态;不触碰输出缓冲)。
     pub(crate) fn apply_status(&mut self, children: &[SubagentView]) {
         for c in children {
-            let feed = match self.feeds.iter_mut().find(|f| f.id == c.id) {
-                Some(feed) => feed,
-                None => {
-                    self.feeds.push(SubagentFeed::new(&c.id, &c.role));
-                    self.cap_feeds();
-                    self.feeds
-                        .iter_mut()
-                        .find(|f| f.id == c.id)
-                        .expect("feed just inserted")
-                }
+            let Some(feed) = self.ensure_feed_mut(&c.id, &c.role) else {
+                continue;
             };
             feed.role = c.role.clone();
             feed.running = c.running;
