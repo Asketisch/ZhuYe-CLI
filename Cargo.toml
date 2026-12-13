@@ -174,6 +174,9 @@ htmd        = "0.5"
 tiktoken-rs = "0.12"
 once_cell   = "1"
 minijinja = "2"
+# 上游 v0.1.24-16 起:secrets crate 的机器密钥/派生密钥/salt 落盘前清零
+# (Zeroize / Zeroizing),需在根清单镜像以满足 `workspace = true` 继承。
+zeroize = "1.8"
 chrono = { version = "0.4", features = ["serde"] }
 parking_lot = "0.12"
 filetime    = "0.2"
