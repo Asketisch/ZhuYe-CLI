@@ -54,6 +54,19 @@ ASK_FREE_ANCHOR = "AGENT 等待你的回答"
 # HUD 忙碌 spinner 帧（与 tui_pty._BUSY_RE 同源）。
 _BUSY_RE = re.compile("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ")
 
+# 「提示词提交后多久还看不到任何回合活动就快速失败」的阈值(秒)。
+#
+# 这是一条**快速失败**通道:提示词若压根没进 app(比如被浮层吞掉、ESC
+# 前缀竞态导致首字符变成 Alt+字符),继续等到整场景墙钟超时只会浪费
+# runner 时间,不如早失败并把屏幕尾部打出来。
+#
+# 但阈值必须**够宽**:CI runner 负载高时,app 从「收到回车」到「渲染出
+# spinner / 落盘」可能明显滞后(2026-12-13 ubuntu 实测:场景启动到失败
+# 共约 28s,其中 25s 全耗在这个阈值上 —— 而真实原因是 ESC 前缀竞态,
+# 见 tests/COVERAGE.md D26,不是慢)。阈值取 60s:既覆盖负载抖动,
+# 又远小于场景墙钟(网关模式 180s),不会把「真的没提交」拖成整场超时。
+_NO_ACTIVITY_FASTFAIL_SECONDS = 60.0
+
 # 标量配置：toml 字段 → 环境变量覆盖名（前缀 ZHUYE_E2E_）。
 _SCALAR_KEYS = (
     "BASE_URL",
@@ -850,9 +863,12 @@ class TuiDriver:
                     or len(self.env.assistant_texts(include_children=False)) > baseline
                 ):
                     activity_seen = True
-                elif time.monotonic() - started > min(timeout, 25.0):
+                elif time.monotonic() - started > min(timeout, _NO_ACTIVITY_FASTFAIL_SECONDS):
                     tail = "\n".join(self.s.display_lines()[-10:])
-                    raise WaitTimeout(f"提示词未被提交(25s 内无输入回显或回合活动)\n--- 屏幕尾部 ---\n{tail}")
+                    raise WaitTimeout(
+                        f"提示词未被提交({_NO_ACTIVITY_FASTFAIL_SECONDS:.0f}s 内无输入回显或回合活动)"
+                        f"\n--- 屏幕尾部 ---\n{tail}"
+                    )
             consumed = False
             if respond:
                 for handler in respond:

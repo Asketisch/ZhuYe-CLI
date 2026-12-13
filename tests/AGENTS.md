@@ -54,6 +54,27 @@ CI 的 `test` job 用 `cargo nextest run --profile ci --workspace --locked --all
 本地复现 CI 口径用 `cargo nextest run --profile ci`(需已安装 cargo-nextest,
 `make test-fast` 亦基于 nextest)。
 
+### 哑 pty 夹具的按键契约:裸 ESC 会被 crossterm 吞掉
+
+`tests/functional/tui_pty.py` 的 `KEY_SEQS["esc"]` 用 **`ESC ESC`** 而不是
+裸 `ESC` —— 这是**硬契约**,改动前先读 [tests/COVERAGE.md](COVERAGE.md) 的 D26。
+
+原因:crossterm(`event/sys/unix/parse.rs`)的 ESC 分支里,`buffer[0] == ESC`
+且 `buffer.len() >= 2` 时会把 `buffer[1]` 按 **`Alt+<key>`** 解析 —— **ESC
+本身被吞**,后继字节的首字符也变成 Alt+字符。哑 pty 下「按 Esc」与「后续
+输入」是否会落在**同一次 read** 取决于 app 当时的调度:CI 负载高时二者合并
+成一次 read,竞态必现(本地快机几乎撞不上)。后果是浮层关不掉、紧随其后的
+提示词被浮层吞掉、回合永不开始(e2e 门禁报「提示词未被提交」)。
+
+`ESC ESC` 是终端的**字面 Escape 约定**:crossterm 遇 `buffer[1] == ESC`
+直接产出**单个** `KeyCode::Esc`,既不吞 ESC 也不改写后继字节 —— 竞态从根上
+消失,且 busy 态仍只算**一次** Esc(不破坏「双击退出」契约)。
+
+新增/修改按键序列时,回归钉在两处:
+- **设施层**:`test_pty_helpers.py` U13 / U14(断言字节序列本身);
+- **行为层**:`test_overlay.py` O6b(一次 write 发出 `ESC ESC` + 文本,断言
+  浮层确实关闭且文本完整回显)。
+
 ## 组字母全表(`functional/`)
 
 | 组 | 文件 | 面 |

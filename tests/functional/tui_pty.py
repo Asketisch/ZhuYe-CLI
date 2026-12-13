@@ -58,11 +58,26 @@ BOOT_TIMEOUT = 25.0
 _BUSY_RE = re.compile("[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ")
 
 # 按键名 → 字节序列。覆盖 TUI 用到的全部非普通字符输入。
+#
+# **`esc` 用 `ESC ESC` 而不是裸 `ESC`**(2026-12-13 起,见 tests/COVERAGE.md D26):
+# 裸 `ESC` 与**后续输入落在同一次 pty read** 时,crossterm 会走
+# `event/sys/unix/parse.rs` 的「ESC 前缀」分支 —— 把 `buffer[1]` 当作
+# `Alt+<key>` 解析,**ESC 本身被吞掉**,后续文本的首字符也变成 Alt+字符。
+# 后果:「按 Esc 关浮层」不生效(浮层留在屏幕上),紧随其后的提示词被
+# 浮层吞掉,回合永不开始 —— e2e 门禁表现为「提示词未被提交(25s 内无输入
+# 回显或回合活动)」。该竞态在 CI 负载高时必现(app 未被调度 → Esc 与
+# 提示词合并成一次 read)。
+#
+# `ESC ESC` 是终端的**字面 Escape 约定**:crossterm 遇到 `buffer[1] == ESC`
+# 时直接产出**单个** `KeyCode::Esc` 事件(既不吞 Esc,也不把后继字节
+# 当 Alt+key),后面的文本按普通字符解析。实测:同一次 write 的
+# `ESC ESC` + 文本 → 浮层正常关闭 + 文本完整回显;busy 态也只算**一次**
+# Esc(仍是「中断」而非「强制退出」,不破坏双击退出契约)。
 KEY_SEQS: dict[str, bytes] = {
     "enter": b"\r",
     "cr": b"\r",
-    "esc": b"\x1b",
-    "escape": b"\x1b",
+    "esc": b"\x1b\x1b",
+    "escape": b"\x1b\x1b",
     "tab": b"\t",
     "backtab": b"\x1b[Z",
     "backspace": b"\x7f",

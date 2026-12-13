@@ -14,6 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("ZHUYE_CLI_BIN", ROOT / "target/release/zhuye-cli.exe"))
 
+# 两次 Ctrl+C 的间隔。必须**远小于** TUI 的双击退出窗口
+# (`QUIT_DOUBLE_PRESS_WINDOW = 1500ms`,见 `crates/zhuye-cli/src/tui/key_router.rs`),
+# 否则第二次会被当成「新一轮首次按下」而只发中断、不退出。
+CTRL_C_DOUBLE_PRESS_GAP = 0.4
+
 
 def _fail_infrastructure(message: str) -> None:
     print(f"[ERROR] {message}", file=sys.stderr)
@@ -160,7 +165,25 @@ def _main() -> int:
                 print("\n".join(screen.display)[-1000:], file=sys.stderr)
                 _fail_infrastructure("输入未出现在 ConPTY 屏幕缓冲")
 
-            process.write(chr(3))
+            # 退出:**回合进行中**时单次 Ctrl+C 只发中断(不退出)——
+            # 这是 2026-10-27 起的既定契约(`term::keymap::exit_key_action`:
+            # busy 时首次 Ctrl+C → Interrupt,双击窗口内的第二次 Ctrl+C → Quit,
+            # 窗口长度 `QUIT_DOUBLE_PRESS_WINDOW = 1500ms`)。
+            # 本用例刚提交过提示词,回合是否收尾取决于 mock provider 的应答
+            # 时机(慢机上仍在跑),故按真实用户操作发**两次** Ctrl+C:
+            # 第一次中断回合,第二次落在 1.5s 双击窗口内强制退出。
+            # 两次之间只隔 `CTRL_C_DOUBLE_PRESS_GAP`(远小于窗口,留足余量),
+            # 两次都发出后统一等退出。
+            for _ in range(2):
+                if not process.isalive():
+                    break
+                process.write(chr(3))
+                gap_deadline = time.monotonic() + CTRL_C_DOUBLE_PRESS_GAP
+                while time.monotonic() < gap_deadline and process.isalive():
+                    chunk = _read_nonblocking(process, timeout=0.1)
+                    if chunk:
+                        stream.feed(chunk.encode("utf-8", errors="replace"))
+                    time.sleep(0.05)
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and process.isalive():
                 chunk = _read_nonblocking(process, timeout=0.5)

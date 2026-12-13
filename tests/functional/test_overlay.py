@@ -41,7 +41,7 @@ import time
 
 import pytest
 
-from tui_pty import text_reply
+from tui_pty import KEY_SEQS, text_reply
 
 
 def _boot(tui):
@@ -141,6 +141,29 @@ def test_plugin_overlay_opens_and_closes(tui) -> None:
         assert "enabled_plugins" in txt, f"应有安装指引:\n{txt[-600:]}"
         s.key("esc")
         s.wait_absent("Installed Plugins", timeout=10)
+
+
+def test_esc_closes_overlay_when_batched_with_following_input(tui) -> None:
+    """O6b 按 Esc 关浮层,与后续输入**同批到达**也必须生效(D26)。
+
+    回归背景(2026-12-13 ubuntu CI 门禁假红,tests/COVERAGE.md D26):
+    裸 `ESC` 与紧随其后的输入若落在**同一次 pty read**,crossterm 会走
+    「ESC 前缀」分支 —— 把后继字节当 `Alt+<key>` 解析,**ESC 被吞掉**。
+    后果:浮层留在屏幕上,紧随其后的提示词被浮层吞掉,回合永不开始,
+    e2e 门禁报「提示词未被提交(25s 内无输入回显或回合活动)」。
+
+    本用例**强制同批到达**(一次 write 发出 `ESC ESC` + 文本),断言:
+    ① 浮层确实关闭;② 文本完整回显(首字符没被改成 Alt+字符)。
+    """
+    with _boot(tui) as s:
+        s.type_text("/plugin")
+        s.key("enter")
+        s.wait_text("Installed Plugins", timeout=15)
+        # 一次 write:`ESC ESC` + 文本 —— 必然落在同一次 read。
+        s._send(KEY_SEQS["esc"] + "O6b_MARKER".encode())
+        s.wait_absent("Installed Plugins", timeout=10)
+        txt = s.wait_text("O6b_MARKER", timeout=10)
+        assert "O6b_MARKER" in txt, f"后续输入应完整回显:\n{txt[-600:]}"
 
 
 def test_rewind_overlay_requires_history(tui) -> None:

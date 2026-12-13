@@ -176,6 +176,38 @@ def test_key_sequences_cover_tui_shortcuts() -> None:
         )
 
 
+def test_esc_uses_literal_escape_convention() -> None:
+    """U13 `esc` 必须用 `ESC ESC` 字面 Escape 约定,不能是裸 `ESC`(D26)。
+
+    裸 `ESC` 与后续输入落在**同一次 pty read** 时,crossterm 会走
+    「ESC 前缀」分支:把 `buffer[1]` 当 `Alt+<key>` 解析,**ESC 本身被吞**,
+    后续文本的首字符也变成 Alt+字符。后果是「按 Esc 关浮层」不生效、
+    紧随其后的提示词被浮层吞掉(回合永不开始)。
+
+    `ESC ESC` 是终端的字面 Escape 约定:crossterm 遇 `buffer[1] == ESC`
+    直接产出**单个** `KeyCode::Esc`,既不吞 Esc 也不改写后继字节。
+    """
+    assert KEY_SEQS["esc"] == b"\x1b\x1b", (
+        "esc 必须发 ESC ESC(crossterm 字面 Escape 约定),否则与后续输入"
+        "同批到达时会被解析成 Alt+key 而吞掉 Esc"
+    )
+    assert KEY_SEQS["escape"] == KEY_SEQS["esc"], "escape 与 esc 应是同一序列"
+    assert KEY_SEQS["esc"] != b"\x1b", "esc 不得是裸 ESC(会被 crossterm 吞掉)"
+
+
+def test_esc_sequence_carries_no_trailing_bytes() -> None:
+    """U14 `esc` 序列恰好两个 ESC 字节、不得带后缀(D26)。
+
+    「ESC ESC」只解决 ESC 被吞;若序列自身还带后缀字节,那些字节仍会与
+    后续输入同批被解析。真正的行为断言(浮层能关、文本能回显)见
+    `test_overlay.py` 的 O6b —— 那是本条的存在意义:钉住「ESC ESC 只产生
+    一个 Escape 事件」这一字面约定不被改回裸 ESC。
+    """
+    seq = KEY_SEQS["esc"]
+    assert seq.count(b"\x1b") == 2, "ESC ESC 应恰好两个 ESC 字节"
+    assert len(seq) == 2, "esc 序列不应带任何后缀字节"
+
+
 def test_mock_script_helpers_produce_valid_lines() -> None:
     """U7 mock 脚本助手产出引擎能解析的 JSONL 行。"""
     line = text_reply("你好")

@@ -199,6 +199,38 @@ cargo test  --workspace --all-targets --target x86_64-pc-windows-gnu --no-run
 (unused_mut / useless_conversion 这类只在 Windows 编译面出现的告警),
 不必等 CI 才发现。
 
+### 哑 pty 夹具的裸 ESC 竞态(2026-12)
+
+`functional suite (ubuntu)` 的 e2e-gateway 门禁曾报
+`plugin_slash_and_gates · 场景在时限内跑完` → `提示词未被提交(25s 内无输入
+回显或回合活动)`,屏幕尾部全空(COVERAGE D26)。
+
+根因在**测试设施**:`tests/functional/tui_pty.py` 的 `KEY_SEQS["esc"]` 发的是
+裸 `ESC` 单字节。crossterm(`event/sys/unix/parse.rs`)的 ESC 分支里,
+`buffer[0] == ESC` 且 `buffer.len() >= 2` 时会把 `buffer[1]` 按 **`Alt+<key>`**
+解析 —— **ESC 本身被吞**,后继字节的首字符也变成 Alt+字符。
+
+哑 pty 下「按 Esc」与「后续输入」是否落在**同一次 read** 取决于 app 当时的
+调度:CI 负载高时 app 未被及时调度 → 二者合并成一次 read → 竞态必现
+(本地快机几乎撞不上,故「本地 0/4 复现、CI 必现」)。后果:浮层没关掉、
+紧随其后的提示词被浮层吞掉、回合永不开始。
+
+修法:`KEY_SEQS["esc"]` 改用 **`ESC ESC`** —— 终端的**字面 Escape 约定**,
+crossterm 遇 `buffer[1] == ESC` 直接产出**单个** `KeyCode::Esc`,既不吞 ESC
+也不改写后继字节。真实终端同样接受该约定,**产品侧不改**。
+
+复现与回归:
+- 复现:把「Esc + 提示词」强制合并成一次 `os.write`,用场景真实代码路径跑出
+  **逐字一致**的报错(裸 ESC 复现 / `ESC ESC` 全绿);
+- 回归:`test_pty_helpers.py` U13 / U14(设施层字节序列)+
+  `test_overlay.py` O6b(**行为层**:一次 write 发出 `ESC ESC` + 文本,断言
+  浮层确实关闭且文本完整回显);变异验证:改回裸 `ESC` 三条全红。
+
+同批把 `tests/live/cli_e2e_lib.py` 的「无回合活动」快速失败阈值 25s → 60s
+(`_NO_ACTIVITY_FASTFAIL_SECONDS`):该阈值是**快速失败通道**(提示词压根没进
+app 时早失败并打出屏幕尾部),不是场景墙钟;25s 在 CI 高负载下会把真问题
+误判成超时,60s 既覆盖负载抖动又远小于场景墙钟(网关模式 180s)。
+
 ## 提交 / PR
 
 - commit message 用简洁的 `type: 摘要`（feat / fix / docs / test / chore / refactor）。
