@@ -17,18 +17,18 @@
 
 | 文件 | 职责 |
 |---|---|
-| `tui/mod.rs` | `run_async` 主循环、`terminal_title_for`、`sync_plan_mode_visuals`、`delete_session_files` |
+| `tui/mod.rs` | 脏标志驱动与 16ms 流式合批的 `run_async` 主循环、`terminal_title_for`、`sync_plan_mode_visuals`、`delete_session_files` |
 | `tui/key_router.rs` | `handle_event` / `handle_key` 五层路由、`TerminalOps` 抽象、鼠标点击/滚轮合成键、问题面板键位 |
-| `tui/overlay.rs` | `LocalOverlay` 打开器、翻页滚动 `overlay_scroll_key`、`render_alt_screen_overlay`、`render_centered_overlays` |
-| `tui/render.rs` | `compute_live_region`、`draw`、`draw_fullscreen`、`lines_height` |
+| `tui/overlay.rs` | `LocalOverlay` 打开器、翻页滚动 `overlay_scroll_key`、`render_alt_screen_overlay(&mut UiState)`、`render_centered_overlays` |
+| `tui/render.rs` | `compute_live_region`、`draw_with_stack` / `draw_fullscreen_with_stack`（增量渲染缓存）、`lines_height` |
 | `tui/slash_exec.rs` | 单一穷举 `execute_slash` 与本地命令执行辅助(消费 `ParsedSlashCommand`) |
 | `tui/conversion.rs` | 协议事件 → UI 事件的转换与内容格式化(唯一转换边界) |
 | `tui/layout.rs` | `BottomStackLayout`:draw / resize / mouse hit-test 共用的底部视口叠放高度与锚定几何单一事实源(含 `mcp_elicitation_h`) |
 | `tui/submission.rs` | `spawn_submission` / `spawn_user_text_submission` / `emit_op` / `submit_prompt_action`:向 `AgentThread` 提交与流式事件回泵的统一边界 |
-| `events.rs` | `UiState`（含 `PendingInteractions`、`LocalOverlay`、`LocalConfirm`、`history_tail`）、`LoopState` |
+| `events.rs` | `UiState`（含 `PendingInteractions`、`LocalOverlay`、`LocalConfirm`、`history_tail`、`MetricsLineCache` / `FullscreenRenderCache` / `ToolLiveRenderCache`）、`LoopState` |
 | `adapter.rs` | `UiEventKind`（含独立 `TurnAborted`）、`UiEvent`、`UiHistoryItem`（含 `UserAnswer`）、状态归约器 `apply_event` |
 | `views/interaction_widgets.rs` | 审批/问答/计划请求/MCP elicitation 交互弹窗高度计算与 ratatui 渲染 |
-| `term/terminal.rs` | `TerminalGuard` / `poll_event` / `is_exit_key`(fork 版 crossterm 封装) |
+| `term/terminal.rs` | `TerminalGuard`（64KiB `BufWriter<Stdout>` + `sync_frame` 单次刷屏 + 全覆盖 panic 终端恢复 hook + `screen_reader` 原子缓存）/ `poll_event` / `is_exit_key` |
 
 ## 本地契约 / 同步点
 
@@ -55,8 +55,9 @@
      `user_prompt_turns` 等长配对）严格区分；
    - `committed_live_len` / `segment_start` 与已提交历史尾指针 `history_tail` 是轮次边界契约
      (live 区按 tool 边界切片成 `StreamedAgent`),勿随手重置。
-3. **`background_tasks: Mutex<JoinSet>`** 在主循环 spawn / abort,abort 时机与
-   轮次中断语义绑定 —— 改动必须跑 W 组(中断 / 容错)用例。
+3. **`background_tasks: Arc<parking_lot::Mutex<JoinSet<()>>>`** 在主循环 spawn / abort,abort 时机与
+   轮次中断语义绑定 —— 改动必须跑 W 组(中断 / 容错)用例；非阻塞型内部状态锁统一使用 `parking_lot::Mutex`/`RwLock`（零中毒恐慌）。
+   另：`run_async` 采用脏标志驱动（空闲心跳 tick 不重绘）与 16ms 流式合批窗口，经 `TerminalGuard::sync_frame` 与 `draw_with_screen_size` 合并整帧 ANSI 为单次 `write()` 系统调用；全覆盖 panic hook 在 `panic = "abort"` 下仍会通过原样原子状态复位 raw mode、备屏、鼠标追踪与光标。
 4. **已清除 legacy 双通道**:原 `history_render::dispatch_slash` 白名单通道已并入 `crate::slash` 与 `execute_slash`;主 TUI 与插件 `$ARGUMENTS` 展开共走 composer 解析结果。
 5. **embed 模式**另有一条内嵌分发 `tui_core/chatwidget/slash_dispatch.rs`,
    契约归 [tui_core 篇](../tui_core/AGENTS.md)。

@@ -53,6 +53,8 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
    `textarea` / `notifications` / `markdown` / `motion` 等活跃原语单测已迁入默认 `cargo test`。
 4. **`.cargo/config.toml` 的 `INSTA_WORKSPACE_ROOT` 修复勿删**:insta 在嵌套 workspace
    下会误算 snapshot 路径(产生双层 `zhuye-agent/zhuye-agent/...`);快照资产分布见 tui_core 篇。
+   - **纯 Rust 依赖与发布优化**:`syntect` (`default-fancy`) 与 `two-face` (`syntect-default-fancy`) 均采用纯 Rust `fancy-regex` 后端，不引入 C `onig`/`onig_sys`；全局静态初始化统一使用 `std::sync::LazyLock`（无 `lazy_static`），派生宏统一走 `strum = "0.28"`；根 `[profile.release]` 开启 `lto = "fat"` + `panic = "abort"` + `strip = "symbols"`（终端状态依赖 `term/terminal.rs` 全局 panic hook 在进程终止前主动复位）。
+   - **冷启动热路径**(`bootstrap.rs::run`):`config.toml` 单次读盘解析带告警回退，避免重复 I/O 与 TOML 解析；`tiktoken` BPE 分词器预热通过 `tokio::task::spawn_blocking` 在后台线程池并发初始化，不阻塞进入 TUI 首帧。
 5. **TUI 主循环必须 `current_thread` runtime**(`bootstrap.rs::run`):fork 版 crossterm
    的 `event::poll/read` 锁绑定调用线程,多线程下 poll 恒 false。唯一例外:`discussion`
    子命令必须多线程 `Runtime::new()`(跨 task 等待,current_thread 死锁,例外细节见
