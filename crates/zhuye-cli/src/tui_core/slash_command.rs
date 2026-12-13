@@ -1,8 +1,8 @@
+use strum::AsRefStr;
+use strum::EnumIter;
+use strum::EnumString;
 use strum::IntoEnumIterator;
-use strum_macros::AsRefStr;
-use strum_macros::EnumIter;
-use strum_macros::EnumString;
-use strum_macros::IntoStaticStr;
+use strum::IntoStaticStr;
 
 use crate::slash::{SlashCommandId, spec_of};
 

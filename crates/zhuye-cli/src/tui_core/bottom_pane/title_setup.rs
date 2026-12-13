@@ -11,10 +11,10 @@ use itertools::Itertools;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
+use strum::Display;
+use strum::EnumIter;
+use strum::EnumString;
 use strum::IntoEnumIterator;
-use strum_macros::Display;
-use strum_macros::EnumIter;
-use strum_macros::EnumString;
 
 use crate::tui_core::app_event::AppEvent;
 use crate::tui_core::app_event_sender::AppEventSender;

@@ -1,8 +1,8 @@
 use crate::compat::random_range_compat::*;
 use crate::crate_stubs::features::FEATURES;
 use crate::protocol_compat::account::PlanType;
-use lazy_static::lazy_static;
 use rand::Rng;
+use std::sync::LazyLock;
 
 const IS_MACOS: bool = cfg!(target_os = "macos");
 const IS_WINDOWS: bool = cfg!(target_os = "windows");
@@ -17,8 +17,8 @@ const FREE_GO_TOOLTIP: &str =
 
 const RAW_TOOLTIPS: &str = include_str!("tooltips.txt");
 
-lazy_static! {
-    static ref TOOLTIPS: Vec<&'static str> = RAW_TOOLTIPS
+static TOOLTIPS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    RAW_TOOLTIPS
         .lines()
         .map(str::trim)
         .filter(|line| {
@@ -30,14 +30,15 @@ lazy_static! {
             }
             true
         })
-        .collect();
-    static ref ALL_TOOLTIPS: Vec<&'static str> = {
-        let mut tips = Vec::new();
-        tips.extend(TOOLTIPS.iter().copied());
-        tips.extend(experimental_tooltips());
-        tips
-    };
-}
+        .collect()
+});
+
+static ALL_TOOLTIPS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut tips = Vec::new();
+    tips.extend(TOOLTIPS.iter().copied());
+    tips.extend(experimental_tooltips());
+    tips
+});
 
 fn experimental_tooltips() -> Vec<&'static str> {
     FEATURES

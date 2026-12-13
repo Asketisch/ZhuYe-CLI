@@ -62,7 +62,7 @@ url = "2"
 urlencoding = "2"
 dirs = "7"
 derive_more = { version = "0.99", features = ["is_variant"] }
-two-face = "0.5"
+two-face = { version = "0.5", default-features = false, features = ["syntect-default-fancy"] }
 unicode-segmentation = "1"
 itertools = "0.13"
 supports-color = "3"
@@ -117,11 +117,9 @@ rmcp          = { workspace = true }
 diffy         = "0.4"
 shlex         = "1"
 strum         = { version = "0.28", features = ["derive"] }
-strum_macros  = "0.26"
 webbrowser    = "1"
 pathdiff      = "0.2"
 arboard       = { version = "3", default-features = false, features = ["image-data"] }
-lazy_static   = "1"
 libc          = "0.2"
 thiserror     = { workspace = true }
 sha2          = { workspace = true }
@@ -156,7 +154,7 @@ zhuye-secrets  = { workspace = true }
 zhuye-pipeline = { workspace = true }
 toml_edit      = "0.22"
 fs2            = "0.4"
-syntect             = "5"
+syntect             = { version = "5", default-features = false, features = ["default-fancy"] }
 # v0.4.x markdown 渲染:把 Agent/User 文本的 CommonMark 结构(标题/强调/
 # 列表/引用/表格/代码块)渲染成带样式的 ratatui `Line`。代码块仍走 syntect。
 pulldown-cmark      = { version = "0.10", default-features = false }
