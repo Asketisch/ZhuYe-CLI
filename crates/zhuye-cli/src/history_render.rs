@@ -15,105 +15,89 @@ use crate::tui_core::history_cell::{
     new_warning_event,
 };
 use ratatui::text::Line;
+use std::borrow::Cow;
 use std::path::Path;
 
 /// ZhuYe/GAIA 协议收口标记；仅用于 TUI 展示剥离，不改持久化原文。
 const FINAL_ANSWER_MARKER: &str = "FINAL ANSWER:";
 
-/// 剥离 `FINAL ANSWER:` 协议标记，并在解说与答案相同时去重。
-///
-/// 模型常输出「解说 + FINAL ANSWER: 同文」，原样渲染会看起来像双份回复。
-pub fn sanitize_agent_display_text(raw: &str) -> String {
+/// 剥离 `FINAL ANSWER:` 协议标记（无标记/单侧保留时零分配返回 `Cow::Borrowed`）。
+pub fn sanitize_agent_display_cow(raw: &str) -> Cow<'_, str> {
     let Some(idx) = raw.rfind(FINAL_ANSWER_MARKER) else {
-        return raw.to_string();
+        return Cow::Borrowed(raw);
     };
 
     let before = raw[..idx].trim_end();
     let after = raw[idx + FINAL_ANSWER_MARKER.len()..].trim();
 
     if after.is_empty() {
-        return before.to_string();
+        return Cow::Borrowed(before);
     }
     if before.is_empty() {
-        return after.to_string();
+        return Cow::Borrowed(after);
     }
 
     // 解说已包含答案，或两者相同 → 只保留解说（去掉 marker 行）。
     if before == after || before.contains(after) {
-        return before.to_string();
+        return Cow::Borrowed(before);
     }
 
     // 保留解说 + 答案正文，不显示 FINAL ANSWER: 字样。
-    format!("{before}\n\n{after}")
+    Cow::Owned(format!("{before}\n\n{after}"))
 }
 
-/// 将一条 UiHistoryItem 转为 HistoryCell 并取 display_lines。
+/// 剥离 `FINAL ANSWER:` 协议标记，并在解说与答案相同时去重。
+///
+/// 模型常输出「解说 + FINAL ANSWER: 同文」，原样渲染会看起来像双份回复。
+pub fn sanitize_agent_display_text(raw: &str) -> String {
+    sanitize_agent_display_cow(raw).into_owned()
+}
+
+/// 将一条 `UiHistoryItem` 静态分发渲染为 `Line<'static>`（零 `Box<dyn HistoryCell>` 堆分配）。
 pub fn history_item_to_lines(item: &UiHistoryItem, width: u16, cwd: &Path) -> Vec<Line<'static>> {
     // StreamedAgent / StreamedThinking 的行已在流式过程中（逐行 / 整段 flush）插入
     // scrollback，这里直接返回空，避免把整段再渲染一次造成「双份」
     // （仅 transcript / copy overlay 会取用其原文）。
-    if matches!(
-        item,
-        UiHistoryItem::StreamedAgent(_) | UiHistoryItem::StreamedThinking(_)
-    ) {
-        return Vec::new();
-    }
-    let cell: Box<dyn HistoryCell> =
-        match item {
-            UiHistoryItem::User(text) | UiHistoryItem::UserAnswer(text) => Box::new(
-                new_user_prompt(text.clone(), Vec::new(), Vec::new(), Vec::new()),
-            ),
-            UiHistoryItem::Agent(text) => {
-                let display = sanitize_agent_display_text(text);
-                Box::new(AgentMarkdownCell::new_with_inline_visualizations(
-                    display, cwd, None,
-                ))
-            }
-            // StreamedAgent / StreamedThinking 在函数入口处已提前 return Vec::new()，
-            // 理论上不可达。使用 _ => panic 而非 unreachable! 以防将来重构时误删早期
-            // 返回导致 panic。
-            UiHistoryItem::StreamedAgent(_) | UiHistoryItem::StreamedThinking(_) => {
-                panic!("StreamedAgent / StreamedThinking 不应到达此处")
-            }
-            UiHistoryItem::Thinking(text) => {
-                Box::new(crate::history_render::cells::thinking_cell(text.clone()))
-            }
-            UiHistoryItem::ToolCall {
-                name,
-                output,
-                error,
-                elapsed_ms,
-                diff: _,
-                args,
-            } => Box::new(crate::history_render::cells::tool_call_cell(
-                name,
-                output,
-                *error,
-                *elapsed_ms,
-                args.as_deref(),
-            )),
-            UiHistoryItem::Separator {
-                elapsed_secs,
-                had_work,
-                turn_cost,
-            } => Box::new(crate::history_render::cells::separator_cell(
-                *elapsed_secs,
-                *had_work,
-                *turn_cost,
-            )),
-            UiHistoryItem::Plan(text) => Box::new(new_proposed_plan(text.clone(), cwd)),
-            UiHistoryItem::Error(text) => Box::new(new_error_event(text.clone())),
-            UiHistoryItem::Notice(text) => Box::new(new_warning_event(text.clone())),
-            // Banner 由 `tui/mod.rs::run_async` 在启动时 push,内容已预渲染好,
-            // 此处仅原样送出(避免重复绘制破坏渐变锚点)。
-            UiHistoryItem::Banner(lines) => {
-                let cell: Box<dyn HistoryCell> =
-                    Box::new(crate::history_render::cells::prebuilt_cell(lines.clone()));
-                return marker::apply_legacy_markers(item, cell.display_lines(width));
-            }
-        };
+    let raw_lines = match item {
+        UiHistoryItem::StreamedAgent(_) | UiHistoryItem::StreamedThinking(_) => {
+            return Vec::new();
+        }
+        UiHistoryItem::User(text) | UiHistoryItem::UserAnswer(text) => {
+            new_user_prompt(text.clone(), Vec::new(), Vec::new(), Vec::new()).display_lines(width)
+        }
+        UiHistoryItem::Agent(text) => {
+            let display = sanitize_agent_display_cow(text).into_owned();
+            AgentMarkdownCell::new_with_inline_visualizations(display, cwd, None)
+                .display_lines(width)
+        }
+        UiHistoryItem::Thinking(text) => return cells::thinking_cell_lines(text),
+        UiHistoryItem::ToolCall {
+            name,
+            output,
+            error,
+            elapsed_ms,
+            diff: _,
+            args,
+        } => {
+            return cells::tool_call_cell(name, output, *error, *elapsed_ms, args.as_deref())
+                .into_lines();
+        }
+        UiHistoryItem::Separator {
+            elapsed_secs,
+            had_work,
+            turn_cost,
+        } => {
+            return cells::separator_cell(*elapsed_secs, *had_work, *turn_cost).into_lines();
+        }
+        UiHistoryItem::Plan(text) => new_proposed_plan(text.clone(), cwd).display_lines(width),
+        UiHistoryItem::Error(text) => new_error_event(text.clone()).display_lines(width),
+        UiHistoryItem::Notice(text) => new_warning_event(text.clone()).display_lines(width),
+        // Banner 由 `tui/mod.rs::run_async` 在启动时 push,内容已预渲染好,
+        // 此处仅原样送出(避免重复绘制破坏渐变锚点)。
+        UiHistoryItem::Banner(lines) => return lines.clone(),
+    };
     // 老 TUI 标记字形:把 ZhuYe 的 `› `/`• ` 改写成 `▶ `/`● `(彩色)。
-    marker::apply_legacy_markers(item, cell.display_lines(width))
+    marker::apply_legacy_markers(item, raw_lines)
 }
 
 /// 全屏模式专用:与 [`history_item_to_lines`] 相同,但 `StreamedAgent` /
@@ -127,19 +111,16 @@ pub fn fullscreen_item_to_lines(
     width: u16,
     cwd: &Path,
 ) -> Vec<Line<'static>> {
-    if let UiHistoryItem::StreamedAgent(text) = item {
-        let display = sanitize_agent_display_text(text);
-        let cell: Box<dyn HistoryCell> = Box::new(
-            AgentMarkdownCell::new_with_inline_visualizations(display, cwd, None),
-        );
-        return marker::apply_legacy_markers(item, cell.display_lines(width));
+    match item {
+        UiHistoryItem::StreamedAgent(text) => {
+            let display = sanitize_agent_display_cow(text).into_owned();
+            let lines = AgentMarkdownCell::new_with_inline_visualizations(display, cwd, None)
+                .display_lines(width);
+            marker::apply_legacy_markers(item, lines)
+        }
+        UiHistoryItem::StreamedThinking(text) => cells::thinking_cell_lines(text),
+        _ => history_item_to_lines(item, width, cwd),
     }
-    if let UiHistoryItem::StreamedThinking(text) = item {
-        let cell: Box<dyn HistoryCell> =
-            Box::new(crate::history_render::cells::thinking_cell(text.clone()));
-        return marker::apply_legacy_markers(item, cell.display_lines(width));
-    }
-    history_item_to_lines(item, width, cwd)
 }
 
 /// 渲染单条历史（兼容旧 adapter 调用点）。

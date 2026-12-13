@@ -21,97 +21,121 @@ const MAX_OSC_CONTENT_CHARS: usize = 4096;
 /// - 其余 CSI(`ESC[…` 终字母)、OSC(`ESC]…BEL/ST`)、单字符转义、
 ///   C0 控制字符(`\r`、`\b` 等)→ 剥离
 pub fn ansi_escape_line(text: &str) -> Line<'static> {
-    let mut spans: Vec<Span> = Vec::new();
-    let mut plain = String::new();
-    let mut style = Style::default();
-    let mut chars = text.chars().peekable();
+    let bytes = text.as_bytes();
+    // 快速路径：无控制字符与 ESC 时直接单段构造 Line，零逐字符状态机开销。
+    if text.is_ascii() {
+        if !bytes.iter().any(|&b| b == 0x7f || (b < 0x20 && b != b'\t')) {
+            return Line::from(Span::raw(text.to_string()));
+        }
+    } else if !bytes.contains(&0x1b) && !text.chars().any(|c| c.is_control() && c != '\t') {
+        return Line::from(Span::raw(text.to_string()));
+    }
 
-    while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            if c.is_control() && c != '\t' {
-                // C0 控制字符(\r 回车覆盖、\b 退格等)无法在行模型里表达,剥离。
-                continue;
+    let mut spans: Vec<Span> = Vec::new();
+    let mut plain = String::with_capacity(text.len().min(256));
+    let mut style = Style::default();
+    let mut pos = 0usize;
+
+    while pos < text.len() {
+        // 扫描连续可原样输出的区间（不含 ESC 与 C0/C1 控制字符）。
+        let run_start = pos;
+        let mut hit_special = None;
+        for (rel_idx, c) in text[pos..].char_indices() {
+            if c == '\x1b' || (c.is_control() && c != '\t') {
+                hit_special = Some((pos + rel_idx, c));
+                break;
             }
-            plain.push(c);
+        }
+        let Some((special_idx, special_char)) = hit_special else {
+            plain.push_str(&text[run_start..]);
+            break;
+        };
+        if special_idx > run_start {
+            plain.push_str(&text[run_start..special_idx]);
+        }
+        pos = special_idx + special_char.len_utf8();
+
+        if special_char != '\x1b' {
+            // C0/C1 控制字符(\r 回车覆盖、\b 退格等)无法在行模型里表达,剥离。
             continue;
         }
+
         // 遇到转义序列:先把已累积文本按当前样式落成 span,再消费序列
         // (否则序列前后的文本混在同一个 buffer 里,只能拿到最终样式)。
         if !plain.is_empty() {
             spans.push(Span::styled(std::mem::take(&mut plain), style));
         }
-        // ESC:按下一字符分流。
-        match chars.next() {
-            Some('[') => {
-                // CSI:参数字节 0x30–0x3F,中间字节 0x20–0x2F,终止字节 0x40–0x7E。
-                let mut params = String::new();
-                let mut intermediates = String::new();
-                let terminator = loop {
-                    match chars.peek() {
-                        Some(&b) if ('\x40'..='\x7e').contains(&b) => {
-                            chars.next();
-                            break b;
-                        }
-                        Some(&b) if ('\x20'..='\x2f').contains(&b) => {
-                            intermediates.push(b);
-                            chars.next();
-                        }
-                        Some(&b) if ('\x30'..='\x3f').contains(&b) => {
-                            params.push(b);
-                            chars.next();
-                        }
-                        _ => break '\x00', // 序列被截断:丢弃已消费部分
-                    }
+
+        let Some(next_ch) = text[pos..].chars().next() else {
+            break; // 尾部孤立 ESC:剥离
+        };
+        pos += next_ch.len_utf8();
+
+        match next_ch {
+            '[' => {
+                // CSI:参数字节 0x30–0x3F,中间字节 0x20–0x2F,终止字节 0x40–0x7E（均为单字节 ASCII）。
+                let param_start = pos;
+                while pos < bytes.len() && (0x30..=0x3f).contains(&bytes[pos]) {
+                    pos += 1;
+                }
+                let param_end = pos;
+                // 若参数后直接跟中间字节（忽略中间字节内容）或直接终止：继续消费中间字节，
+                // 但只有严格按「参数* 中间* 终字母」到达 `'m'` 才解析 SGR；乱序参数字节也消费掉直至终止符。
+                while pos < bytes.len() && (0x20..=0x3f).contains(&bytes[pos]) {
+                    pos += 1;
+                }
+                let terminator = if pos < bytes.len() && (0x40..=0x7e).contains(&bytes[pos]) {
+                    let b = bytes[pos];
+                    pos += 1;
+                    b
+                } else {
+                    0
                 };
-                if terminator == 'm' {
-                    // 解析失败(截断/参数非法)不影响其余部分:返回 None 则维持原样式。
-                    if let Some(sgrs) = parse_sgr_params(&params) {
-                        for sgr in sgrs {
-                            apply_sgr(&mut style, sgr);
-                        }
+                if terminator == b'm' {
+                    let params = &text[param_start..param_end];
+                    let mut next_style = style;
+                    if apply_sgr_params(params, &mut next_style).is_some() {
+                        style = next_style;
                     }
                 }
-                // 非 SGR 的 CSI(CUU、ED 等)对单行模型无意义,剥离。
             }
-            Some(']') => {
+            ']' => {
                 // OSC:到 BEL(\x07)或 ST(ESC \)为止全部剥离。
-                // 超长保护:命令输出截断(头尾保留 + 省略标记)可能把 OSC 的
-                // 终止符留在省略段里,若无上限会把「… bytes omitted …」一并
-                // 吞掉。内容超过上限即终止剥离 —— 已消费的 OSC 头部丢弃,
-                // 其后的剩余内容(含省略标记)按字面渲染。
+                // 超长保护:内容超过上限即终止剥离。
                 let mut terminated = false;
                 let mut scanned = 0usize;
-                while let Some(&b) = chars.peek() {
-                    if scanned >= MAX_OSC_CONTENT_CHARS {
+                while pos < text.len() && scanned < MAX_OSC_CONTENT_CHARS {
+                    let Some(b) = text[pos..].chars().next() else {
                         break;
-                    }
-                    chars.next();
+                    };
+                    pos += b.len_utf8();
                     scanned += 1;
                     if b == '\x07' {
                         terminated = true;
                         break;
                     }
-                    if b == '\x1b' && chars.peek() == Some(&'\\') {
-                        chars.next();
+                    if b == '\x1b' && text.as_bytes().get(pos) == Some(&b'\\') {
+                        pos += 1;
                         terminated = true;
                         break;
                     }
                 }
                 if !terminated && scanned >= MAX_OSC_CONTENT_CHARS {
-                    continue; // 放弃剥离,恢复外层逐字符解析
+                    continue; // 放弃剥离,恢复外层解析
                 }
                 if !terminated {
                     break; // 截断的 OSC 吞掉剩余内容
                 }
             }
-            Some('(') | Some(')') => {
+            '(' | ')' => {
                 // 字符集选择(ESC ( B):再消费一个字符。
-                chars.next();
+                if let Some(ch) = text[pos..].chars().next() {
+                    pos += ch.len_utf8();
+                }
             }
-            Some(_) => {
+            _ => {
                 // 其余单字符转义(ESC 7、ESC M、ESC P 截断…)剥离。
             }
-            None => break, // 尾部孤立 ESC:剥离
         }
     }
 
@@ -126,61 +150,38 @@ pub fn ansi_escape_line(text: &str) -> Line<'static> {
     }
 }
 
-/// 一条已解析的 SGR 指令。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sgr {
-    Reset,
-    Bold,
-    Dim,
-    Italic,
-    Underline,
-    Reverse,
-    NoBold,
-    NoItalic,
-    NoUnderline,
-    NoReverse,
-    Fg(Color),
-    Bg(Color),
-    DefaultFg,
-    DefaultBg,
-}
-
-/// 解析 CSI m 的参数串为 SGR 序列。空参数等价 `0`(reset)。
-fn parse_sgr_params(params: &str) -> Option<Vec<Sgr>> {
-    let mut out = Vec::new();
-    let mut parts = params.split(';').peekable();
+/// 解析并将 CSI m 参数串原地应用到 `style`（零 Vec/String 堆分配）。空参数等价 `0`(reset)。
+fn apply_sgr_params(params: &str, style: &mut Style) -> Option<()> {
     if params.is_empty() {
-        return Some(vec![Sgr::Reset]);
+        *style = Style::default();
+        return Some(());
     }
+    let mut parts = params.split(';').peekable();
     while let Some(part) = parts.next() {
-        // 38/48 的扩展色彩有两种写法:
-        //   分号形式 `38;5;N` / `38;2;R;G;B`(后续参数属于本指令,需消费);
-        //   冒号形式 `38:5:N` / `38:2:R:G:B` / `38:2::R:G:B`(ITU-T T.416,
-        //   全部信息在本 token 内,kitty/vim 风格输出常见)。
         match part {
             "38" | "48" => {
                 let color = parse_extended_color(&mut parts)?;
-                out.push(if part == "38" {
-                    Sgr::Fg(color)
+                if part == "38" {
+                    style.fg = Some(color);
                 } else {
-                    Sgr::Bg(color)
-                });
+                    style.bg = Some(color);
+                }
             }
             _ if part.starts_with("38:") || part.starts_with("48:") => {
                 let color = parse_colon_extended_color(part)?;
-                out.push(if part.starts_with("38:") {
-                    Sgr::Fg(color)
+                if part.starts_with("38:") {
+                    style.fg = Some(color);
                 } else {
-                    Sgr::Bg(color)
-                });
+                    style.bg = Some(color);
+                }
             }
             _ => {
                 let n: u16 = part.parse().ok()?;
-                out.extend(parse_simple_sgr(n)?);
+                apply_simple_sgr_code(n, style);
             }
         }
     }
-    Some(out)
+    Some(())
 }
 
 /// 解析分号形式扩展色彩的剩余参数(消费 `5;N` 或 `2;R;G;B`)。
@@ -201,7 +202,7 @@ fn parse_extended_color(
     }
 }
 
-/// 解析冒号形式的扩展色彩 token(`38:5:N` / `38:2:R:G:B` / `38:2::R:G:B`)。
+/// 解析冒号形式的扩展色彩 token(`38:5:N` / `38:2:R:G:B` / `38:2::R:G:B`)，栈上滑动窗口零分配。
 fn parse_colon_extended_color(token: &str) -> Option<Color> {
     let mut it = token.split(':');
     it.next()?; // "38" / "48"
@@ -212,74 +213,59 @@ fn parse_colon_extended_color(token: &str) -> Option<Color> {
             Some(Color::Indexed(n))
         }
         "2" => {
-            let mut nums: Vec<u8> = Vec::new();
+            let mut last3 = [0u8; 3];
+            let mut count = 0usize;
             for seg in it {
                 if seg.is_empty() {
                     continue; // 颜色空间 ID 留空的 `38:2::R:G:B` 形式
                 }
                 match seg.parse::<u8>() {
-                    Ok(n) => nums.push(n),
+                    Ok(n) => {
+                        if count < 3 {
+                            last3[count] = n;
+                        } else {
+                            last3[0] = last3[1];
+                            last3[1] = last3[2];
+                            last3[2] = n;
+                        }
+                        count += 1;
+                    }
                     Err(_) => break, // 非数字后缀(tolerance 位等)忽略
                 }
             }
             // T.416 可能带颜色空间 ID 头:取最后 3 个分量作 RGB。
-            if nums.len() < 3 {
+            if count < 3 {
                 return None;
             }
-            let n = nums.len();
-            Some(Color::Rgb(nums[n - 3], nums[n - 2], nums[n - 1]))
+            Some(Color::Rgb(last3[0], last3[1], last3[2]))
         }
         _ => None,
     }
 }
 
-/// 基础 SGR 代码(不含 38/48 扩展色彩)。
-fn parse_simple_sgr(n: u16) -> Option<Vec<Sgr>> {
-    let sgr = match n {
-        0 => Sgr::Reset,
-        1 => Sgr::Bold,
-        2 => Sgr::Dim,
-        3 => Sgr::Italic,
-        4 => Sgr::Underline,
-        7 => Sgr::Reverse,
-        22 => Sgr::NoBold,
-        23 => Sgr::NoItalic,
-        24 => Sgr::NoUnderline,
-        27 => Sgr::NoReverse,
-        30..=37 => Sgr::Fg(Color::Indexed((n - 30) as u8)),
-        39 => Sgr::DefaultFg,
-        40..=47 => Sgr::Bg(Color::Indexed((n - 40) as u8)),
-        49 => Sgr::DefaultBg,
-        90..=97 => Sgr::Fg(Color::Indexed((n - 90 + 8) as u8)),
-        100..=107 => Sgr::Bg(Color::Indexed((n - 100 + 8) as u8)),
-        // 未支持的代码(下划线变体 21/51-55 等):忽略而非整体失败。
-        _ => return Some(Vec::new()),
-    };
-    Some(vec![sgr])
-}
-
-fn apply_sgr(style: &mut Style, sgr: Sgr) {
-    match sgr {
-        Sgr::Reset => *style = Style::default(),
-        Sgr::Bold => style.add_modifier |= ratatui::prelude::Modifier::BOLD,
-        Sgr::Dim => style.add_modifier |= ratatui::prelude::Modifier::DIM,
-        Sgr::Italic => style.add_modifier |= ratatui::prelude::Modifier::ITALIC,
-        Sgr::Underline => style.add_modifier |= ratatui::prelude::Modifier::UNDERLINED,
-        Sgr::Reverse => style.add_modifier |= ratatui::prelude::Modifier::REVERSED,
-        Sgr::NoBold => style.add_modifier.remove(ratatui::prelude::Modifier::BOLD),
-        Sgr::NoItalic => style
-            .add_modifier
-            .remove(ratatui::prelude::Modifier::ITALIC),
-        Sgr::NoUnderline => style
-            .add_modifier
-            .remove(ratatui::prelude::Modifier::UNDERLINED),
-        Sgr::NoReverse => style
-            .add_modifier
-            .remove(ratatui::prelude::Modifier::REVERSED),
-        Sgr::Fg(c) => style.fg = Some(c),
-        Sgr::Bg(c) => style.bg = Some(c),
-        Sgr::DefaultFg => style.fg = None,
-        Sgr::DefaultBg => style.bg = None,
+/// 直接应用基础 SGR 代码(不含 38/48 扩展色彩)。
+#[inline]
+fn apply_simple_sgr_code(n: u16, style: &mut Style) {
+    use ratatui::prelude::Modifier;
+    match n {
+        0 => *style = Style::default(),
+        1 => style.add_modifier |= Modifier::BOLD,
+        2 => style.add_modifier |= Modifier::DIM,
+        3 => style.add_modifier |= Modifier::ITALIC,
+        4 => style.add_modifier |= Modifier::UNDERLINED,
+        7 => style.add_modifier |= Modifier::REVERSED,
+        22 => style.add_modifier.remove(Modifier::BOLD),
+        23 => style.add_modifier.remove(Modifier::ITALIC),
+        24 => style.add_modifier.remove(Modifier::UNDERLINED),
+        27 => style.add_modifier.remove(Modifier::REVERSED),
+        30..=37 => style.fg = Some(Color::Indexed((n - 30) as u8)),
+        39 => style.fg = None,
+        40..=47 => style.bg = Some(Color::Indexed((n - 40) as u8)),
+        49 => style.bg = None,
+        90..=97 => style.fg = Some(Color::Indexed((n - 90 + 8) as u8)),
+        100..=107 => style.bg = Some(Color::Indexed((n - 100 + 8) as u8)),
+        // 未支持的代码(下划线变体 21/51-55 等):静默忽略。
+        _ => {}
     }
 }
 

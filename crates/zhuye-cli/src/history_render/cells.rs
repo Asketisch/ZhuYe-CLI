@@ -99,20 +99,20 @@ pub fn tool_call_cell_with(
         return PlainHistoryCell::new(lines);
     }
     if !trimmed.is_empty() {
-        let all: Vec<&str> = trimmed.lines().collect();
-        let total = all.len();
-        let shown = all.into_iter().take(MAX_OUTPUT_LINES);
         let body_color = if error { Color::LightRed } else { Color::White };
-        for out_line in shown {
-            let mut line = ansi_escape_line(out_line);
-            for span in &mut line.spans {
-                span.style = span.style.fg(body_color);
+        let prefix_style = Style::default().fg(Color::DarkGray);
+        let mut total = 0usize;
+        // 单遍流式遍历:仅对前 MAX_OUTPUT_LINES 行做 ANSI 转义解析,其余行只计数不分配 Vec。
+        for out_line in trimmed.lines() {
+            if total < MAX_OUTPUT_LINES {
+                let mut line = ansi_escape_line(out_line);
+                for span in &mut line.spans {
+                    span.style = span.style.fg(body_color);
+                }
+                line.spans.insert(0, Span::styled("│   ", prefix_style));
+                lines.push(line);
             }
-            line.spans.insert(
-                0,
-                Span::styled("│   ", Style::default().fg(Color::DarkGray)),
-            );
-            lines.push(line);
+            total += 1;
         }
         if total > MAX_OUTPUT_LINES {
             let more = total - MAX_OUTPUT_LINES;
@@ -127,8 +127,8 @@ pub fn tool_call_cell_with(
     PlainHistoryCell::new(lines)
 }
 
-/// 思考行:`… {text}` 暗紫(Magenta)斜体 + DIM。对齐老 TUI `Thinking` 行。
-pub fn thinking_cell(text: String) -> PlainHistoryCell {
+/// 将思考文本直接渲染为 `Line<'static>` 列表（无需中间 `PlainHistoryCell` 包装与额外克隆）。
+pub fn thinking_cell_lines(text: &str) -> Vec<Line<'static>> {
     let style = Style::default()
         .fg(Color::Magenta)
         .add_modifier(Modifier::ITALIC | Modifier::DIM);
@@ -140,7 +140,12 @@ pub fn thinking_cell(text: String) -> PlainHistoryCell {
     if lines.is_empty() {
         lines.push(Line::from(Span::styled("…", style)));
     }
-    PlainHistoryCell::new(lines)
+    lines
+}
+
+/// 思考行:`… {text}` 暗紫(Magenta)斜体 + DIM。对齐老 TUI `Thinking` 行。
+pub fn thinking_cell(text: String) -> PlainHistoryCell {
+    PlainHistoryCell::new(thinking_cell_lines(&text))
 }
 
 /// 把已渲染好的 `Line` 序列原样包成 `PlainHistoryCell`,用于 banner 这类

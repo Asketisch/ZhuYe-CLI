@@ -142,7 +142,8 @@ pub fn format_composition(categories: &[zhuye_protocol::CompositionCategory]) ->
     };
     let mut out = String::from("context composition:");
     for c in categories {
-        out.push_str(&format!("\n  {} · {} token(s)", label(c.id), c.tokens));
+        use std::fmt::Write as _;
+        let _ = write!(out, "\n  {} · {} token(s)", label(c.id), c.tokens);
     }
     Some(out)
 }
@@ -288,6 +289,21 @@ fn permission_mode_span(
     Some(Span::styled(label, style.add_modifier(Modifier::BOLD)))
 }
 
+/// 预计算的 10 格上下文占比条查表（免去每帧 `repeat` 字符串拼接分配）。
+const CONTEXT_BARS: [&str; 11] = [
+    "░░░░░░░░░░",
+    "█░░░░░░░░░",
+    "██░░░░░░░░",
+    "███░░░░░░░",
+    "████░░░░░░",
+    "█████░░░░░",
+    "██████░░░░",
+    "███████░░░",
+    "████████░░",
+    "█████████░",
+    "██████████",
+];
+
 /// 上下文用量条 span:`Context ████░░░░░░ 42%`(阈值色 + BOLD)。
 /// 缺数据 → `None`(调用方省略)。
 fn context_bar_span(
@@ -296,7 +312,7 @@ fn context_bar_span(
 ) -> Option<Span<'static>> {
     let pct = usage.percent()?;
     let filled = ((pct as f64 / 10.0).round() as u8).min(10) as usize;
-    let bar: String = "█".repeat(filled) + &"░".repeat(10 - filled);
+    let bar = CONTEXT_BARS[filled];
     // 阈值色走语义角色:≥85% 危险、≥70% 警示、其余正常。
     let style = if pct >= 85 {
         palette.danger()
@@ -350,13 +366,13 @@ struct ToolSegment {
     marker: &'static str,
 }
 
-/// 扫 history(倒序)聚合工具调用,最多 `MAX_TOOL_DISTINCT` 个不同工具。
+/// 扫 history(倒序)聚合工具调用,最多 `MAX_TOOL_DISTINCT` 个不同工具（按 `&str` 借用聚集）。
 /// 对齐老 TUI `hud::metrics::collect_recent_tools`。
 fn collect_recent_tools(history: &[UiHistoryItem]) -> Vec<ToolSegment> {
     use std::collections::HashMap;
 
-    let mut order: Vec<String> = Vec::new();
-    let mut counts: HashMap<String, (u32, u32)> = HashMap::new();
+    let mut order: Vec<&str> = Vec::with_capacity(MAX_TOOL_DISTINCT);
+    let mut counts: HashMap<&str, (u32, u32)> = HashMap::with_capacity(MAX_TOOL_DISTINCT);
     for row in history.iter().rev() {
         if order.len() >= MAX_TOOL_DISTINCT {
             break;
@@ -365,22 +381,23 @@ fn collect_recent_tools(history: &[UiHistoryItem]) -> Vec<ToolSegment> {
             if name.is_empty() {
                 continue;
             }
-            let entry = counts.entry(name.clone()).or_insert((0, 0));
+            let key = name.as_str();
+            let entry = counts.entry(key).or_insert_with(|| {
+                order.push(key);
+                (0, 0)
+            });
             entry.0 += 1;
             if *error {
                 entry.1 += 1;
-            }
-            if !order.contains(name) {
-                order.push(name.clone());
             }
         }
     }
     order
         .into_iter()
         .map(|name| {
-            let (total, failed) = counts.remove(&name).unwrap_or((0, 0));
+            let (total, failed) = counts.get(name).copied().unwrap_or((0, 0));
             ToolSegment {
-                name,
+                name: name.to_string(),
                 total,
                 failed,
                 marker: if failed > 0 { "✗" } else { "✓" },
@@ -389,23 +406,66 @@ fn collect_recent_tools(history: &[UiHistoryItem]) -> Vec<ToolSegment> {
         .collect()
 }
 
-/// 启动期一次性探测当前 git 分支(best-effort;非仓库/无 git → `None`)。
-///
-/// 对齐老 TUI `current_git_branch`:`git rev-parse --abbrev-ref HEAD`,
-/// `HEAD`(detached)/空/失败 → `None`。
+/// 纯 Rust 读取 `.git/HEAD` 解析当前分支名（零子进程开销，兼容 normal repo / worktree `gitdir:`）。
 pub fn detect_git_branch() -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "--quiet", "HEAD"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    if let Some(git_dir) = std::env::var_os("GIT_DIR") {
+        let p = std::path::PathBuf::from(git_dir);
+        return read_git_head_branch(&p);
+    }
+    let cwd = std::env::current_dir().ok()?;
+    detect_git_branch_in(&cwd)
+}
+
+/// 从指定目录向上遍历祖先目录探测 Git 分支（非仓库 / detached HEAD → `None`）。
+pub(crate) fn detect_git_branch_in(start: &std::path::Path) -> Option<String> {
+    for dir in start.ancestors() {
+        let dot_git = dir.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_dir() {
+            return read_git_head_branch(&dot_git);
+        }
+        if meta.is_file() {
+            let gitdir = read_gitdir_pointer(&dot_git, dir)?;
+            return read_git_head_branch(&gitdir);
+        }
+    }
+    None
+}
+
+fn read_bounded_small_text(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    file.take(max_bytes).read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn read_gitdir_pointer(
+    dot_git_file: &std::path::Path,
+    repo_root: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let raw = read_bounded_small_text(dot_git_file, 4096)?;
+    let target = raw.trim().strip_prefix("gitdir:")?.trim();
+    if target.is_empty() {
         return None;
     }
-    let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if b.is_empty() || b == "HEAD" {
+    let p = std::path::PathBuf::from(target);
+    if p.is_absolute() {
+        Some(p)
+    } else {
+        Some(repo_root.join(p))
+    }
+}
+
+fn read_git_head_branch(git_dir: &std::path::Path) -> Option<String> {
+    let head = read_bounded_small_text(&git_dir.join("HEAD"), 1024)?;
+    let branch = head.trim().strip_prefix("ref: refs/heads/")?.trim();
+    if branch.is_empty() {
         None
     } else {
-        Some(b)
+        Some(branch.to_string())
     }
 }
 
@@ -1059,5 +1119,41 @@ mod screen_reader_tests {
         let s: String = line.spans.iter().map(|s| s.content.clone()).collect();
         assert!(s.starts_with("⠹ "), "spinner: {s}");
         assert!(s.contains('█') || s.contains('░'), "bar glyphs: {s}");
+    }
+}
+
+#[cfg(test)]
+mod git_branch_tests {
+    use super::detect_git_branch_in;
+
+    #[test]
+    fn detect_git_branch_handles_repo_detached_and_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let sub = repo.join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(detect_git_branch_in(&sub), None);
+
+        // 普通仓库 `.git/HEAD` 引用
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/perf-opt\n").unwrap();
+        assert_eq!(detect_git_branch_in(&sub).as_deref(), Some("feat/perf-opt"));
+
+        // detached HEAD 应返回 None
+        std::fs::write(
+            repo.join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(detect_git_branch_in(&sub), None);
+
+        // worktree `.git` 文件 `gitdir:`（相对路径）
+        let wt = dir.path().join("wt");
+        let wt_git = dir.path().join("actual-git-dir");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(&wt_git).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: ../actual-git-dir\n").unwrap();
+        std::fs::write(wt_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(detect_git_branch_in(&wt).as_deref(), Some("main"));
     }
 }

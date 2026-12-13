@@ -33,32 +33,27 @@ pub fn apply_legacy_markers(item: &UiHistoryItem, lines: Vec<Line<'static>>) -> 
     }
 }
 
-/// 在渲染行里找首个内容为 `from` 的前缀 span,换成 `to`(着色),只换第一个。
+/// 在渲染行里原地查找首个内容为 `from` 的前缀 span，替换为着色的静态前缀 `to`（命中即止）。
 fn rewrite_prefix(
-    lines: Vec<Line<'static>>,
+    mut lines: Vec<Line<'static>>,
     from: &str,
-    to: &str,
+    to: &'static str,
     color: Color,
     bold: bool,
 ) -> Vec<Line<'static>> {
-    let mut done = false;
+    for line in &mut lines {
+        if let Some(first) = line.spans.first_mut()
+            && first.content == from
+        {
+            let mut style = Style::default().fg(color);
+            if bold {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            *first = Span::styled(to, style);
+            break;
+        }
+    }
     lines
-        .into_iter()
-        .map(|mut line| {
-            if done || line.spans.is_empty() {
-                return line;
-            }
-            if line.spans[0].content == from {
-                let mut style = Style::default().fg(color);
-                if bold {
-                    style = style.add_modifier(Modifier::BOLD);
-                }
-                line.spans[0] = Span::styled(to.to_string(), style);
-                done = true;
-            }
-            line
-        })
-        .collect()
 }
 
 #[cfg(test)]
