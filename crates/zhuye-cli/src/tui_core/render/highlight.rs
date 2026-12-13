@@ -18,6 +18,7 @@
 //! **安全限制：**超过 512 KB 或 10 000 行的输入被提前拒绝（返回 `None`），
 //! 防止异常的 CPU/内存使用。调用者应降级为纯文本。
 
+use parking_lot::RwLock;
 use ratatui::style::Color as RtColor;
 use ratatui::style::Modifier;
 use ratatui::style::Style;
@@ -26,7 +27,6 @@ use ratatui::text::Span;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::RwLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use syntect::easy::HighlightLines;
@@ -231,10 +231,7 @@ fn theme_lock() -> &'static RwLock<Theme> {
 
 /// 在运行时交换活动语法主题并使渲染内容缓存失效。
 pub(crate) fn set_syntax_theme(theme: Theme) {
-    let mut guard = match theme_lock().write() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut guard = theme_lock().write();
     *guard = theme;
     THEME_REVISION.fetch_add(1, Ordering::Release);
 }
@@ -246,10 +243,7 @@ pub(crate) fn syntax_theme_revision() -> u64 {
 
 /// 克隆当前语法主题（例如保存以用于取消恢复）。
 pub(crate) fn current_syntax_theme() -> Theme {
-    match theme_lock().read() {
-        Ok(theme) => theme.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
-    }
+    theme_lock().read().clone()
 }
 
 /// 从语法主题 diff/markup 作用域中提取的原始 RGB 背景颜色。
@@ -273,7 +267,7 @@ pub(crate) struct DiffScopeBackgroundRgbs {
 /// 优先使用 `markup.inserted` / `markup.deleted`（大多数 VS Code 主题使用的 TextMate 约定），
 /// 回退到 `diff.inserted` / `diff.deleted`（一些旧的 `.tmTheme` 文件使用）。
 pub(crate) fn diff_scope_background_rgbs() -> DiffScopeBackgroundRgbs {
-    let theme = current_syntax_theme();
+    let theme = theme_lock().read();
     diff_scope_background_rgbs_for_theme(&theme)
 }
 
@@ -295,9 +289,9 @@ fn scope_background_rgb(highlighter: &Highlighter<'_>, scope_name: &str) -> Opti
     Some((bg.r, bg.g, bg.b))
 }
 
-/// 查询活动语法主题，获取提供的 TextMate 作用域的第一个前景样式。
+/// 查询活动语法主题，获取提供的 TextMate 作用域的第一个前景样式（直接借用读锁免克隆）。
 pub(crate) fn foreground_style_for_scopes(scope_names: &[&str]) -> Option<Style> {
-    let theme = current_syntax_theme();
+    let theme = theme_lock().read();
     foreground_style_for_scopes_with_theme(&theme, scope_names)
 }
 
@@ -515,15 +509,22 @@ fn convert_style(syn_style: SyntectStyle) -> Style {
 fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
     let ss = syntax_set();
 
-    // two-face 无法自行解析的别名。
-    let normalized = lang.to_ascii_lowercase();
-    let patched = match normalized.as_str() {
-        "csharp" | "c-sharp" => "c#",
-        "cppm" | "cxxm" | "ixx" => "cpp",
-        "golang" => "go",
-        "python3" => "python",
-        "shell" => "bash",
-        _ => lang,
+    // two-face 无法自行解析的别名（使用 ASCII 无分配忽略大小写比对）。
+    let patched = if lang.eq_ignore_ascii_case("csharp") || lang.eq_ignore_ascii_case("c-sharp") {
+        "c#"
+    } else if lang.eq_ignore_ascii_case("cppm")
+        || lang.eq_ignore_ascii_case("cxxm")
+        || lang.eq_ignore_ascii_case("ixx")
+    {
+        "cpp"
+    } else if lang.eq_ignore_ascii_case("golang") {
+        "go"
+    } else if lang.eq_ignore_ascii_case("python3") {
+        "python"
+    } else if lang.eq_ignore_ascii_case("shell") {
+        "bash"
+    } else {
+        lang
     };
 
     // 尝试按 token 匹配（不区分大小写地匹配 file_extensions）。
@@ -534,12 +535,11 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
     if let Some(s) = ss.find_syntax_by_name(patched) {
         return Some(s);
     }
-    // 尝试不区分大小写的名称匹配（例如 "rust" -> "Rust"）。
-    let lower = patched.to_ascii_lowercase();
+    // 尝试不区分大小写的名称匹配（零分配逐项比对）。
     if let Some(s) = ss
         .syntaxes()
         .iter()
-        .find(|s| s.name.to_ascii_lowercase() == lower)
+        .find(|s| s.name.eq_ignore_ascii_case(patched))
     {
         return Some(s);
     }
@@ -621,10 +621,7 @@ fn highlight_to_line_spans_with_theme(
 /// 每个内部 Vec 代表一个源行。当语言
 /// 未识别或输入超出安全限制时返回 None。
 fn highlight_to_line_spans(code: &str, lang: &str) -> Option<Vec<Vec<Span<'static>>>> {
-    let theme_guard = match theme_lock().read() {
-        Ok(theme_guard) => theme_guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let theme_guard = theme_lock().read();
     highlight_to_line_spans_with_theme(code, lang, &theme_guard)
 }
 

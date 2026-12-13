@@ -156,6 +156,56 @@ fn diff_buffers_clear_to_end_starts_after_wide_char() {
 }
 
 #[test]
+fn diff_buffers_skips_clear_to_end_on_identical_buffers() {
+    // 静止帧前后缓冲区完全一致时，不应产生任何 Put / ClearToEnd 指令，输出应为空。
+    let area = Rect::new(0, 0, 20, 4);
+    let mut previous = Buffer::empty(area);
+    let mut next = Buffer::empty(area);
+    previous.set_string(0, 0, "hello", Style::default());
+    next.set_string(0, 0, "hello", Style::default());
+    previous.set_string(0, 2, "中文", Style::default());
+    next.set_string(0, 2, "中文", Style::default());
+
+    let commands = diff_buffers(&previous, &next);
+    assert!(
+        commands.is_empty(),
+        "静止缓冲不应生成多余 diff 指令: {commands:?}"
+    );
+
+    let mut out = Vec::new();
+    draw(&mut out, commands.into_iter()).expect("draw empty commands");
+    assert!(out.is_empty(), "无变更帧不应写入任何终端转义序列");
+}
+
+#[test]
+fn diff_buffers_clears_trailing_when_bg_or_text_stale() {
+    // 若上一帧尾部存在非默认背景色，新一帧恢复默认背景时必须发出 ClearToEnd。
+    let area = Rect::new(0, 0, 10, 1);
+    let mut previous = Buffer::empty(area);
+    let next = Buffer::empty(area);
+    previous.set_style(Rect::new(0, 0, 10, 1), Style::default().bg(Color::Blue));
+
+    let commands = diff_buffers(&previous, &next);
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, DrawCommand::ClearToEnd { y: 0, .. })),
+        "上一帧存在旧背景色时必须发出 ClearToEnd: {commands:?}"
+    );
+}
+
+#[test]
+fn display_width_ascii_and_osc_fast_paths_match() {
+    assert_eq!(display_width(" "), 1);
+    assert_eq!(display_width("abcXYZ!"), 7);
+    assert_eq!(display_width("中"), 2);
+    assert_eq!(
+        display_width("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"),
+        4
+    );
+}
+
+#[test]
 fn terminal_draw_applies_requested_cursor_style() {
     let mut output = Vec::new();
     let mut terminal =

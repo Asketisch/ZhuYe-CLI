@@ -16,7 +16,7 @@ fn writes_bold_then_regular_spans() {
     let spans = ["A".bold(), "B".into()];
 
     let mut actual: Vec<u8> = Vec::new();
-    write_spans(&mut actual, spans.iter()).unwrap();
+    write_spans(&mut actual, spans.iter(), Style::default()).unwrap();
 
     let mut expected: Vec<u8> = Vec::new();
     queue!(

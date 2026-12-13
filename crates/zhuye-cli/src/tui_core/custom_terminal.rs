@@ -48,8 +48,15 @@ use unicode_width::UnicodeWidthStr;
 /// 载荷中的可打印字符（如 `]`、`8`、`;` 以及 URL 字符）也算进宽度。
 /// 本函数先剥离这些序列，使只有可见字符才对宽度有贡献。
 fn display_width(s: &str) -> usize {
-    // 快速路径：不存在转义序列。
-    if !s.contains('\x1B') {
+    let bytes = s.as_bytes();
+    if bytes.len() == 1 && (0x20..=0x7e).contains(&bytes[0]) {
+        return 1;
+    }
+    // 快速路径：纯可打印 ASCII 直接按字节长度计算宽度，零 UTF-8 解码与宽度查表开销。
+    if bytes.iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+        return bytes.len();
+    }
+    if !bytes.contains(&0x1b) {
         return s.width();
     }
 
@@ -156,6 +163,24 @@ where
     pub last_known_cursor_pos: Position,
     /// 内联模式下渲染在视口上方的可见历史行数。
     visible_history_rows: u16,
+    /// 是否由外层同步帧统一刷新输出缓冲（跳过中间 flush，将整帧压成单次 syscall）。
+    deferred_flush: bool,
+    /// 最近一次已写入终端的光标样式编码，避免重复发送不变的转义序列。
+    last_cursor_style: Option<u8>,
+    /// 最近一次已确认的光标可见性缓存，避免每帧重复发送 ShowCursor/HideCursor。
+    known_cursor_visible: Option<bool>,
+}
+
+const fn cursor_style_code(style: SetCursorStyle) -> u8 {
+    match style {
+        SetCursorStyle::DefaultUserShape => 0,
+        SetCursorStyle::BlinkingBlock => 1,
+        SetCursorStyle::SteadyBlock => 2,
+        SetCursorStyle::BlinkingUnderScore => 3,
+        SetCursorStyle::SteadyUnderScore => 4,
+        SetCursorStyle::BlinkingBar => 5,
+        SetCursorStyle::SteadyBar => 6,
+    }
 }
 
 impl<B> Drop for Terminal<B>
@@ -206,7 +231,33 @@ where
             last_known_screen_size: screen_size,
             last_known_cursor_pos: cursor_pos,
             visible_history_rows: 0,
+            deferred_flush: false,
+            last_cursor_style: None,
+            known_cursor_visible: None,
         })
+    }
+
+    /// 设置是否由外层同步帧统一刷新输出缓冲。
+    pub fn set_deferred_flush(&mut self, deferred: bool) {
+        self.deferred_flush = deferred;
+    }
+
+    /// 当前是否处于外层同步帧延迟刷新模式。
+    pub(crate) fn is_deferred_flush(&self) -> bool {
+        self.deferred_flush
+    }
+
+    /// 更新已缓存的屏幕尺寸（主循环已查询过 `term_size` 时避免帧内重复 ioctl）。
+    pub fn set_known_screen_size(&mut self, screen_size: Size) {
+        if screen_size != self.last_known_screen_size {
+            self.last_known_screen_size = screen_size;
+        }
+    }
+
+    /// 清除已缓存的光标样式/可见性（挂起退出或清屏后调用，确保下帧重新下发）。
+    pub fn reset_cursor_cache(&mut self) {
+        self.last_cursor_style = None;
+        self.known_cursor_visible = None;
     }
 
     /// 根据调用方提供的初始光标位置创建一个新的 [`Terminal`]。
@@ -253,12 +304,22 @@ where
 
     /// 计算上一个缓冲区与当前缓冲区之间的差异，并将其传递给当前后端进行绘制。
     pub fn flush(&mut self) -> io::Result<()> {
-        let updates = diff_buffers(self.previous_buffer(), self.current_buffer());
-        let last_put_command = updates.iter().rfind(|command| command.is_put());
-        if let Some(&DrawCommand::Put { x, y, .. }) = last_put_command {
-            self.last_known_cursor_pos = Position { x, y };
+        let prev = &self.buffers[1 - self.current];
+        let curr = &self.buffers[self.current];
+        let updates = diff_buffers(prev, curr);
+        let last_put =
+            updates
+                .iter()
+                .rfind(|command| command.is_put())
+                .map(|command| match command {
+                    DrawCommand::Put { x, y, .. } => Position { x: *x, y: *y },
+                    DrawCommand::ClearToEnd { .. } => unreachable!(),
+                });
+        draw(&mut self.backend, updates.into_iter())?;
+        if let Some(pos) = last_put {
+            self.last_known_cursor_pos = pos;
         }
-        draw(&mut self.backend, updates.into_iter())
+        Ok(())
     }
 
     /// 更新 Terminal，使内部缓冲区与请求的区域一致。
@@ -361,14 +422,47 @@ where
     /// 渲染回调在被调用时应完整渲染整帧，包括与上一帧相比没有变化的部分。
     /// 这是因为每一帧都会与上一帧比较以确定变化的部分，且只有变化的部分会写入终端。
     /// 如果渲染函数没有完整渲染整帧，终端将无法保持一致状态。
+    /// 使用调用方已知的屏幕尺寸绘制单帧，跳过 `autoresize()` 冗余尺寸查询。
+    pub fn draw_with_screen_size<F>(
+        &mut self,
+        screen_size: Size,
+        render_callback: F,
+    ) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame),
+    {
+        self.try_draw_inner(Some(screen_size), |frame| {
+            render_callback(frame);
+            io::Result::Ok(())
+        })
+    }
+
     pub fn try_draw<F, E>(&mut self, render_callback: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame) -> Result<(), E>,
+        E: Into<io::Error>,
+    {
+        self.try_draw_inner(None, render_callback)
+    }
+
+    fn try_draw_inner<F, E>(
+        &mut self,
+        known_size: Option<Size>,
+        render_callback: F,
+    ) -> io::Result<()>
     where
         F: FnOnce(&mut Frame) -> Result<(), E>,
         E: Into<io::Error>,
     {
         // 自动调整尺寸——否则在缩小时会出现闪烁，在放大时窗口与终端之间
         // 可能出现不同步，从而越界。
-        self.autoresize()?;
+        if let Some(screen_size) = known_size {
+            if screen_size != self.last_known_screen_size {
+                self.resize(screen_size)?;
+            }
+        } else {
+            self.autoresize()?;
+        }
 
         let mut frame = self.get_frame();
 
@@ -384,17 +478,29 @@ where
         self.flush()?;
 
         match cursor_position {
-            None => self.hide_cursor()?,
+            None => {
+                if self.known_cursor_visible != Some(false) {
+                    self.hide_cursor()?;
+                }
+            }
             Some(position) => {
-                self.set_cursor_style(cursor_style)?;
-                self.show_cursor()?;
+                let style_code = cursor_style_code(cursor_style);
+                if self.last_cursor_style != Some(style_code) {
+                    self.set_cursor_style(cursor_style)?;
+                    self.last_cursor_style = Some(style_code);
+                }
+                if self.known_cursor_visible != Some(true) {
+                    self.show_cursor()?;
+                }
                 self.set_cursor_position(position)?;
             }
         }
 
         self.swap_buffers();
 
-        Backend::flush(&mut self.backend)?;
+        if !self.deferred_flush {
+            Backend::flush(&mut self.backend)?;
+        }
 
         Ok(())
     }
@@ -403,6 +509,7 @@ where
     pub fn hide_cursor(&mut self) -> io::Result<()> {
         self.backend.hide_cursor()?;
         self.hidden_cursor = true;
+        self.known_cursor_visible = Some(false);
         Ok(())
     }
 
@@ -410,11 +517,13 @@ where
     pub fn show_cursor(&mut self) -> io::Result<()> {
         self.backend.show_cursor()?;
         self.hidden_cursor = false;
+        self.known_cursor_visible = Some(true);
         Ok(())
     }
 
     /// 设置可见的终端光标样式。
     pub fn set_cursor_style(&mut self, style: SetCursorStyle) -> io::Result<()> {
+        self.last_cursor_style = Some(cursor_style_code(style));
         queue!(self.backend, style)
     }
 
@@ -468,10 +577,13 @@ where
         // 重置滚动区域和样式状态、光标归位、清屏、清除回滚缓冲区。
         // 该顺序与常见的 shell `clear && printf '\e[3J'` 行为一致。
         write!(self.backend, "\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H")?;
-        std::io::Write::flush(&mut self.backend)?;
+        if !self.deferred_flush {
+            std::io::Write::flush(&mut self.backend)?;
+        }
         self.last_known_cursor_pos = Position { x: 0, y: 0 };
         self.visible_history_rows = 0;
         self.previous_buffer_mut().reset();
+        self.reset_cursor_cache();
         Ok(())
     }
 
@@ -497,27 +609,33 @@ where
 use ratatui::buffer::Cell;
 
 #[derive(Debug, IsVariant)]
-enum DrawCommand {
-    Put { x: u16, y: u16, cell: Cell },
+enum DrawCommand<'a> {
+    Put { x: u16, y: u16, cell: &'a Cell },
     ClearToEnd { x: u16, y: u16, bg: Color },
 }
 
-fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
+fn diff_buffers<'a>(a: &Buffer, b: &'a Buffer) -> Vec<DrawCommand<'a>> {
+    if a.area.height == 0 || a.area.width == 0 || b.area.height == 0 || b.area.width == 0 {
+        return Vec::new();
+    }
     let previous_buffer = &a.content;
     let next_buffer = &b.content;
 
-    let mut updates = vec![];
+    let mut updates = Vec::new();
+    let row_width = a.area.width as usize;
     let mut last_nonblank_columns = vec![0; a.area.height as usize];
     for y in 0..a.area.height {
-        let row_start = y as usize * a.area.width as usize;
-        let row_end = row_start + a.area.width as usize;
-        let row = &next_buffer[row_start..row_end];
+        let row_start = y as usize * row_width;
+        let row_end = row_start + row_width;
+        let Some(row) = next_buffer.get(row_start..row_end) else {
+            break;
+        };
         let bg = row.last().map(|cell| cell.bg).unwrap_or(Color::Reset);
 
         // 扫描该行，找出最右侧仍需要关注的列：任何非空格字形、任何背景色与行尾
         // 背景色不同的单元格，或任何带修饰符的单元格。多宽度字形会把该区域延伸
-        // 到其完整的显示宽度。超过该点之后，行的其余部分可以用一次 ClearToEnd
-        // 清空，这比发出多个空格 Put 命令更高效。
+        // 到其完整的显示宽度。超过该点之后，仅当前一帧对应行尾不洁净时才用 ClearToEnd
+        // 清空，避免静止行每帧都重复发出清行转义序列。
         let mut last_nonblank_column = 0usize;
         let mut column = 0usize;
         while column < row.len() {
@@ -529,9 +647,35 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
             column += width.max(1); // 将零宽符号视为宽度 1
         }
 
-        if last_nonblank_column + 1 < row.len() {
-            let (x, y) = a.pos_of(row_start + last_nonblank_column + 1);
-            updates.push(DrawCommand::ClearToEnd { x, y, bg });
+        let clear_start = last_nonblank_column + 1;
+        if clear_start < row.len() {
+            let prev_tail_clean = previous_buffer
+                .get(row_start..row_end)
+                .is_some_and(|prev_row| {
+                    let tail_clean = prev_row[clear_start..].iter().all(|c| {
+                        !c.skip
+                            && c.symbol() == " "
+                            && c.bg == bg
+                            && c.modifier == Modifier::empty()
+                    });
+                    if !tail_clean {
+                        return false;
+                    }
+                    // 检查上一帧 clear_start 左侧是否有宽字符跨入尾部空白区
+                    let mut pcol = 0usize;
+                    while pcol < clear_start {
+                        let pw = display_width(prev_row[pcol].symbol());
+                        if pcol + pw > clear_start {
+                            return false;
+                        }
+                        pcol += pw.max(1);
+                    }
+                    true
+                });
+            if !prev_tail_clean {
+                let (x, y) = a.pos_of(row_start + clear_start);
+                updates.push(DrawCommand::ClearToEnd { x, y, bg });
+            }
         }
 
         last_nonblank_columns[y as usize] = last_nonblank_column as u16;
@@ -543,38 +687,43 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     //（被跳过的单元格本来就应该是空白），或因为逐单元格跳过：
     let mut to_skip: usize = 0;
     for (i, (current, previous)) in next_buffer.iter().zip(previous_buffer.iter()).enumerate() {
+        let cur_width = display_width(current.symbol());
         if !current.skip && (current != previous || invalidated > 0) && to_skip == 0 {
             let (x, y) = a.pos_of(i);
-            let row = i / a.area.width as usize;
+            let row = i / row_width;
             if x <= last_nonblank_columns[row] {
                 updates.push(DrawCommand::Put {
                     x,
                     y,
-                    cell: next_buffer[i].clone(),
+                    cell: current,
                 });
             }
         }
 
-        to_skip = display_width(current.symbol()).saturating_sub(1);
+        to_skip = cur_width.saturating_sub(1);
 
-        let affected_width = std::cmp::max(
-            display_width(current.symbol()),
-            display_width(previous.symbol()),
-        );
+        let prev_width = if current == previous {
+            cur_width
+        } else {
+            display_width(previous.symbol())
+        };
+        let affected_width = std::cmp::max(cur_width, prev_width);
         invalidated = std::cmp::max(affected_width, invalidated).saturating_sub(1);
     }
     updates
 }
 
-fn draw<I>(writer: &mut impl Write, commands: I) -> io::Result<()>
+fn draw<'a, I>(writer: &mut impl Write, commands: I) -> io::Result<()>
 where
-    I: Iterator<Item = DrawCommand>,
+    I: Iterator<Item = DrawCommand<'a>>,
 {
     let mut fg = Color::Reset;
     let mut bg = Color::Reset;
     let mut modifier = Modifier::empty();
     let mut last_pos: Option<Position> = None;
+    let mut wrote_any = false;
     for command in commands {
+        wrote_any = true;
         let (x, y) = match command {
             DrawCommand::Put { x, y, .. } => (x, y),
             DrawCommand::ClearToEnd { x, y, .. } => (x, y),
@@ -594,33 +743,55 @@ where
                     diff.queue(writer)?;
                     modifier = cell.modifier;
                 }
-                if cell.fg != fg || cell.bg != bg {
-                    queue!(
-                        writer,
-                        SetColors(Colors::new(cell.fg.into(), cell.bg.into()))
-                    )?;
-                    fg = cell.fg;
-                    bg = cell.bg;
+                match (cell.fg != fg, cell.bg != bg) {
+                    (true, true) => {
+                        queue!(
+                            writer,
+                            SetColors(Colors::new(cell.fg.into(), cell.bg.into()))
+                        )?;
+                        fg = cell.fg;
+                        bg = cell.bg;
+                    }
+                    (true, false) => {
+                        queue!(writer, SetForegroundColor(cell.fg.into()))?;
+                        fg = cell.fg;
+                    }
+                    (false, true) => {
+                        queue!(writer, SetBackgroundColor(cell.bg.into()))?;
+                        bg = cell.bg;
+                    }
+                    (false, false) => {}
                 }
 
                 queue!(writer, Print(cell.symbol()))?;
             }
             DrawCommand::ClearToEnd { bg: clear_bg, .. } => {
-                queue!(writer, SetAttribute(crossterm::style::Attribute::Reset))?;
-                modifier = Modifier::empty();
-                queue!(writer, SetBackgroundColor(clear_bg.into()))?;
-                bg = clear_bg;
+                if modifier != Modifier::empty() {
+                    queue!(writer, SetAttribute(crossterm::style::Attribute::Reset))?;
+                    modifier = Modifier::empty();
+                    fg = Color::Reset;
+                    bg = Color::Reset;
+                }
+                if bg != clear_bg {
+                    queue!(writer, SetBackgroundColor(clear_bg.into()))?;
+                    bg = clear_bg;
+                }
                 queue!(writer, Clear(crossterm::terminal::ClearType::UntilNewLine))?;
             }
         }
     }
 
-    queue!(
-        writer,
-        SetForegroundColor(crossterm::style::Color::Reset),
-        SetBackgroundColor(crossterm::style::Color::Reset),
-        SetAttribute(crossterm::style::Attribute::Reset),
-    )?;
+    if wrote_any {
+        if fg != Color::Reset {
+            queue!(writer, SetForegroundColor(crossterm::style::Color::Reset))?;
+        }
+        if bg != Color::Reset {
+            queue!(writer, SetBackgroundColor(crossterm::style::Color::Reset))?;
+        }
+        if modifier != Modifier::empty() {
+            queue!(writer, SetAttribute(crossterm::style::Attribute::Reset))?;
+        }
+    }
 
     Ok(())
 }

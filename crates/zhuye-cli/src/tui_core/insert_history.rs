@@ -12,10 +12,10 @@ use crate::tui_core::terminal_hyperlinks::HyperlinkLine;
 use crate::tui_core::terminal_hyperlinks::decorate_spans;
 use crate::tui_core::terminal_hyperlinks::plain_hyperlink_lines;
 use crate::tui_core::terminal_hyperlinks::remap_wrapped_line;
+use crate::tui_core::wrapping::LineUrlKind;
 use crate::tui_core::wrapping::RtOptions;
 use crate::tui_core::wrapping::adaptive_wrap_line;
-use crate::tui_core::wrapping::line_contains_url_like;
-use crate::tui_core::wrapping::line_has_mixed_url_and_non_url_tokens;
+use crate::tui_core::wrapping::classify_line_url;
 use crossterm::Command;
 use crossterm::cursor::MoveDown;
 use crossterm::cursor::MoveTo;
@@ -36,6 +36,7 @@ use ratatui::layout::Size;
 use ratatui::prelude::Backend;
 use ratatui::style::Color;
 use ratatui::style::Modifier;
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::text::Span;
 
@@ -109,7 +110,12 @@ pub(crate) fn insert_history_hyperlink_lines_with_mode_and_wrap_policy<B>(
 where
     B: Backend + Write,
 {
-    let screen_size = terminal.backend().size().unwrap_or(Size::new(0, 0));
+    let screen_size = if terminal.is_deferred_flush() && terminal.last_known_screen_size.height > 0
+    {
+        terminal.last_known_screen_size
+    } else {
+        terminal.backend().size().unwrap_or(Size::new(0, 0))
+    };
 
     let mut area = terminal.viewport_area;
     let mut should_update_area = false;
@@ -130,8 +136,7 @@ where
         let line_wrapped = match wrap_policy {
             HistoryLineWrapPolicy::Terminal => vec![line.clone()],
             HistoryLineWrapPolicy::PreWrap
-                if line_contains_url_like(&line.line)
-                    && !line_has_mixed_url_and_non_url_tokens(&line.line) =>
+                if classify_line_url(&line.line) == LineUrlKind::PureUrl =>
             {
                 vec![line.clone()]
             }
@@ -153,7 +158,8 @@ where
             .sum::<usize>();
         wrapped.extend(line_wrapped);
     }
-    let wrapped_lines = wrapped_rows as u16;
+    let wrapped_lines = u16::try_from(wrapped_rows).unwrap_or(u16::MAX);
+    let deferred_flush = terminal.is_deferred_flush();
     match mode {
         InsertHistoryMode::ZellijRaw => {
             // 现有视口会在同一次绘制过程中立即被替换。在终端滚动将
@@ -236,11 +242,11 @@ where
 
             queue!(writer, ResetScrollRegion)?;
             queue!(writer, MoveTo(last_cursor_pos.x, last_cursor_pos.y))?;
-            // 立即刷新，使滚动区域操作在下一次 draw() 调用前生效。
-            // 否则已排队的字节可能与 draw() 的缓冲区差分输出交错，导致
-            // 多行历史相互覆盖。
-            use std::io::Write;
-            Write::flush(writer)?;
+            // 若外层处于同步帧延迟刷新模式，则由帧尾统一 flush；否则立即刷新保证序位。
+            if !deferred_flush {
+                use std::io::Write;
+                Write::flush(writer)?;
+            }
         }
     }
 
@@ -308,7 +314,10 @@ fn write_history_line<W: Write>(
         ))
     )?;
     queue!(writer, Clear(ClearType::UntilNewLine))?;
-    // 将行级样式合并进每个 span，使 ANSI 颜色能反映行样式（如带绿色前景色的引用块）。
+    if line.hyperlinks.is_empty() {
+        return write_spans(writer, line.line.spans.iter(), line.line.style);
+    }
+    // 仅存在行内超链接时才构建合并行并写入 OSC 8 装饰 span。
     let merged_spans: Vec<Span> = line
         .line
         .spans
@@ -323,7 +332,7 @@ fn write_history_line<W: Write>(
         hyperlinks: line.hyperlinks.clone(),
     };
     let decorated = decorate_spans(&merged_line);
-    write_spans(writer, decorated.iter())
+    write_spans(writer, decorated.iter(), Style::default())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -476,17 +485,23 @@ impl ModifierDiff {
     }
 }
 
-fn write_spans<'a, I>(mut writer: &mut impl Write, content: I) -> io::Result<()>
+fn write_spans<'a, I>(mut writer: &mut impl Write, content: I, base_style: Style) -> io::Result<()>
 where
     I: IntoIterator<Item = &'a Span<'a>>,
 {
+    let has_base = base_style != Style::default();
     let mut fg = Color::Reset;
     let mut bg = Color::Reset;
     let mut last_modifier = Modifier::empty();
     for span in content {
+        let style = if has_base {
+            span.style.patch(base_style)
+        } else {
+            span.style
+        };
         let mut modifier = Modifier::empty();
-        modifier.insert(span.style.add_modifier);
-        modifier.remove(span.style.sub_modifier);
+        modifier.insert(style.add_modifier);
+        modifier.remove(style.sub_modifier);
         if modifier != last_modifier {
             let diff = ModifierDiff {
                 from: last_modifier,
@@ -495,8 +510,8 @@ where
             diff.queue(&mut writer)?;
             last_modifier = modifier;
         }
-        let next_fg = span.style.fg.unwrap_or(Color::Reset);
-        let next_bg = span.style.bg.unwrap_or(Color::Reset);
+        let next_fg = style.fg.unwrap_or(Color::Reset);
+        let next_bg = style.bg.unwrap_or(Color::Reset);
         if next_fg != fg || next_bg != bg {
             queue!(
                 writer,
@@ -506,7 +521,7 @@ where
             bg = next_bg;
         }
 
-        queue!(writer, Print(span.content.clone()))?;
+        queue!(writer, Print(span.content.as_ref()))?;
     }
 
     queue!(

@@ -98,11 +98,7 @@ impl RowBuilder {
         }
         let to_commit = display_count - max_keep;
         let commit_count = to_commit.min(self.rows.len());
-        let mut drained = Vec::with_capacity(commit_count);
-        for _ in 0..commit_count {
-            drained.push(self.rows.remove(0));
-        }
-        drained
+        self.rows.drain(..commit_count).collect()
     }
 
     fn flush_current_line(&mut self, explicit_break: bool) {
@@ -132,23 +128,20 @@ impl RowBuilder {
     }
 
     fn wrap_current_line(&mut self) {
-        // 当 current_line 超出宽度时，截取前缀。
-        loop {
-            if self.current_line.is_empty() {
-                break;
-            }
-            let (prefix, suffix, taken) =
-                take_prefix_by_width(&self.current_line, self.target_width);
+        // 使用字节游标步进分割超宽长行，循环结束一次性 `drain(..consumed)` 避免 O(K²) 尾部重建。
+        let mut consumed = 0usize;
+        while consumed < self.current_line.len() {
+            let rest = &self.current_line[consumed..];
+            let (prefix, suffix, taken) = take_prefix_by_width(rest, self.target_width);
             if taken == 0 {
                 // 避免在异常输入上陷入无限循环；取一个标量值后继续。
-                if let Some((i, ch)) = self.current_line.char_indices().next() {
+                if let Some((i, ch)) = rest.char_indices().next() {
                     let len = i + ch.len_utf8();
-                    let p = self.current_line[..len].to_string();
                     self.rows.push(Row {
-                        text: p,
+                        text: rest[..len].to_string(),
                         explicit_break: false,
                     });
-                    self.current_line = self.current_line[len..].to_string();
+                    consumed += len;
                     continue;
                 }
                 break;
@@ -156,14 +149,16 @@ impl RowBuilder {
             if suffix.is_empty() {
                 // 完全适应；保留在缓冲区中（暂不推送），以便稍后追加更多内容。
                 break;
-            } else {
-                // 将换行后的前缀作为非显式行输出，继续处理剩余部分。
-                self.rows.push(Row {
-                    text: prefix,
-                    explicit_break: false,
-                });
-                self.current_line = suffix.to_string();
             }
+            let prefix_len = prefix.len();
+            self.rows.push(Row {
+                text: prefix,
+                explicit_break: false,
+            });
+            consumed += prefix_len;
+        }
+        if consumed > 0 {
+            self.current_line.drain(..consumed);
         }
     }
 }

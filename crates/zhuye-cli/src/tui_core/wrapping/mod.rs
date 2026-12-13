@@ -191,28 +191,62 @@ fn map_owned_wrapped_line_to_range(
     start..end
 }
 
+/// 单行 URL 成分分类（单遍扫描，避免重复拼接与重复分词）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineUrlKind {
+    NoUrl,
+    PureUrl,
+    Mixed,
+}
+
+/// 按单个借用或按需拼接后的文本切分 Token，单遍判别 `Line` 中的 URL 组合形态。
+pub(crate) fn classify_line_url(line: &Line<'_>) -> LineUrlKind {
+    let joined: Cow<'_, str> = match line.spans.as_slice() {
+        [] => return LineUrlKind::NoUrl,
+        [only] => Cow::Borrowed(only.content.as_ref()),
+        spans => {
+            let total_len = spans.iter().map(|s| s.content.len()).sum();
+            let mut buf = String::with_capacity(total_len);
+            for span in spans {
+                buf.push_str(span.content.as_ref());
+            }
+            Cow::Owned(buf)
+        }
+    };
+    classify_text_url(&joined)
+}
+
+#[inline]
+fn classify_text_url(text: &str) -> LineUrlKind {
+    let mut saw_url = false;
+    let mut saw_non_url = false;
+    for raw_token in text.split_ascii_whitespace() {
+        if is_url_like_token(raw_token) {
+            saw_url = true;
+        } else if is_substantive_non_url_token(raw_token) {
+            saw_non_url = true;
+        }
+        if saw_url && saw_non_url {
+            return LineUrlKind::Mixed;
+        }
+    }
+    if saw_url {
+        LineUrlKind::PureUrl
+    } else {
+        LineUrlKind::NoUrl
+    }
+}
+
 /// 如果 `line` 中任何空白分隔的标记看起来像 URL，则返回 `true`。
-///
-/// 连接所有 span 内容并委托给 [`text_contains_url_like`]。
 pub(crate) fn line_contains_url_like(line: &Line<'_>) -> bool {
-    let text: String = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-    text_contains_url_like(&text)
+    classify_line_url(line) != LineUrlKind::NoUrl
 }
 
 /// 如果 `line` 包含 URL 类标记和至少一个实质性的非 URL 标记，则返回 `true`。
 ///
 /// 装饰性标记令牌（例如列表前缀 `-`、`1.`、`|`、`│`）在此检查的非 URL 侧被忽略。
 pub(crate) fn line_has_mixed_url_and_non_url_tokens(line: &Line<'_>) -> bool {
-    let text: String = line
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-    text_has_mixed_url_and_non_url_tokens(&text)
+    classify_line_url(line) == LineUrlKind::Mixed
 }
 
 /// 如果 `text` 中任何空白分隔的标记看起来像 URL，则返回 `true`。

@@ -11,6 +11,11 @@ impl PlainHistoryCell {
     pub(crate) fn new(lines: Vec<Line<'static>>) -> Self {
         Self { lines }
     }
+
+    /// 消费自身并直接取出已构好的行向量，避免 `display_lines` 二次整段克隆。
+    pub(crate) fn into_lines(self) -> Vec<Line<'static>> {
+        self.lines
+    }
 }
 
 impl HistoryCell for PlainHistoryCell {

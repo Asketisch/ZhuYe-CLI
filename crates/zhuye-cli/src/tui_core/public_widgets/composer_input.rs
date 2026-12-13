@@ -4,9 +4,11 @@
 //! composer 行为：多行输入、粘贴启发式检测、Enter 提交以及 Shift+Enter 换行。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use parking_lot::Mutex;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use crate::tui_core::app_event::AppEvent;
 use crate::tui_core::app_event_sender::AppEventSender;
@@ -291,7 +293,6 @@ impl ComposerInput {
         let Some(search) = self.search.as_mut() else {
             return false;
         };
-        let entries = self.history.entries().to_vec();
 
         // 取消:还原草稿。
         if key.code == KeyCode::Esc || (ctrl && matches!(key.code, KeyCode::Char('c' | 'C'))) {
@@ -302,10 +303,8 @@ impl ComposerInput {
         }
         // 接受当前匹配。
         if key.code == KeyCode::Enter && key.modifiers == KeyModifiers::NONE {
-            let accepted = match search.match_idx {
-                Some(i) => entries.get(i).cloned(),
-                None => None,
-            };
+            let entries = self.history.entries();
+            let accepted = search.match_idx.and_then(|i| entries.get(i)).cloned();
             self.search = None;
             if let Some(text) = accepted {
                 self.set_text(&text);
@@ -314,13 +313,13 @@ impl ComposerInput {
         }
         // 更旧 / 更新。
         if is_ctrl_r || key.code == KeyCode::Up {
-            if let SearchStep::Matched(t) = search.older(&entries) {
+            if let SearchStep::Matched(t) = search.older(self.history.entries()) {
                 self.set_text(&t);
             }
             return true;
         }
         if is_ctrl_s || key.code == KeyCode::Down {
-            if let SearchStep::Matched(t) = search.newer(&entries) {
+            if let SearchStep::Matched(t) = search.newer(self.history.entries()) {
                 self.set_text(&t);
             }
             return true;
@@ -328,13 +327,13 @@ impl ComposerInput {
         // query 编辑。
         match key.code {
             KeyCode::Char(c) if !ctrl => {
-                if let SearchStep::Matched(t) = search.push_char(c, &entries) {
+                if let SearchStep::Matched(t) = search.push_char(c, self.history.entries()) {
                     self.set_text(&t);
                 }
                 true
             }
             KeyCode::Backspace if !ctrl => {
-                if let SearchStep::Matched(t) = search.pop_char(&entries) {
+                if let SearchStep::Matched(t) = search.pop_char(self.history.entries()) {
                     self.set_text(&t);
                 }
                 true
@@ -532,7 +531,86 @@ impl ComposerInput {
     }
 }
 
-/// 遵循 .gitignore 的模糊文件搜索。返回按分数排序的最多 50 条匹配结果。
+struct IndexedFileEntry {
+    rel_path: std::path::PathBuf,
+    filename_lower: String,
+    rel_lower: String,
+}
+
+struct CachedFileIndex {
+    cwd: std::path::PathBuf,
+    built_at: Instant,
+    entries: std::sync::Arc<Vec<IndexedFileEntry>>,
+}
+
+const FILE_INDEX_TTL: Duration = Duration::from_secs(3);
+const MAX_INDEXED_FILES: usize = 10_000;
+static FILE_INDEX_CACHE: LazyLock<Mutex<Option<CachedFileIndex>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn should_descend_dir_entry(entry: &ignore::DirEntry) -> bool {
+    let Some(ft) = entry.file_type() else {
+        return true;
+    };
+    if !ft.is_dir() {
+        return true;
+    }
+    let name = entry.file_name().to_string_lossy();
+    !matches!(
+        name.as_ref(),
+        "target" | "node_modules" | ".git" | ".venv" | "dist" | "build" | "__pycache__"
+    )
+}
+
+fn load_or_refresh_file_index(cwd: &std::path::Path) -> std::sync::Arc<Vec<IndexedFileEntry>> {
+    {
+        let cache = FILE_INDEX_CACHE.lock();
+        if let Some(cached) = cache.as_ref()
+            && cached.cwd == cwd
+            && cached.built_at.elapsed() < FILE_INDEX_TTL
+        {
+            return std::sync::Arc::clone(&cached.entries);
+        }
+    }
+
+    let mut entries: Vec<IndexedFileEntry> = Vec::with_capacity(256);
+    let walker = ignore::WalkBuilder::new(cwd)
+        .hidden(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .filter_entry(should_descend_dir_entry)
+        .build();
+    for entry in walker.flatten() {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let rel = path.strip_prefix(cwd).unwrap_or(path);
+        let rel_str = rel.to_string_lossy();
+        let filename_lower = rel
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| rel_str.to_lowercase());
+        entries.push(IndexedFileEntry {
+            rel_path: rel.to_path_buf(),
+            filename_lower,
+            rel_lower: rel_str.to_lowercase(),
+        });
+        if entries.len() >= MAX_INDEXED_FILES {
+            break;
+        }
+    }
+
+    let shared = std::sync::Arc::new(entries);
+    *FILE_INDEX_CACHE.lock() = Some(CachedFileIndex {
+        cwd: cwd.to_path_buf(),
+        built_at: Instant::now(),
+        entries: std::sync::Arc::clone(&shared),
+    });
+    shared
+}
+
+/// 遵循 .gitignore 的模糊文件搜索（目录级剪枝 + 3s 短时缓存）。返回按分数排序的最多 50 条匹配结果。
 /// 用于填充 stable TUI 路径中的 @ 提及（mention）弹窗。
 fn file_search(query: &str) -> Vec<crate::crate_stubs::file_search::FileMatch> {
     use crate::crate_stubs::file_search::{FileMatch, MatchType};
@@ -545,40 +623,17 @@ fn file_search(query: &str) -> Vec<crate::crate_stubs::file_search::FileMatch> {
     let query_lower = query.to_lowercase();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut results: Vec<(PathBuf, i32)> = Vec::new();
-    let walker = ignore::WalkBuilder::new(&cwd)
-        .hidden(true)
-        .git_ignore(true)
-        .git_exclude(true)
-        .build();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let rel = path.strip_prefix(&cwd).unwrap_or(path);
-        let rel_str = rel.to_string_lossy();
-        // 跳过常见的大目录/二进制目录
-        if rel_str.starts_with("target/")
-            || rel_str.starts_with("node_modules/")
-            || rel_str.starts_with(".git/")
-        {
-            continue;
-        }
-        let filename = rel
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| rel_str.to_string());
-        let filename_lower = filename.to_lowercase();
-        let rel_lower = rel_str.to_lowercase();
-        let score = fuzzy_match(&filename_lower, &query_lower)
+    let index = load_or_refresh_file_index(&cwd);
+    for entry in index.iter() {
+        let score = fuzzy_match(&entry.filename_lower, &query_lower)
             .map(|(_, s)| s)
-            .max(fuzzy_match(&rel_lower, &query_lower).map(|(_, s)| s))
+            .max(fuzzy_match(&entry.rel_lower, &query_lower).map(|(_, s)| s))
             .unwrap_or(0);
         if score > 0 {
-            results.push((rel.to_path_buf(), score));
-        }
-        if results.len() >= 200 {
-            break;
+            results.push((entry.rel_path.clone(), score));
+            if results.len() >= 200 {
+                break;
+            }
         }
     }
     results.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
