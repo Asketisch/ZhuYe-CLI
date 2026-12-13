@@ -72,6 +72,11 @@ in the `MATRIX` of `tests/functional/test_slash.py`, otherwise
 | Docs / comments only | No tests needed; self-check that links and commands still work |
 | Before a release | `make release-check` (see [release.md](release.en.md)) |
 
+The CI `test` job runs the compile surface with `cargo nextest --profile ci`
+(each test in its own process, plus up to 2 retries for **purely timing-sensitive**
+flaky tests; a test that still fails is reported as failed — retries never hide a
+real defect). Reproduce that locally with `cargo nextest run --profile ci`.
+
 ## 5. Offline and Live Testing
 
 - Full offline run: `./tests/run_all.sh` (capability coverage + Rust compile

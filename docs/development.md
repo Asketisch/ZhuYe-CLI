@@ -67,6 +67,10 @@ make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(�
 | 仅文档 / 注释 | 无需跑测试,自查链接与命令是否仍有效 |
 | 发版前 | `make release-check`(见 [release.md](release.md)) |
 
+CI 的 `test` job 用 `cargo nextest --profile ci` 跑编译面(每用例独立进程,
+并对**纯时序敏感**的 flaky 用例做最多 2 次重试;重试仍失败即判红,不掩盖
+真实缺陷)。本地复现该口径用 `cargo nextest run --profile ci`。
+
 ## 5. 离线与 live 测试
 
 - 离线全量:`./tests/run_all.sh`(能力覆盖层 + Rust 编译面 + 覆盖自审),

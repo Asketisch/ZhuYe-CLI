@@ -38,6 +38,22 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 缺 pytest / pyte 时能力覆盖层判基础设施错误,首次运行需
 `pip install pytest pyte`(Node 不需要)。
 
+### CI 编译面用 nextest(带失败重试)
+
+CI 的 `test` job 用 `cargo nextest run --profile ci --workspace --locked --all-targets`
+(不用 `cargo test`),配置见根 `.config/nextest.toml` 的 `[profile.ci]`:
+
+- **每用例独立进程** —— 消除同二进制内用例间的状态污染;
+- **`retries = 2` + `final-status = "pass"`** —— 失败重试两次(共最多 3 次尝试),
+  重试通过即视为通过。这是 submodule 侧**纯时序敏感** flaky 用例的兜底手段
+  (submodule 是只读消费边界,不能在其内改;已知案例见 COVERAGE.md 的
+  D12 / D13 / D19 / D23)。**恒定失败的用例三次全红仍判红**,重试只兜时序抖动,
+  不掩盖真实缺陷;
+- nextest 不跑 doctest,CI 另有一条 `cargo test --workspace --locked --doc`。
+
+本地复现 CI 口径用 `cargo nextest run --profile ci`(需已安装 cargo-nextest,
+`make test-fast` 亦基于 nextest)。
+
 ## 组字母全表(`functional/`)
 
 | 组 | 文件 | 面 |

@@ -58,6 +58,16 @@
 3. **`background_tasks: Arc<parking_lot::Mutex<JoinSet<()>>>`** 在主循环 spawn / abort,abort 时机与
    轮次中断语义绑定 —— 改动必须跑 W 组(中断 / 容错)用例；非阻塞型内部状态锁统一使用 `parking_lot::Mutex`/`RwLock`（零中毒恐慌）。
    另：`run_async` 采用脏标志驱动（空闲心跳 tick 不重绘）与 16ms 流式合批窗口，经 `TerminalGuard::sync_frame` 与 `draw_with_screen_size` 合并整帧 ANSI 为单次 `write()` 系统调用；全覆盖 panic hook 在 `panic = "abort"` 下仍会通过原样原子状态复位 raw mode、备屏、鼠标追踪与光标。
+   **panic 恢复序列必须手写 ANSI，不得走 `crossterm::queue!`**：crossterm 在 Windows 上对
+   `LeaveAlternateScreen` / `DisableMouseCapture` / `Show` 走 WinAPI 分支，其中
+   `DisableMouseCapture` 先读回「原始控制台模式」——该值只在 `EnableMouseCapture`
+   被调用过时才初始化；恢复路径常发生在「鼠标捕获从未启用」场景，crossterm 直接
+   返回 `Initial console modes not set`，`?` 向上传播后**整条恢复序列写不出去**
+   （终端停在 raw mode / 备屏残态）。故 `write_panic_restore_sequences` 直接写
+   ANSI 字节（备屏 `?1049l` / 鼠标 `?1006l ?1015l ?1003l ?1002l ?1000l` /
+   粘贴 `?2004l` / 光标 `?25h` / 滚动区 `?r`），语义是「尽力复位」：
+   任一条失败都不中断其余复位动作。改这里必须同步 `term/terminal.rs` 的
+   `screen_reader_flag_tests` 回归单测（COVERAGE.md D24）。
 4. **已清除 legacy 双通道**:原 `history_render::dispatch_slash` 白名单通道已并入 `crate::slash` 与 `execute_slash`;主 TUI 与插件 `$ARGUMENTS` 展开共走 composer 解析结果。
 5. **embed 模式**另有一条内嵌分发 `tui_core/chatwidget/slash_dispatch.rs`,
    契约归 [tui_core 篇](../tui_core/AGENTS.md)。
