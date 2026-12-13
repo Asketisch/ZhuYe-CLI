@@ -20,10 +20,23 @@ use crate::tui_core::terminal_palette;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::style::{Color as CrosstermColor, query_background_color, query_foreground_color};
 use ratatui::backend::CrosstermBackend;
-use std::io::{self, IsTerminal, Stdout};
+use std::io::{self, BufWriter, IsTerminal, Read, Stdout, Write};
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-pub type Backend = CrosstermBackend<Stdout>;
+pub type Backend = CrosstermBackend<BufWriter<Stdout>>;
 pub type Terminal = ZhuyeTerminal<Backend>;
+
+/// Kitty PNG 内联负载上限（4 MiB）。
+const MAX_KITTY_PNG_BYTES: usize = 4 * 1024 * 1024;
+
+/// 终端全局运行状态（供全场景 panic hook 在 `panic = "abort"` 下亦能安全恢复终端）。
+static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ALT_SCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK_ONCE: Once = Once::new();
+/// `[tui].screen_reader` 配置缓存：0=未初始化，1=false，2=true。
+static SCREEN_READER_CFG_CACHE: AtomicU8 = AtomicU8::new(0);
 
 pub struct TerminalGuard {
     terminal: Terminal,
@@ -46,26 +59,51 @@ impl TerminalGuard {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             anyhow::bail!("stdin/stdout is not a terminal (Device not configured)");
         }
+        // 安装全场景终端恢复 panic hook（在 raw mode 之前安装，且只安装一次）。
+        install_terminal_panic_hook();
         crossterm::terminal::enable_raw_mode()?;
-        let mut stdout = io::stdout();
+
+        // 启动中间步骤失败时的兜底回滚守卫，避免 raw mode / 粘贴捕获泄漏。
+        struct EnterRollback {
+            armed: bool,
+            mouse: bool,
+        }
+        impl Drop for EnterRollback {
+            fn drop(&mut self) {
+                if self.armed {
+                    TERMINAL_ACTIVE.store(false, Ordering::Release);
+                    MOUSE_ACTIVE.store(false, Ordering::Release);
+                    let mut out = io::BufWriter::new(io::stdout());
+                    let _ = write_panic_restore_sequences(&mut out, false, self.mouse);
+                    let _ = out.flush();
+                    let _ = crossterm::terminal::disable_raw_mode();
+                }
+            }
+        }
+
+        let mouse = mouse_capture_enabled();
+        let mut rollback = EnterRollback { armed: true, mouse };
+        TERMINAL_ACTIVE.store(true, Ordering::Release);
+        MOUSE_ACTIVE.store(mouse, Ordering::Release);
+        ALT_SCREEN_ACTIVE.store(false, Ordering::Release);
+
+        let mut buf_stdout = BufWriter::with_capacity(64 * 1024, io::stdout());
         // 主屏 + bracketed paste；不启 alternate scroll（与 ZhuYe 主界面一致）。
-        crossterm::execute!(stdout, crossterm::event::EnableBracketedPaste)?;
+        crossterm::queue!(buf_stdout, crossterm::event::EnableBracketedPaste)?;
 
         // F49:鼠标捕获是 opt-in（默认关,防止改变现有用户的滚轮行为）。
-        // 开启后滚轮事件以 Event::Mouse 到达,tui/mod.rs 的 handle_event
-        // 负责把它转成翻页/审批点击。
-        let mouse = mouse_capture_enabled();
         if mouse {
-            crossterm::execute!(stdout, crossterm::event::EnableMouseCapture)?;
-            install_mouse_panic_hook();
+            crossterm::queue!(buf_stdout, crossterm::event::EnableMouseCapture)?;
         }
+        buf_stdout.flush()?;
 
         // 启动时探测默认前景/背景色，供 user_message_style / TextArea 可见性使用。
         probe_and_cache_default_colors();
 
-        let terminal = Terminal::with_options(CrosstermBackend::new(stdout))?;
+        let terminal = Terminal::with_options(CrosstermBackend::new(buf_stdout))?;
         // 预热 palette 缓存（若 probe 已写入则直接命中）。
         let _ = terminal_palette::default_colors();
+        rollback.armed = false;
         let mut guard = Self {
             terminal,
             alt_screen: false,
@@ -79,6 +117,30 @@ impl TerminalGuard {
         Ok(guard)
     }
 
+    /// 在同步更新块（CSI ?2026h / ?2026l）与统一缓冲刷新下执行单帧绘制，
+    /// 把整帧所有终端指令合并为一次底层 `write()` 系统调用。
+    pub fn sync_frame<T>(
+        &mut self,
+        f: impl FnOnce(&mut Terminal) -> io::Result<T>,
+    ) -> io::Result<T> {
+        crossterm::queue!(
+            self.terminal.backend_mut(),
+            crossterm::terminal::BeginSynchronizedUpdate
+        )?;
+        self.terminal.set_deferred_flush(true);
+        let res = f(&mut self.terminal);
+        self.terminal.set_deferred_flush(false);
+        let end_res = crossterm::queue!(
+            self.terminal.backend_mut(),
+            crossterm::terminal::EndSynchronizedUpdate
+        );
+        let flush_res = self.terminal.backend_mut().flush();
+        let val = res?;
+        end_res?;
+        flush_res?;
+        Ok(val)
+    }
+
     pub fn terminal(&mut self) -> &mut Terminal {
         &mut self.terminal
     }
@@ -88,13 +150,16 @@ impl TerminalGuard {
         if self.alt_screen {
             return Ok(());
         }
-        crossterm::execute!(
+        crossterm::queue!(
             self.terminal.backend_mut(),
             crossterm::terminal::EnterAlternateScreen,
         )?;
         // Overlay 内滚轮 → 方向键，供 pager 消费。
-        let _ = write_osc(self.terminal.backend_mut(), "\x1b[?1007h");
+        self.terminal.backend_mut().write_all(b"\x1b[?1007h")?;
+        self.terminal.backend_mut().flush()?;
         self.alt_screen = true;
+        ALT_SCREEN_ACTIVE.store(true, Ordering::Release);
+        self.terminal.reset_cursor_cache();
         let size = self.terminal.size()?;
         self.terminal
             .set_viewport_area(ratatui::layout::Rect::new(0, 0, size.width, size.height));
@@ -108,12 +173,15 @@ impl TerminalGuard {
         if !self.alt_screen {
             return Ok(());
         }
-        let _ = write_osc(self.terminal.backend_mut(), "\x1b[?1007l");
-        crossterm::execute!(
+        self.terminal.backend_mut().write_all(b"\x1b[?1007l")?;
+        crossterm::queue!(
             self.terminal.backend_mut(),
             crossterm::terminal::LeaveAlternateScreen,
         )?;
+        self.terminal.backend_mut().flush()?;
         self.alt_screen = false;
+        ALT_SCREEN_ACTIVE.store(false, Ordering::Release);
+        self.terminal.reset_cursor_cache();
         Ok(())
     }
 
@@ -152,23 +220,36 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        TERMINAL_ACTIVE.store(false, Ordering::Release);
+        MOUSE_ACTIVE.store(false, Ordering::Release);
         // 退出时始终真正离开备用屏（全屏模式也恢复主屏，避免终端残留）。
         let _ = self.leave_alt_screen_inner();
         let _ = self.terminal.show_cursor();
-        // F49:只在本会话确实启用过鼠标捕获时才发恢复序列(幂等,但少写
-        // 无意义转义)。panic 路径另有 install_mouse_panic_hook 兜底。
+        // F49:只在本会话确实启用过鼠标捕获时才发恢复序列。
         if self.mouse {
-            let _ = crossterm::execute!(
+            let _ = crossterm::queue!(
                 self.terminal.backend_mut(),
                 crossterm::event::DisableMouseCapture,
             );
         }
-        let _ = crossterm::execute!(
+        let _ = crossterm::queue!(
             self.terminal.backend_mut(),
             crossterm::event::DisableBracketedPaste,
         );
+        let _ = self.terminal.backend_mut().flush();
         let _ = crossterm::terminal::disable_raw_mode();
     }
+}
+
+/// 读 `~/.zhuye/config.toml` 中 `[tui].<key>` 布尔项。
+fn read_tui_bool_config(key: &str) -> Option<bool> {
+    let path = zhuye_config::default_config_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    value
+        .get("tui")
+        .and_then(|tui| tui.get(key))
+        .and_then(|m| m.as_bool())
 }
 
 /// F49:鼠标捕获是否启用（默认关 —— 硬要求,防止改变现有用户的滚轮行为）。
@@ -177,14 +258,12 @@ impl Drop for TerminalGuard {
 /// 1. 环境变量 `ZHUYE_TUI_MOUSE`：`1`/`true` 强制开，`0`/`false` 强制关；
 /// 2. 配置 `~/.zhuye/config.toml` 的 `[tui] mouse = true`；
 /// 3. 缺省关。
-///
-/// 引擎 schema（zhuye-config `ZhuyeConfig`）还没有 `[tui]` 段 —— serde 忽略
-/// 未知键,所以用户写了该段不会破坏加载;TUI 侧直接读原始 TOML 消费,等引擎
-/// schema 收编该段后可平滑迁移。
 pub fn mouse_capture_enabled() -> bool {
     let env = std::env::var("ZHUYE_TUI_MOUSE").ok();
-    let cfg = config_tui_mouse();
-    resolve_mouse_flag(env.as_deref(), cfg)
+    if let Some(trimmed) = env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_mouse_flag(Some(trimmed), None);
+    }
+    resolve_mouse_flag(None, read_tui_bool_config("mouse"))
 }
 
 /// 纯函数版开关解析（供单测）。
@@ -198,60 +277,70 @@ fn resolve_mouse_flag(env: Option<&str>, cfg_mouse: Option<bool>) -> bool {
     }
 }
 
-/// 读 `~/.zhuye/config.toml` 原始 TOML 里的 `[tui] mouse` 布尔值。
-///
-/// 读失败 / 未配置 / 类型不对 → `None`（调用方按缺省关处理）。文件不存在是
-/// 常态（首次运行）,静默返回 None,不产生任何告警。
-fn config_tui_mouse() -> Option<bool> {
-    let path = zhuye_config::default_config_path()?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("tui")
-        .and_then(|tui| tui.get("mouse"))
-        .and_then(|m| m.as_bool())
+/// 写入终端安全恢复序列（备屏 + 鼠标 + 同步更新 + 粘贴括号 + 滚动区 + 光标）。
+pub(crate) fn write_panic_restore_sequences(
+    w: &mut impl Write,
+    alt_screen: bool,
+    mouse: bool,
+) -> io::Result<()> {
+    // 终止同步更新块，防止 panic 发生在 sync_frame 中途导致终端冻结输出。
+    w.write_all(b"\x1b[?2026l")?;
+    if alt_screen {
+        w.write_all(b"\x1b[?1007l")?;
+        crossterm::queue!(w, crossterm::terminal::LeaveAlternateScreen)?;
+    }
+    if mouse {
+        crossterm::queue!(w, crossterm::event::DisableMouseCapture)?;
+    }
+    crossterm::queue!(
+        w,
+        crossterm::event::DisableBracketedPaste,
+        crossterm::cursor::Show,
+    )?;
+    w.write_all(b"\x1b[r")?;
+    Ok(())
 }
 
-/// F49:安装 panic hook,崩溃路径也恢复终端（禁用鼠标捕获 + 显示光标）。
-///
-/// 链式调用先前 hook：先恢复终端,再把 panic 信息交给原有处理（标准错误
-/// 输出 / Sentry 等既有行为不被吞掉）。多次进入 TUI 时重复安装也无害 ——
-/// 每次都把"当前 hook"包进新 hook,形成链,恢复序列幂等。
-fn install_mouse_panic_hook() {
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = crossterm::execute!(
-            io::stdout(),
-            crossterm::event::DisableMouseCapture,
-            crossterm::cursor::Show
-        );
-        prev(info);
-    }));
+/// 安装全场景终端恢复 panic hook（全进程只安装一次；即使启用 `panic = "abort"`
+/// 也能在进程终止前将终端恢复到正常行模式，不留下 raw mode / alt-screen 残态）。
+fn install_terminal_panic_hook() {
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if TERMINAL_ACTIVE.load(Ordering::Acquire) {
+                let alt = ALT_SCREEN_ACTIVE.load(Ordering::Acquire);
+                let mouse = MOUSE_ACTIVE.load(Ordering::Acquire);
+                let mut out = io::BufWriter::new(io::stdout());
+                let _ = write_panic_restore_sequences(&mut out, alt, mouse);
+                let _ = out.flush();
+                let _ = crossterm::terminal::disable_raw_mode();
+            }
+            prev(info);
+        }));
+    });
 }
 
 /// 写入 OSC 序列(如 `ESC]0;titleBEL`)。
-fn write_osc(w: &mut impl io::Write, seq: &str) -> io::Result<()> {
+fn write_osc(w: &mut impl Write, seq: &str) -> io::Result<()> {
     w.write_all(seq.as_bytes())?;
     w.flush()
 }
 
 /// 设置终端标题(OSC 0 `ESC]0;titleBEL`)。
 ///
-/// 对齐老 TUI `terminal_title.rs` 的行为:对特殊字符做清洗(去除 ESC +
-/// 控制字符,保留可打印字符),截断到 80 字符,避免溢出导致终端异常。
-///
-/// 在 `tui/mod.rs` 启动期 + 状态变化(busy 切换/回合完成/审批)时调用,
-/// 让终端标签页始终显示当前上下文(`⠹ model · git:(branch) · ...`)。
-/// 对不支持 OSC 0 的终端(iTerm/tmux/Kitty 均支持)是静默无操作。
+/// 对特殊字符做清洗(去除 ESC + 控制字符,保留可打印字符),截断到 80 字符。
 pub fn set_terminal_title(title: &str) {
-    // 对特殊字符做简单清洗:只保留可打印字符,去除 ESC。
-    let sanitized: String = title
+    let mut frame = String::with_capacity(title.len().min(80) + 5);
+    frame.push_str("\x1b]0;");
+    for ch in title
         .chars()
-        .filter(|c| u32::from(*c) >= 0x20)
-        .filter(|c| *c != '\x1b')
+        .filter(|c| u32::from(*c) >= 0x20 && *c != '\x1b')
         .take(80)
-        .collect();
-    let _ = write_osc(&mut std::io::stdout(), &format!("\x1b]0;{}\x07", sanitized));
+    {
+        frame.push(ch);
+    }
+    frame.push('\x07');
+    let _ = write_osc(&mut io::stdout(), &frame);
 }
 
 /// 通过 crossterm OSC 查询写入 palette，并同步到 terminal_probe 形状。
@@ -413,8 +502,7 @@ pub fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
 ///   本迭代不实现 `m=1` 分块续传,诚实降级)。
 pub fn kitty_png_frame(png: &[u8]) -> Option<String> {
     let (width, height) = png_dimensions(png)?;
-    const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
-    if png.len() > MAX_PAYLOAD_BYTES {
+    if png.len() > MAX_KITTY_PNG_BYTES {
         return None;
     }
     use base64::Engine as _;
@@ -449,13 +537,24 @@ pub fn image_view_output(protocol: GraphicsProtocol, path: &std::path::Path) -> 
         // Sixel:编解码 TODO,本迭代诚实降级(见 sixel_passthrough 文档)。
         GraphicsProtocol::None | GraphicsProtocol::Sixel => None,
         GraphicsProtocol::Kitty => {
-            let png = std::fs::read(path).ok()?;
+            // 有界读取：先核查普通文件与体积上限，再以 Read::take(MAX+1) 读取防止超大文件 / FIFO OOM。
+            let meta = std::fs::metadata(path).ok()?;
+            if !meta.is_file() || meta.len() > MAX_KITTY_PNG_BYTES as u64 {
+                return None;
+            }
+            let file = std::fs::File::open(path).ok()?;
+            let mut png = Vec::with_capacity(meta.len() as usize);
+            file.take((MAX_KITTY_PNG_BYTES + 1) as u64)
+                .read_to_end(&mut png)
+                .ok()?;
+            if png.len() > MAX_KITTY_PNG_BYTES {
+                return None;
+            }
             let frame = kitty_png_frame(&png)?;
             // 直写 stdout(与 insert_history 同级:发生在 ratatui draw 之外,
             // APC 帧进原生 scrollback,后续重绘只处理文本区)。
-            use std::io::Write;
-            let written = std::io::stdout().write_all(frame.as_bytes()).is_ok()
-                && std::io::stdout().flush().is_ok();
+            let written =
+                io::stdout().write_all(frame.as_bytes()).is_ok() && io::stdout().flush().is_ok();
             if !written {
                 return None;
             }
@@ -475,17 +574,35 @@ pub fn image_view_output(protocol: GraphicsProtocol, path: &std::path::Path) -> 
 // ② 工具输出等富渲染折叠为单行摘要;
 // ③ 进度条(上下文条块字形)改为纯文本百分比,动画帧省略。
 
+/// 刷新 `[tui] screen_reader` 进程内缓存（配置热重载时调用）。
+pub fn refresh_screen_reader_cache() {
+    let val = read_tui_bool_config("screen_reader").unwrap_or(false);
+    SCREEN_READER_CFG_CACHE.store(if val { 2 } else { 1 }, Ordering::Release);
+}
+
 /// screen-reader 模式是否启用(默认关)。
 ///
 /// 优先级:
 /// 1. 环境变量 `ZHUYE_SCREEN_READER`:`1`/`true` 强制开,`0`/`false` 强制关,
 ///    未知值按关(保守);
-/// 2. 配置 `~/.zhuye/config.toml` 的 `[tui] screen_reader = true`;
+/// 2. 配置 `~/.zhuye/config.toml` 的 `[tui] screen_reader = true`（原子缓存，热重载刷新）;
 /// 3. 缺省关。
 pub fn screen_reader_enabled() -> bool {
-    let env = std::env::var("ZHUYE_SCREEN_READER").ok();
-    let cfg = config_tui_screen_reader();
-    resolve_screen_reader_flag(env.as_deref(), cfg)
+    if let Ok(env) = std::env::var("ZHUYE_SCREEN_READER") {
+        let trimmed = env.trim();
+        if !trimmed.is_empty() {
+            return resolve_screen_reader_flag(Some(trimmed), None);
+        }
+    }
+    match SCREEN_READER_CFG_CACHE.load(Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => {
+            let val = read_tui_bool_config("screen_reader").unwrap_or(false);
+            SCREEN_READER_CFG_CACHE.store(if val { 2 } else { 1 }, Ordering::Release);
+            val
+        }
+    }
 }
 
 /// 纯函数版开关解析(供单测)。
@@ -497,20 +614,6 @@ fn resolve_screen_reader_flag(env: Option<&str>, cfg_screen_reader: Option<bool>
         Some(_) => false,
         None => cfg_screen_reader.unwrap_or(false),
     }
-}
-
-/// 读 `~/.zhuye/config.toml` 原始 TOML 里的 `[tui] screen_reader` 布尔值。
-///
-/// 引擎 schema 没有 `[tui]` 段时 serde 忽略未知键;TUI 侧直接读原始 TOML
-/// 消费(与 `[tui] mouse` 同款路径)。读失败 / 未配置 → None(缺省关)。
-fn config_tui_screen_reader() -> Option<bool> {
-    let path = zhuye_config::default_config_path()?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: toml::Value = toml::from_str(&text).ok()?;
-    value
-        .get("tui")
-        .and_then(|tui| tui.get("screen_reader"))
-        .and_then(|m| m.as_bool())
 }
 
 pub fn poll_event(timeout: std::time::Duration) -> anyhow::Result<Option<Event>> {
@@ -801,5 +904,22 @@ mod screen_reader_flag_tests {
             resolve_screen_reader_flag(Some(" 1 "), None),
             "值两侧空白被 trim"
         );
+    }
+
+    #[test]
+    fn panic_restore_sequence_covers_raw_mode_and_alt_screen() {
+        let mut buf = Vec::new();
+        super::write_panic_restore_sequences(&mut buf, true, true).expect("write restore");
+        let s = String::from_utf8_lossy(&buf);
+        // 必须包含退出同步更新、退出备屏、关闭滚动映射、关闭鼠标捕获、关闭括号粘贴、显示光标、复位滚动区
+        assert!(s.contains("\x1b[?2026l"), "missing sync update end: {s:?}");
+        assert!(s.contains("\x1b[?1007l"), "missing alt scroll off: {s:?}");
+        assert!(s.contains("\x1b[?1049l"), "missing leave alt screen: {s:?}");
+        assert!(
+            s.contains("\x1b[?2004l"),
+            "missing disable bracketed paste: {s:?}"
+        );
+        assert!(s.contains("\x1b[?25h"), "missing show cursor: {s:?}");
+        assert!(s.contains("\x1b[r"), "missing reset scroll region: {s:?}");
     }
 }
