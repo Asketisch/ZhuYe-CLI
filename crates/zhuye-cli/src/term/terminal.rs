@@ -278,6 +278,22 @@ fn resolve_mouse_flag(env: Option<&str>, cfg_mouse: Option<bool>) -> bool {
 }
 
 /// 写入终端安全恢复序列（备屏 + 鼠标 + 同步更新 + 粘贴括号 + 滚动区 + 光标）。
+///
+/// **为什么全部手写 ANSI 而不走 `crossterm::queue!`**：
+///
+/// crossterm 在 Windows 上对 `LeaveAlternateScreen` / `DisableMouseCapture` /
+/// `Show` 走 WinAPI 分支（`Command::execute_winapi`），而不是写 ANSI 转义。
+/// 其中 `DisableMouseCapture` 的 WinAPI 实现要先读回「原始控制台模式」
+/// （`ORIGINAL_CONSOLE_MODE`），而该值**只在 `EnableMouseCapture` 被调用过
+/// 时**才初始化 —— 恢复路径往往发生在「鼠标捕获从未启用」或「启用失败」的
+/// 场景，此时 crossterm 直接返回 `Initial console modes not set` 错误，
+/// 导致整条恢复序列写不出去（终端停留在 raw mode / 备屏残态）。
+///
+/// 恢复路径的语义是「**尽力把终端复位**」，因此：
+/// - 任何单条命令失败都不应中断其余复位动作；
+/// - 复位序列本身是标准 VT 序列，Windows Terminal / ConPTY / Win10+ 均支持。
+///
+/// 故此处直接写 ANSI 字节，不依赖 crossterm 的平台分派。
 pub(crate) fn write_panic_restore_sequences(
     w: &mut impl Write,
     alt_screen: bool,
@@ -286,18 +302,16 @@ pub(crate) fn write_panic_restore_sequences(
     // 终止同步更新块，防止 panic 发生在 sync_frame 中途导致终端冻结输出。
     w.write_all(b"\x1b[?2026l")?;
     if alt_screen {
-        w.write_all(b"\x1b[?1007l")?;
-        crossterm::queue!(w, crossterm::terminal::LeaveAlternateScreen)?;
+        // 关闭 alternate scroll + 退出备屏（?1007l / ?1049l）。
+        w.write_all(b"\x1b[?1007l\x1b[?1049l")?;
     }
     if mouse {
-        crossterm::queue!(w, crossterm::event::DisableMouseCapture)?;
+        // 关闭鼠标捕获（与 crossterm `DisableMouseCapture` 的 ANSI 形式逐条对齐：
+        // ?1006l ?1015l ?1003l ?1002l ?1000l）。
+        w.write_all(b"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l")?;
     }
-    crossterm::queue!(
-        w,
-        crossterm::event::DisableBracketedPaste,
-        crossterm::cursor::Show,
-    )?;
-    w.write_all(b"\x1b[r")?;
+    // 关闭括号粘贴 + 显示光标 + 复位滚动区。
+    w.write_all(b"\x1b[?2004l\x1b[?25h\x1b[r")?;
     Ok(())
 }
 
@@ -921,5 +935,72 @@ mod screen_reader_flag_tests {
         );
         assert!(s.contains("\x1b[?25h"), "missing show cursor: {s:?}");
         assert!(s.contains("\x1b[r"), "missing reset scroll region: {s:?}");
+    }
+
+    /// 回归:恢复序列必须**完整写出鼠标捕获关闭的全部 ANSI 序列**。
+    ///
+    /// 此前实现用 `crossterm::queue!(w, DisableMouseCapture)`,在 Windows 上
+    /// 该命令走 crossterm 的 WinAPI 分支,要求「原始控制台模式」已被
+    /// `EnableMouseCapture` 初始化过;恢复路径往往发生在鼠标捕获从未启用
+    /// 的场景,crossterm 直接返回 `Initial console modes not set`,整条
+    /// 恢复序列写不出去(Windows CI `test (windows)` 恒红)。
+    ///
+    /// 断言口径:逐条对齐 crossterm `DisableMouseCapture::write_ansi` 的
+    /// 五条序列,缺一条即红 —— 变异验证:摘掉任意一条即翻红。
+    #[test]
+    fn panic_restore_sequence_disables_all_mouse_capture_modes() {
+        let mut buf = Vec::new();
+        super::write_panic_restore_sequences(&mut buf, false, true).expect("write restore");
+        let s = String::from_utf8_lossy(&buf);
+        for seq in [
+            "\x1b[?1006l",
+            "\x1b[?1015l",
+            "\x1b[?1003l",
+            "\x1b[?1002l",
+            "\x1b[?1000l",
+        ] {
+            assert!(s.contains(seq), "missing mouse capture off {seq:?}: {s:?}");
+        }
+    }
+
+    /// 回归:未启用鼠标捕获时,恢复序列**不得**发鼠标捕获关闭序列。
+    ///
+    /// `mouse=false` 是「本会话从未开过鼠标捕获」的精确表达;此时多发
+    /// `?1000l` 等序列属于无意义转义(与 `TerminalGuard::drop` 里
+    /// 「只在确实启用过时才发 DisableMouseCapture」的口径一致)。
+    #[test]
+    fn panic_restore_sequence_skips_mouse_off_when_not_enabled() {
+        let mut buf = Vec::new();
+        super::write_panic_restore_sequences(&mut buf, false, false).expect("write restore");
+        let s = String::from_utf8_lossy(&buf);
+        assert!(
+            !s.contains("\x1b[?1000l"),
+            "unexpected mouse capture off: {s:?}"
+        );
+        // 未启用鼠标时,其余复位序列仍须齐全。
+        assert!(s.contains("\x1b[?2026l"), "missing sync update end: {s:?}");
+        assert!(
+            s.contains("\x1b[?2004l"),
+            "missing disable bracketed paste: {s:?}"
+        );
+        assert!(s.contains("\x1b[?25h"), "missing show cursor: {s:?}");
+        assert!(s.contains("\x1b[r"), "missing reset scroll region: {s:?}");
+    }
+
+    /// 回归:恢复序列在**任何组合**下都不得返回错误。
+    ///
+    /// 恢复路径的语义是「尽力复位」:单条命令失败不应中断其余复位动作。
+    /// 旧实现把 `crossterm::queue!` 的 `?` 直接向上传播,Windows 上
+    /// `DisableMouseCapture` 报错即整条序列中断,终端停在 raw mode 残态。
+    #[test]
+    fn panic_restore_sequence_never_fails_for_any_flag_combination() {
+        for alt_screen in [false, true] {
+            for mouse in [false, true] {
+                let mut buf = Vec::new();
+                super::write_panic_restore_sequences(&mut buf, alt_screen, mouse)
+                    .expect("restore sequences must never fail");
+                assert!(!buf.is_empty(), "restore sequences must not be empty");
+            }
+        }
     }
 }
