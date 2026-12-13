@@ -1389,7 +1389,7 @@ struct AutopilotInFlight {
 fn process_autopilot_event(
     ev: &zhuye_protocol::Event,
     watcher_manager: &zhuye_stream::autopilot::AutopilotManager,
-    watcher_in_flight: &std::sync::Mutex<AutopilotInFlight>,
+    watcher_in_flight: &parking_lot::Mutex<AutopilotInFlight>,
     failure: &mut Option<String>,
 ) {
     use zhuye_protocol::{EventMsg, SideChannelEvent};
@@ -1397,11 +1397,7 @@ fn process_autopilot_event(
 
     match &ev.msg {
         EventMsg::TurnComplete(_) => {
-            let run_id = watcher_in_flight
-                .lock()
-                .expect("in_flight lock poisoned")
-                .turn_runs
-                .pop_front();
+            let run_id = watcher_in_flight.lock().turn_runs.pop_front();
             let Some(run_id) = run_id else {
                 let _ = failure.take();
                 return;
@@ -1419,11 +1415,7 @@ fn process_autopilot_event(
         EventMsg::TurnAborted(_) => {
             // 与上游 headless.rs 对齐：回合被中断后清空残留错误，避免污染下一轮。
             *failure = None;
-            let run_id = watcher_in_flight
-                .lock()
-                .expect("in_flight lock poisoned")
-                .turn_runs
-                .pop_front();
+            let run_id = watcher_in_flight.lock().turn_runs.pop_front();
             let Some(run_id) = run_id else {
                 return;
             };
@@ -1437,7 +1429,7 @@ fn process_autopilot_event(
             *failure = Some(e.message.clone());
         }
         EventMsg::SideChannelStarted(SideChannelEvent::Started { id: side_id, .. }) => {
-            let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
+            let mut guard = watcher_in_flight.lock();
             if let Some(run_id) = guard.pending_side_subs.remove(&ev.id) {
                 guard.active_side_channels.insert(side_id.clone(), run_id);
             }
@@ -1450,7 +1442,7 @@ fn process_autopilot_event(
                 | SideChannelEvent::Error { id, .. } => id,
             };
             let run_id = {
-                let mut guard = watcher_in_flight.lock().expect("in_flight lock poisoned");
+                let mut guard = watcher_in_flight.lock();
                 guard
                     .active_side_channels
                     .remove(side_id)
@@ -1490,7 +1482,7 @@ pub(crate) fn spawn_autopilot_driver(
     let mut session_rx = thread.subscribe_session();
     let tick = tick_secs_from_env("ZHUYE_AUTOPILOT_TICK_SECS", 30);
 
-    let in_flight = Arc::new(std::sync::Mutex::new(AutopilotInFlight::default()));
+    let in_flight = Arc::new(parking_lot::Mutex::new(AutopilotInFlight::default()));
     let fire_manager = manager.clone();
     let fire_in_flight = in_flight.clone();
     let fire_cancel = cancel.clone();
@@ -1515,7 +1507,7 @@ pub(crate) fn spawn_autopilot_driver(
             let (sub, is_side_channel) = zhuye_stream::autopilot::submission_for_config(&config);
             let sub_id = sub.id.clone();
             {
-                let mut guard = fire_in_flight.lock().expect("in_flight lock poisoned");
+                let mut guard = fire_in_flight.lock();
                 if is_side_channel {
                     guard
                         .pending_side_subs
@@ -1525,7 +1517,7 @@ pub(crate) fn spawn_autopilot_driver(
                 }
             }
             if tx.send(sub).await.is_err() {
-                let mut guard = fire_in_flight.lock().expect("in_flight lock poisoned");
+                let mut guard = fire_in_flight.lock();
                 if is_side_channel {
                     guard.pending_side_subs.remove(&sub_id);
                 } else {
@@ -2036,7 +2028,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let manager = AutopilotManager::new_with_root(dir.path().to_path_buf());
-        let in_flight = std::sync::Mutex::new(AutopilotInFlight::default());
+        let in_flight = parking_lot::Mutex::new(AutopilotInFlight::default());
         let mut failure: Option<String> = None;
 
         // 先模拟一轮出错，再模拟回合被中断。
@@ -2076,11 +2068,7 @@ mod tests {
                 error: None,
             })
             .unwrap();
-        in_flight
-            .lock()
-            .unwrap()
-            .turn_runs
-            .push_back("run-2".into());
+        in_flight.lock().turn_runs.push_back("run-2".into());
 
         let ev_done = Event {
             id: "3".into(),

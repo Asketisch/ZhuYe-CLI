@@ -172,34 +172,14 @@ async fn apply_prompt_profile(thread: &AgentThread, profile: Option<&str>) -> Re
 
 /// 加载 config + 构建 ZhuYe runtime,然后进入 TUI 主循环。
 pub fn run(args: TuiArgs) -> Result<()> {
-    // 0. config.toml 语法体检:`load_default` 对解析失败静默回退默认值
-    // (内部只记 tracing::debug,被 warn 级过滤器吞掉),用户的 providers /
-    // 权限规则 / hooks 会**无声失效**。这里显式探测一次,解析失败立即在
-    // 终端上给出可见告警。
-    warn_if_config_malformed();
-
-    // v1.3 接线:`[analytics]` 段此前是死配置 —— TUI 从不启动 OTLP exporter
-    // (headless `zhuye-exec` 有)。此处只读一次默认配置，并复用传给后续装配链路。
-    let zhuye_cfg = zhuye_config::load_default();
+    // 0. 单次读取并解析 config.toml：解析失败时向终端输出可见告警后回退默认配置
+    // （此前先 warn_if_config_malformed 再 load_default 会对 config.toml 读盘并解析两次）。
+    let zhuye_cfg = load_default_with_warning();
     crate::logging::init(zhuye_cfg.analytics.as_ref());
 
     // 在构造 tokio runtime 之前的纯单线程期桥接 `[sandbox].os_level` env，
     // 彻底消除异步多线程窗口内 `unsafe set_var` 的并发读取风险。
     maybe_bridge_sandbox_os_level(&zhuye_cfg);
-
-    // M4:v1.4 D1 真实分词器(tokenizer feature)—— 压缩触发阈值与上下文
-    // 估算用 tiktoken 替代 len/3.5 启发式。set-once;失败仅 warn,回退
-    // 启发式,不阻塞启动(与 headless 同款注册)。
-    match zhuye_compact::global_tiktoken_estimator() {
-        Ok(est) => {
-            if zhuye_compact::set_global_estimator(est) {
-                tracing::info!("tiktoken estimator registered (tokenizer feature)");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "tiktoken estimator init failed; using heuristic");
-        }
-    }
 
     // 使用 current_thread runtime，使 TUI 主循环在主线程上运行。
     // 这点很关键：fork 后的 crossterm 的 event::poll/read 使用了一个
@@ -213,15 +193,32 @@ pub fn run(args: TuiArgs) -> Result<()> {
     runtime.block_on(async move { bootstrap_and_run(args, zhuye_cfg).await })
 }
 
-fn warn_if_config_malformed() {
-    if let Some(path) = zhuye_config::default_config_path()
-        && path.exists()
-        && let Err(e) = zhuye_config::load_from_file(&path)
-    {
-        eprintln!(
-            "⚠ 警告:{} 解析失败({e}) —— 已回退默认配置,providers/权限规则/hooks 可能未生效!",
-            path.display()
-        );
+fn load_default_with_warning() -> zhuye_config::ZhuyeConfig {
+    let Some(path) = zhuye_config::default_config_path() else {
+        return zhuye_config::ZhuyeConfig::default();
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return zhuye_config::ZhuyeConfig::default();
+        }
+        Err(e) => {
+            eprintln!(
+                "⚠ 警告:{} 读取失败({e}) —— 已回退默认配置,providers/权限规则/hooks 可能未生效!",
+                path.display()
+            );
+            return zhuye_config::ZhuyeConfig::default();
+        }
+    };
+    match zhuye_config::load_from_str(&text) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!(
+                "⚠ 警告:{} 解析失败({e}) —— 已回退默认配置,providers/权限规则/hooks 可能未生效!",
+                path.display()
+            );
+            zhuye_config::ZhuyeConfig::default()
+        }
     }
 }
 
@@ -446,6 +443,17 @@ pub(crate) fn restore_prompt_snapshot_if_matching(
 }
 
 async fn bootstrap_and_run(args: TuiArgs, zhuye_cfg: zhuye_config::ZhuyeConfig) -> Result<()> {
+    // 在后台阻塞线程池并发预热 tiktoken BPE 分词器，避免同步阻塞首帧进入 TUI。
+    tokio::task::spawn_blocking(|| match zhuye_compact::global_tiktoken_estimator() {
+        Ok(est) => {
+            if zhuye_compact::set_global_estimator(est) {
+                tracing::info!("tiktoken estimator registered (tokenizer feature)");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "tiktoken estimator init failed; using heuristic");
+        }
+    });
     let workspace = resolve_workspace(
         &args,
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
