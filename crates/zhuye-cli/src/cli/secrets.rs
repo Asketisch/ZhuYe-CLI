@@ -18,8 +18,10 @@ fn open_store() -> anyhow::Result<SecretStore> {
 
 /// `secrets set <name>`：从 stdin 读取明文并加密落盘（空输入报错）。
 pub fn set(name: &str) -> anyhow::Result<()> {
+    const MAX_SECRET_BYTES: u64 = 64 * 1024;
     let mut plaintext = String::new();
     std::io::stdin()
+        .take(MAX_SECRET_BYTES)
         .read_to_string(&mut plaintext)
         .context("read secret from stdin")?;
     let plaintext = match plaintext.strip_suffix('\n') {

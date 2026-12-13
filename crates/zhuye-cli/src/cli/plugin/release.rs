@@ -31,8 +31,9 @@
 //!   mock server);
 //! - `ZHUYE_GITHUB_TOKEN`:可选 Bearer,提升 GitHub API 匿名配额。
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -211,24 +212,93 @@ fn checksum_from_sums_manifest(sums: &str, asset_name: &str) -> Option<String> {
     matched
 }
 
-/// 构造下载客户端:60s 超时、固定 UA、可选 `ZHUYE_GITHUB_TOKEN` Bearer
-/// (与 `zhuye-skills` marketplace 下载器同口径;reqwest 默认跟随重定向,
-/// GitHub `releases/latest/download` 302 到对象存储必须开启)。
-fn github_client() -> Result<reqwest::Client> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .context("构建 reqwest client 失败")?;
-    Ok(client)
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AllowedMockOrigin {
+    scheme: String,
+    host: Option<String>,
+    port: Option<u16>,
+}
+
+impl AllowedMockOrigin {
+    fn from_override(api_override: Option<&str>) -> Option<Self> {
+        let parsed = reqwest::Url::parse(api_override?).ok()?;
+        Some(Self {
+            scheme: parsed.scheme().to_string(),
+            host: parsed.host_str().map(str::to_ascii_lowercase),
+            port: parsed.port_or_known_default(),
+        })
+    }
+
+    fn matches(&self, parsed: &reqwest::Url) -> bool {
+        self.scheme == parsed.scheme()
+            && self.host.as_deref() == parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref()
+            && self.port == parsed.port_or_known_default()
+    }
+}
+
+fn should_attach_github_token(parsed: &reqwest::Url) -> bool {
+    parsed.scheme() == "https"
+        && matches!(parsed.host_str(), Some(h) if h.eq_ignore_ascii_case("api.github.com") || h.eq_ignore_ascii_case("github.com"))
+}
+
+fn validate_release_url(
+    url_str: &str,
+    mock_origin: Option<&AllowedMockOrigin>,
+) -> Result<reqwest::Url> {
+    let parsed =
+        reqwest::Url::parse(url_str).with_context(|| format!("非法 Release URL: {url_str}"))?;
+    if parsed.scheme() == "https" {
+        return Ok(parsed);
+    }
+    if let Some(origin) = mock_origin
+        && (origin.scheme == "http" || origin.scheme == "https")
+        && origin.matches(&parsed)
+    {
+        return Ok(parsed);
+    }
+    bail!("拒绝非 HTTPS Release 请求: {url_str}")
+}
+
+/// 进程级复用的 HTTP 客户端：TLS 连接池复用 + 拒绝 `https -> http` 重定向降级 + 限制跳数。
+fn github_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let res = CLIENT.get_or_init(|| {
+        let redirect = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("too many redirects");
+            }
+            if attempt.previous().iter().any(|u| u.scheme() == "https")
+                && attempt.url().scheme() != "https"
+            {
+                return attempt.error("refusing https to non-https redirect downgrade");
+            }
+            attempt.follow()
+        });
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .redirect(redirect)
+            .build()
+            .map_err(|e| format!("构建 reqwest client 失败: {e}"))
+    });
+    match res {
+        Ok(client) => Ok(client),
+        Err(msg) => bail!("{msg}"),
+    }
 }
 
 /// 有界流式下载到内存(release 清单 JSON / 聚合校验清单 / sha256 sidecar 用)。
-async fn fetch_bounded(url: &str, max: usize) -> Result<Vec<u8>> {
+async fn fetch_bounded(
+    url: &str,
+    max: usize,
+    mock_origin: Option<&AllowedMockOrigin>,
+) -> Result<Vec<u8>> {
+    let parsed = validate_release_url(url, mock_origin)?;
     let client = github_client()?;
     let mut builder = client
-        .get(url)
+        .get(parsed.clone())
         .header("User-Agent", "zhuye-cli-plugin-install");
-    if let Ok(token) = std::env::var("ZHUYE_GITHUB_TOKEN")
+    if should_attach_github_token(&parsed)
+        && let Ok(token) = std::env::var("ZHUYE_GITHUB_TOKEN")
         && !token.trim().is_empty()
     {
         builder = builder.bearer_auth(token.trim());
@@ -246,7 +316,11 @@ async fn fetch_bounded(url: &str, max: usize) -> Result<Vec<u8>> {
         .await
         .with_context(|| format!("读 {url} 响应失败"))?
     {
-        if bytes.len() + chunk.len() > max {
+        let next_len = bytes
+            .len()
+            .checked_add(chunk.len())
+            .ok_or_else(|| anyhow!("GET {url} 响应长度溢出"))?;
+        if next_len > max {
             bail!("GET {url} 响应超过 {max} 字节上限,已断流");
         }
         bytes.extend_from_slice(&chunk);
@@ -255,24 +329,18 @@ async fn fetch_bounded(url: &str, max: usize) -> Result<Vec<u8>> {
 }
 
 /// 解析 `asset_name` 的期望 sha256(小写十六进制)。
-///
-/// 载体随上游发布流水线而异(见模块注释):主 `v*` Release 只发布聚合清单
-/// `SHA256SUMS.txt`(逐资产 `.sha256` 已被合并删除),独立插件 Release 才随
-/// 资产上传逐个 `.sha256`。聚合清单**存在即权威** —— 清单里查不到该资产的
-/// 有效条目直接报错,不降级去猜 sidecar(否则挂一份残缺清单即可绕过校验);
-/// 清单缺席才回退 `<资产 URL>.sha256`(与 `scripts/package_plugin.sh` 的
-/// sidecar 命名一致,GitHub 资产 URL 仅多出 `.sha256` 后缀)。
 async fn expected_checksum(
     assets: &[(String, String)],
     asset_name: &str,
     asset_url: &str,
+    mock_origin: Option<&AllowedMockOrigin>,
 ) -> Result<String> {
     if let Some(sums_url) = assets
         .iter()
         .find(|(name, _)| name.as_str() == SUMS_MANIFEST_ASSET)
         .map(|(_, url)| url.as_str())
     {
-        let body = fetch_bounded(sums_url, MAX_SUMS_MANIFEST_BYTES)
+        let body = fetch_bounded(sums_url, MAX_SUMS_MANIFEST_BYTES, mock_origin)
             .await
             .with_context(|| format!("下载聚合校验清单 {SUMS_MANIFEST_ASSET} 失败"))?;
         return checksum_from_sums_manifest(&String::from_utf8_lossy(&body), asset_name)
@@ -284,7 +352,7 @@ async fn expected_checksum(
             });
     }
     let checksum_url = format!("{asset_url}.sha256");
-    let sidecar = fetch_bounded(&checksum_url, MAX_CHECKSUM_BYTES)
+    let sidecar = fetch_bounded(&checksum_url, MAX_CHECKSUM_BYTES, mock_origin)
         .await
         .with_context(|| {
             format!(
@@ -299,13 +367,20 @@ async fn expected_checksum(
         .to_ascii_lowercase())
 }
 
-/// 有界流式下载到 `dest`(归档用:边下边写盘,不整包进内存;超限断流并删除半成品)。
-async fn download_to_file(url: &str, dest: &Path, max: u64) -> Result<u64> {
+/// 有界单遍流式下载并同步计算 SHA-256（避免落盘后二次全盘扫描并消除 TOCTOU）。
+async fn download_to_file_with_sha256(
+    url: &str,
+    dest: &Path,
+    max: u64,
+    mock_origin: Option<&AllowedMockOrigin>,
+) -> Result<(u64, String)> {
+    let parsed = validate_release_url(url, mock_origin)?;
     let client = github_client()?;
     let mut builder = client
-        .get(url)
+        .get(parsed.clone())
         .header("User-Agent", "zhuye-cli-plugin-install");
-    if let Ok(token) = std::env::var("ZHUYE_GITHUB_TOKEN")
+    if should_attach_github_token(&parsed)
+        && let Ok(token) = std::env::var("ZHUYE_GITHUB_TOKEN")
         && !token.trim().is_empty()
     {
         builder = builder.bearer_auth(token.trim());
@@ -329,43 +404,29 @@ async fn download_to_file(url: &str, dest: &Path, max: u64) -> Result<u64> {
         .open(dest)
         .with_context(|| format!("创建临时文件 {} 失败", dest.display()))?;
     let mut total: u64 = 0;
+    let mut hasher = Sha256::new();
     while let Some(chunk) = resp
         .chunk()
         .await
         .with_context(|| format!("读 {url} 响应失败"))?
     {
-        total += chunk.len() as u64;
+        total = total
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| anyhow!("GET {url} 响应长度溢出"))?;
         if total > max {
             let _ = file.sync_all();
             drop(file);
             let _ = std::fs::remove_file(dest);
             bail!("GET {url} 超过 {max} 字节上限,已断流");
         }
+        hasher.update(&chunk);
         file.write_all(&chunk)
             .with_context(|| format!("写出 {} 失败", dest.display()))?;
     }
     file.sync_all().ok();
-    Ok(total)
-}
-
-/// 计算文件的 sha256 十六进制(小写)。
-fn sha256_hex(path: &Path) -> Result<String> {
-    let mut file =
-        std::fs::File::open(path).with_context(|| format!("打开 {} 失败", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .with_context(|| format!("读 {} 失败", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    // sha2 0.11 的 GenericArray 不再实现 LowerHex,按字节逐个格式化。
     let digest = hasher.finalize();
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Ok((total, hex))
 }
 
 /// 裸名安装入口:读默认 plugins root 并透传 release API env 覆盖。
@@ -406,11 +467,12 @@ pub(crate) async fn install_from_release_with(
         );
     }
 
+    let mock_origin = AllowedMockOrigin::from_override(api_override);
     let api_url = api_override
         .map(str::to_string)
         .unwrap_or_else(|| release_api_url_for(&repo, &entry.release_tag));
     println!("⬇ 正在查询 {name} 的发布清单({api_url})…");
-    let body = fetch_bounded(&api_url, MAX_RELEASE_JSON_BYTES).await?;
+    let body = fetch_bounded(&api_url, MAX_RELEASE_JSON_BYTES, mock_origin.as_ref()).await?;
     let release: serde_json::Value =
         serde_json::from_slice(&body).with_context(|| format!("解析 {api_url} 响应失败"))?;
     let assets: Vec<(String, String)> = release["assets"]
@@ -449,18 +511,24 @@ pub(crate) async fn install_from_release_with(
 
     // 期望校验和先于归档解析(fail-closed):release 没有任何校验载体、或
     // 聚合清单里查不到该资产时,在下载归档之前就拒绝,不浪费流量。
-    let expected = expected_checksum(&assets, &asset_name, &asset_url).await?;
+    let expected =
+        expected_checksum(&assets, &asset_name, &asset_url, mock_origin.as_ref()).await?;
 
     // 归档落临时目录(文件名保留 .tar.gz 后缀 —— 引擎 install_local
     // 按扩展名识别归档;staging 存活到安装完成)。
     let staging = tempfile::tempdir().context("创建临时目录失败")?;
     let archive_path = staging.path().join(&asset_name);
     println!("⬇ {asset_name} …");
-    download_to_file(&asset_url, &archive_path, MAX_ARCHIVE_BYTES as u64).await?;
+    let (_bytes, actual) = download_to_file_with_sha256(
+        &asset_url,
+        &archive_path,
+        MAX_ARCHIVE_BYTES as u64,
+        mock_origin.as_ref(),
+    )
+    .await?;
 
     // sha256 校验(fail-closed):期望值来自主 Release 聚合清单或独立插件
     // Release 的逐资产 sidecar,与实际值不一致即拒装。
-    let actual = sha256_hex(&archive_path)?;
     if expected.len() != 64 || expected != actual {
         bail!("sha256 校验失败:期望 {expected} 实际 {actual}({asset_name} 可能被篡改或传输损坏)");
     }
@@ -1058,5 +1126,30 @@ mod tests {
             .iter()
             .any(|req| req.url.path() == format!("/download/{asset}"));
         assert!(!archive_requested, "缺校验载体时不得下载归档");
+    }
+
+    #[test]
+    fn github_token_domain_isolation_and_https_enforcement() {
+        assert!(should_attach_github_token(
+            &reqwest::Url::parse("https://api.github.com/repos/x/y/releases").unwrap()
+        ));
+        assert!(should_attach_github_token(
+            &reqwest::Url::parse("https://github.com/x/y/releases/download/v1/a.tar.gz").unwrap()
+        ));
+        assert!(!should_attach_github_token(
+            &reqwest::Url::parse("https://github.com.evil.com/a").unwrap()
+        ));
+        assert!(!should_attach_github_token(
+            &reqwest::Url::parse("http://api.github.com/repos/x/y").unwrap()
+        ));
+        assert!(!should_attach_github_token(
+            &reqwest::Url::parse("https://objects.githubusercontent.com/a").unwrap()
+        ));
+
+        // 非 HTTPS 请求在无匹配 mock override 时必须被拒绝。
+        assert!(validate_release_url("http://example.com/a.tar.gz", None).is_err());
+        let mock = AllowedMockOrigin::from_override(Some("http://127.0.0.1:4321/releases"));
+        assert!(validate_release_url("http://127.0.0.1:4321/download/a", mock.as_ref()).is_ok());
+        assert!(validate_release_url("http://evil.example.com/a", mock.as_ref()).is_err());
     }
 }

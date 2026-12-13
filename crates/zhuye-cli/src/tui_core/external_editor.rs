@@ -67,10 +67,21 @@ pub fn run_editor_with(seed: &str, cmd: &[String]) -> Result<String, String> {
         return Err(format!("editor exited with {status}"));
     }
 
-    // 3. 读回修改后的内容。
-    let edited = std::fs::read_to_string(&path).map_err(|e| format!("read edited file: {e}"))?;
-    // 保留临时文件直到 drop(用户可在错误信息中查看路径);
-    // 但实际上 tempdir 会在 tmp drop 时清理。
+    // 3. 拒绝符号链接并有界读回修改后的内容（上限 4 MiB，防止意外写入超大文件撑爆内存）。
+    const MAX_EDITOR_BYTES: u64 = 4 * 1024 * 1024;
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat edited file: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("edited temp path is not a regular file".into());
+    }
+    let file = std::fs::File::open(&path).map_err(|e| format!("open edited file: {e}"))?;
+    let mut edited = String::new();
+    use std::io::Read as _;
+    file.take(MAX_EDITOR_BYTES + 1)
+        .read_to_string(&mut edited)
+        .map_err(|e| format!("read edited file: {e}"))?;
+    if edited.len() as u64 > MAX_EDITOR_BYTES {
+        return Err("edited file exceeds 4 MiB limit".into());
+    }
     let _ = tmp; // 显式 hold,避免提前清理
     Ok(edited.trim_end_matches('\n').to_string())
 }

@@ -69,8 +69,10 @@ fn read_key_from_stdin(provider: &str) -> anyhow::Result<String> {
         eprint!("Paste API key for {provider} (then Enter, Ctrl-D): ");
         std::io::Write::flush(&mut std::io::stderr()).ok();
     }
+    const MAX_KEY_BYTES: u64 = 64 * 1024;
     let mut buf = String::new();
     std::io::stdin()
+        .take(MAX_KEY_BYTES)
         .read_to_string(&mut buf)
         .context("read api_key from stdin")?;
     Ok(buf)

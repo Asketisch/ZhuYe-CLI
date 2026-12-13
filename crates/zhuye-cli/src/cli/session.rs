@@ -96,14 +96,26 @@ pub fn show(id: &str) -> anyhow::Result<()> {
     }
     println!("Path:    {}", path.display());
 
-    let content = std::fs::read_to_string(&path).context("read session jsonl")?;
+    use std::io::BufRead as _;
+    let file = std::fs::File::open(&path).context("read session jsonl")?;
+    let mut reader = std::io::BufReader::new(file);
     // v1.x:统一统计(活跃 + 轮转文件全扫)。旧 session 无 TokenCount →
     // 全 0 / None,不破坏展示。
     let stats = session_stats(&base, tid);
 
     let mut msg_count = 0usize;
     let mut meta_printed = false;
-    for line in content.lines().take(20) {
+    let mut line_buf = String::new();
+    for _ in 0..20 {
+        line_buf.clear();
+        if reader
+            .read_line(&mut line_buf)
+            .context("read session jsonl")?
+            == 0
+        {
+            break;
+        }
+        let line = line_buf.trim_end_matches(['\r', '\n']);
         let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
         let r#type = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match r#type {
@@ -407,15 +419,27 @@ pub fn rename(id: &str, name: &str) -> anyhow::Result<()> {
 
 /// `zhuye-cli session export <id> [--out <file>]` —— 导出为人类可读 markdown。
 pub fn export(id: &str, out: Option<&std::path::Path>) -> anyhow::Result<()> {
+    use std::io::BufRead as _;
     let base = default_base();
     let (tid, path) = resolve_session_path(&base, id)?;
-    let content = std::fs::read_to_string(&path)
+    let file = std::fs::File::open(&path)
         .with_context(|| format!("read session file {}", path.display()))?;
-    let records: Vec<RolloutRecord> = content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<RolloutRecord>(l).ok())
-        .collect();
+    let mut reader = std::io::BufReader::new(file);
+    let mut records: Vec<RolloutRecord> = Vec::new();
+    let mut line_buf = String::new();
+    while reader
+        .read_line(&mut line_buf)
+        .with_context(|| format!("read session file {}", path.display()))?
+        > 0
+    {
+        let trimmed = line_buf.trim();
+        if !trimmed.is_empty()
+            && let Ok(rec) = serde_json::from_str::<RolloutRecord>(trimmed)
+        {
+            records.push(rec);
+        }
+        line_buf.clear();
+    }
     let markdown = to_markdown(&records);
     match out {
         Some(p) => {

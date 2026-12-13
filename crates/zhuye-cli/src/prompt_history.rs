@@ -45,10 +45,7 @@ impl PromptHistory {
     /// 从磁盘加载。文件不存在 / 解析失败都退化为空历史 —— 历史是增强,
     /// 不是启动前提,绝不能因为一个坏文件让 TUI 起不来。
     pub fn load(path: &Path) -> Self {
-        let entries = match std::fs::read_to_string(path) {
-            Ok(text) => parse_entries(&text),
-            Err(_) => Vec::new(),
-        };
+        let entries = load_entries_bounded(path);
         Self {
             entries,
             cursor: None,
@@ -145,7 +142,41 @@ pub fn default_path() -> Option<PathBuf> {
     zhuye_config::data_dir().map(|h| h.join("prompt_history.jsonl"))
 }
 
+/// 仅解析并保留最后 `MAX_ENTRIES` 条合法记录的流式加载（拒绝符号链接，读盘上限 2 MiB）。
+fn load_entries_bounded(path: &Path) -> Vec<String> {
+    use std::io::{BufRead as _, Read as _};
+    const MAX_HISTORY_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Vec::new();
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = std::io::BufReader::new(file.take(MAX_HISTORY_FILE_BYTES));
+    let mut ring = std::collections::VecDeque::with_capacity(MAX_ENTRIES.min(64));
+    let mut line_buf = String::new();
+    while reader.read_line(&mut line_buf).unwrap_or(0) > 0 {
+        let trimmed = line_buf.trim();
+        if !trimmed.is_empty()
+            && let Ok(s) = serde_json::from_str::<String>(trimmed)
+            && !s.trim().is_empty()
+            && s.len() <= MAX_ENTRY_BYTES
+        {
+            if ring.len() == MAX_ENTRIES {
+                ring.pop_front();
+            }
+            ring.push_back(s);
+        }
+        line_buf.clear();
+    }
+    ring.into_iter().collect()
+}
+
 /// 解析 JSONL:每行一个 JSON 字符串。坏行跳过(不因一行损坏丢全部)。
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_entries(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -277,21 +308,43 @@ impl HistorySearch {
     }
 }
 
+#[inline]
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|win| win.eq_ignore_ascii_case(nb))
+}
+
+#[inline]
+fn entry_matches(entry: &str, query: &str, query_lower: Option<&str>) -> bool {
+    if let Some(q_lower) = query_lower {
+        entry.to_lowercase().contains(q_lower)
+    } else {
+        contains_ignore_ascii_case(entry, query)
+    }
+}
+
 /// 从 `from` 往下(下标递减)找第一条包含 query 的条目。空 query 匹配一切。
 fn find_match(entries: &[String], query: &str, from: usize) -> Option<usize> {
     if entries.is_empty() {
         return None;
     }
-    let q = query.to_lowercase();
+    let query_lower = (!query.is_ascii()).then(|| query.to_lowercase());
     (0..=from.min(entries.len() - 1))
         .rev()
-        .find(|&i| entries[i].to_lowercase().contains(&q))
+        .find(|&i| entry_matches(&entries[i], query, query_lower.as_deref()))
 }
 
 /// 从 `from` 往上(下标递增)找第一条包含 query 的条目。
 fn find_match_forward(entries: &[String], query: &str, from: usize) -> Option<usize> {
-    let q = query.to_lowercase();
-    (from..entries.len()).find(|&i| entries[i].to_lowercase().contains(&q))
+    let query_lower = (!query.is_ascii()).then(|| query.to_lowercase());
+    (from..entries.len()).find(|&i| entry_matches(&entries[i], query, query_lower.as_deref()))
 }
 
 #[cfg(test)]

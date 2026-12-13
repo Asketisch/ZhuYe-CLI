@@ -199,16 +199,19 @@ impl OverlappedOperation {
         let cancel_result = unsafe { CancelIoEx(handle, self.as_mut_ptr()) };
         if cancel_result == 0 {
             let cancel_error = io::Error::last_os_error();
+            let mut bytes_transferred = 0;
             if cancel_error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
+                // 若取消失败但内核仍可能持有着 self.overlapped 指针，必须阻塞等待 I/O 排空后再返回，消除 UAF。
+                unsafe {
+                    GetOverlappedResult(handle, self.as_mut_ptr(), &mut bytes_transferred, TRUE);
+                }
                 return cancel_error;
             }
 
-            // ERROR_NOT_FOUND 表示操作在发出取消前已完成。不等待直接排空它，
-            // 使超时路径不会阻塞超过调用方的截止时间。
-            let mut bytes_transferred = 0;
+            // ERROR_NOT_FOUND 表示操作在发出取消前已完成。不等待直接排空它。
             unsafe {
-                GetOverlappedResult(handle, self.as_mut_ptr(), &mut bytes_transferred, FALSE)
-            };
+                GetOverlappedResult(handle, self.as_mut_ptr(), &mut bytes_transferred, FALSE);
+            }
             return timeout_io_error();
         }
 
@@ -256,7 +259,17 @@ impl TokenUserBuffer {
         // 把固定头部复制出来。
         let token_user =
             unsafe { std::ptr::read_unaligned(self.buffer.as_ptr() as *const TOKEN_USER) };
-        Ok(token_user.User.Sid)
+        let sid = token_user.User.Sid;
+        let buf_start = self.buffer.as_ptr() as usize;
+        let buf_end = buf_start.saturating_add(self.buffer.len());
+        let sid_addr = sid as usize;
+        if sid.is_null() || sid_addr < buf_start || sid_addr >= buf_end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "token user SID pointer out of bounds",
+            ));
+        }
+        Ok(sid)
     }
 }
 
@@ -299,11 +312,14 @@ fn open_process_token(process: HANDLE) -> io::Result<OwnedHandle> {
 }
 
 fn token_user(token: HANDLE) -> io::Result<TokenUserBuffer> {
+    const MAX_TOKEN_USER_BYTES: u32 = 64 * 1024;
     let mut return_length = 0;
     unsafe {
         GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut return_length);
     }
-    if return_length == 0 {
+    if return_length < std::mem::size_of::<TOKEN_USER>() as u32
+        || return_length > MAX_TOKEN_USER_BYTES
+    {
         return Err(io::Error::last_os_error());
     }
 
@@ -320,6 +336,7 @@ fn token_user(token: HANDLE) -> io::Result<TokenUserBuffer> {
     if result == 0 {
         return Err(io::Error::last_os_error());
     }
+    buffer.truncate((return_length as usize).min(buffer.len()));
 
     Ok(TokenUserBuffer { buffer })
 }

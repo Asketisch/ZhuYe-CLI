@@ -789,8 +789,10 @@ fn copy_reply_n(n: Option<usize>, state: &mut UiState) {
         return;
     }
 
-    if n.is_none() && agent_replies.len() > 1 {
-        let overlay = crate::picker::copy_history::populate_from_history(&state.history).unwrap();
+    if n.is_none()
+        && agent_replies.len() > 1
+        && let Some(overlay) = crate::picker::copy_history::populate_from_history(&state.history)
+    {
         state.overlay = Some(LocalOverlay::CopyHistory(overlay));
         state.history.push(UiHistoryItem::Notice(format!(
             "/copy: choose from {} replies (↑↓ · Enter copy · Esc cancel)",
@@ -887,49 +889,39 @@ fn run_doctor(state: &mut UiState) {
 }
 
 fn show_input_history(state: &mut UiState, n: usize) {
-    let user_count = state
-        .history
-        .iter()
-        .filter(|h| matches!(h, UiHistoryItem::User(_)))
-        .count();
-    let mut msg = format!(
-        "/history: {} user messages in current session (showing last {}).",
-        user_count, n
-    );
-    let user_lines: Vec<String> = {
-        let mut all_user: Vec<String> = state
-            .history
-            .iter()
-            .filter_map(|h| match h {
-                UiHistoryItem::User(t) => Some(t.clone()),
-                _ => None,
-            })
-            .collect();
-        all_user.reverse();
-        all_user.truncate(n);
-        all_user.reverse();
-        all_user
-            .into_iter()
-            .map(|t| {
-                let snippet = if t.chars().count() > 60 {
-                    let mut s: String = t.chars().take(57).collect();
-                    s.push('…');
-                    s
-                } else {
-                    t
-                };
-                format!("  • {snippet}")
-            })
-            .collect()
-    };
-    if !user_lines.is_empty() {
-        msg.push('\n');
-        msg.push_str(&user_lines.join("\n"));
+    use std::collections::VecDeque;
+
+    let mut user_count = 0usize;
+    let mut recent: VecDeque<&str> = VecDeque::with_capacity(n);
+    for h in &state.history {
+        if let UiHistoryItem::User(t) = h {
+            user_count += 1;
+            if n > 0 {
+                if recent.len() == n {
+                    recent.pop_front();
+                }
+                recent.push_back(t.as_str());
+            }
+        }
+    }
+    let mut msg =
+        format!("/history: {user_count} user messages in current session (showing last {n}).");
+    for t in recent {
+        msg.push_str("\n  • ");
+        if let Some((cutoff, _)) = t.char_indices().nth(57)
+            && t.chars().count() > 60
+        {
+            msg.push_str(&t[..cutoff]);
+            msg.push('…');
+        } else {
+            msg.push_str(t);
+        }
     }
     state.history.push(UiHistoryItem::Notice(msg));
 }
 
 fn show_git_files(state: &mut UiState) {
+    use std::fmt::Write as _;
     let Ok(out) = std::process::Command::new("git")
         .args(["ls-files"])
         .output()
@@ -946,18 +938,23 @@ fn show_git_files(state: &mut UiState) {
         return;
     }
     let s = String::from_utf8_lossy(&out.stdout);
-    let all: Vec<&str> = s.lines().collect();
-    let n = all.len();
-    let mut msg = format!("/files: {n} tracked files (showing first 50):");
-    for f in all.iter().take(50) {
-        msg.push('\n');
-        msg.push_str("  • ");
-        msg.push_str(f);
+    let mut n = 0usize;
+    let mut body = String::new();
+    for f in s.lines() {
+        if n < 50 {
+            let _ = write!(body, "\n  • {f}");
+        }
+        n += 1;
     }
+    let mut msg = format!("/files: {n} tracked files (showing first 50):{body}");
     if n > 50 {
-        msg.push_str(&format!("\n  … ({} more)", n - 50));
+        let _ = write!(msg, "\n  … ({} more)", n - 50);
     }
     state.history.push(UiHistoryItem::Notice(msg));
+}
+
+fn is_safe_git_ref_arg(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && !name.contains('\0')
 }
 
 fn show_branch(state: &mut UiState, arg: Option<&str>) {
@@ -1011,8 +1008,14 @@ fn show_branch(state: &mut UiState, arg: Option<&str>) {
                 ));
                 return;
             }
+            if !is_safe_git_ref_arg(new_branch) {
+                state.history.push(UiHistoryItem::Notice(format!(
+                    "/branch create: invalid branch name '{new_branch}' (must not start with '-')."
+                )));
+                return;
+            }
             match std::process::Command::new("git")
-                .args(["branch", new_branch])
+                .args(["branch", "--", new_branch])
                 .output()
             {
                 Ok(o) if o.status.success() => {
@@ -1035,8 +1038,14 @@ fn show_branch(state: &mut UiState, arg: Option<&str>) {
             }
         }
         Some(name) => {
+            if !is_safe_git_ref_arg(name) {
+                state.history.push(UiHistoryItem::Notice(format!(
+                    "/branch: invalid branch name '{name}' (must not start with '-')."
+                )));
+                return;
+            }
             let Ok(out) = std::process::Command::new("git")
-                .args(["log", "-1", "--oneline", name])
+                .args(["log", "-1", "--oneline", "--", name])
                 .output()
             else {
                 state
@@ -2037,5 +2046,20 @@ mod tests {
         assert_eq!(state.custom_title.as_deref(), Some("my-session"));
         handle_title_slash(&mut state, Some("reset".into()));
         assert!(state.custom_title.is_none());
+    }
+
+    #[test]
+    fn slash_branch_rejects_flag_like_names() {
+        let mut state = UiState::default();
+        show_branch(&mut state, Some("create --upload-pack=evil"));
+        assert!(matches!(
+            state.history.last(),
+            Some(UiHistoryItem::Notice(t)) if t.contains("invalid branch name")
+        ));
+        show_branch(&mut state, Some("--all"));
+        assert!(matches!(
+            state.history.last(),
+            Some(UiHistoryItem::Notice(t)) if t.contains("invalid branch name")
+        ));
     }
 }

@@ -43,7 +43,7 @@ pub fn load_recent_traces() -> Vec<Line<'static>> {
         ))];
     };
 
-    let Ok(body) = std::fs::read_to_string(latest) else {
+    let Ok(file) = std::fs::File::open(latest) else {
         return vec![Line::from(format!(
             "{OVERLAY_TITLE}: cannot read trace file {}",
             latest.display()
@@ -62,12 +62,17 @@ pub fn load_recent_traces() -> Vec<Line<'static>> {
     )));
     lines.push(Line::from(""));
 
+    use std::io::{BufRead as _, Read as _};
+    // 有界流式逐行读取（上限 8 MiB），避免大 trace 文件整文件读入内存。
+    const MAX_TRACE_BYTES: u64 = 8 * 1024 * 1024;
+    let mut reader = std::io::BufReader::new(file.take(MAX_TRACE_BYTES));
+    let mut line_buf = String::new();
     let mut span_count = 0usize;
-    for line in body.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+    while reader.read_line(&mut line_buf).unwrap_or(0) > 0 {
+        let trimmed = line_buf.trim();
+        if !trimmed.is_empty()
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        {
             // 提取 span 的基本信息
             let op = val
                 .get("op")
@@ -76,15 +81,16 @@ pub fn load_recent_traces() -> Vec<Line<'static>> {
             let dur = val
                 .get("duration_ms")
                 .and_then(|v| v.as_u64())
-                .map(|d| format!("{}ms", d))
-                .unwrap_or("-".to_string());
+                .map(|d| format!("{d}ms"))
+                .unwrap_or_else(|| "-".to_string());
 
             lines.push(Line::from(vec![
-                Span::styled(format!("▶ {} ", op), Style::default().fg(Color::Yellow)),
-                Span::styled(format!("({})", dur), Style::default().fg(Color::DarkGray)),
+                Span::styled(format!("▶ {op} "), Style::default().fg(Color::Yellow)),
+                Span::styled(format!("({dur})"), Style::default().fg(Color::DarkGray)),
             ]));
             span_count += 1;
         }
+        line_buf.clear();
     }
 
     if span_count == 0 {

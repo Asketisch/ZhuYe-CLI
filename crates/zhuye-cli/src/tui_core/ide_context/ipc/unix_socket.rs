@@ -387,7 +387,11 @@ pub(super) fn validate_unix_peer_owner(
 pub(super) fn validate_unix_peer_owner(
     _stream: &std::os::unix::net::UnixStream,
 ) -> std::io::Result<()> {
-    Ok(())
+    // 对端 UID 校验在未知 Unix 平台上必须 fail-closed 拒绝，绝不静默放行。
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "peer UID verification is not supported on this platform",
+    ))
 }
 
 #[cfg(unix)]
