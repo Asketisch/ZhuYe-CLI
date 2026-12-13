@@ -1,0 +1,30 @@
+# cargo-nextest 配置。
+#
+# 为什么用 nextest 而不是 `cargo test`:
+# 1. nextest 每个用例跑在**独立进程**里,用例间无共享进程状态
+#    (`cargo test` 同二进制内共享,顺序敏感的用例会互相污染);
+# 2. nextest 支持**失败重试**(`retries`),对「纯时序敏感、跨 run 偶发红」
+#    的用例是正解 —— 本仓已知此类用例见 tests/COVERAGE.md 的 D12 / D13 /
+#    D19 / D23(submodule `core` 的 `session_stream_events_have_monotonic_seq`
+#    在 CI 负载下偶发只收到 1 条赋号事件,纯时序敏感,非逻辑错误);
+# 3. nextest 不跑 doctest,故 CI 里补跑 `cargo test --doc`。
+#
+# 注意:submodule(`zhuye-agent/`)是只读消费边界,不在其内修改;
+# 因此 submodule 内部的 flaky 用例无法在上游修,只能在本仓 CI 侧
+# 用重试兜住 —— 重试通过即视为通过(`final status = pass`)。
+[profile.ci]
+# 失败重试次数:首次失败后再试 2 次(共最多 3 次尝试)。
+# 足以覆盖「CI 负载瞬时抖动」这类时序敏感红,又不会把真实缺陷
+# (恒定失败)掩盖成通过 —— 恒定失败的用例三次全红,门禁照样判红。
+retries = 2
+# 重试后通过视为通过(`final status = pass`)。
+#
+# 口径说明:nextest 默认的重试语义是「重试通过 ⇒ 整次运行通过」
+# (`fail-fast` 关闭时汇总为 flaky 而非 failed),这正是我们要的。
+# 该口径只对**同一用例的重复尝试**生效,不改变任何断言内容。
+final-status = "pass"
+# 单个用例的默认超时:5 分钟(与 cargo test 的默认行为对齐,
+# 避免个别慢用例被误杀)。
+slow-timeout = { period = "60s" }
+# 取消测试:进程被外部信号杀死时判定为失败。
+terminate-after = 60

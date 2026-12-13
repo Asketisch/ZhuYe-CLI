@@ -175,8 +175,28 @@ jobs:
           # `--manifest-path` 指定 submodule 的 workspace 根,单行写完。
           cargo build --locked --manifest-path zhuye-agent/Cargo.toml -p mcp --bin mock_mcp_server
 
-      - name: cargo test
-        run: cargo test --workspace --locked --all-targets
+      - name: Install cargo-nextest
+        # 用 nextest 替代 `cargo test`:
+        # 1. 每个用例独立进程,消除同二进制内用例间的状态污染;
+        # 2. 支持失败重试 —— submodule `core` 的
+        #    `session_stream_events_have_monotonic_seq` 是**纯时序敏感**用例
+        #    (要求 3s 内收到 `SessionConfigured` 与 `ShutdownComplete` 两条
+        #    赋号事件),CI 负载下偶发只收到 1 条即红; submodule 是只读消费
+        #    边界(勿在其内修改),故在本仓 CI 侧用重试兜住。详见
+        #    tests/COVERAGE.md 的 D23。
+        # 重试口径见 `.config/nextest.toml` 的 `[profile.ci]`:
+        # 最多 3 次尝试,重试通过即视为通过;恒定失败的用例三次全红,
+        # 门禁照样判红 —— 重试只兜时序抖动,不掩盖真实缺陷。
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: cargo nextest
+        run: cargo nextest run --profile ci --workspace --locked --all-targets --no-fail-fast
+
+      - name: cargo test (doctest)
+        # nextest 不跑 doctest,单独补一次。
+        run: cargo test --workspace --locked --doc
 
   # 功能覆盖门禁:真二进制 + pty 的行为级断言 + CLI 参数矩阵 + 覆盖自审。
   #

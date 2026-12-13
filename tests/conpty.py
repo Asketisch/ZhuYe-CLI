@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import tempfile
 import time
@@ -19,8 +20,55 @@ def _fail_infrastructure(message: str) -> None:
     raise SystemExit(2)
 
 
-def _read(process) -> str:
-    return process.read()
+def _read_nonblocking(process, timeout: float) -> str:
+    """在 ``timeout`` 秒内尽力读取 pty 输出,读不到就返回空串。
+
+    `PtyProcess.read()` 是**阻塞**调用:底层 socket 没有超时,一旦 TUI
+    不再产生输出,它会一直挂着 —— 调用方写在 `while time.monotonic() < deadline`
+    里的超时判断因此**永远轮不到执行**,整个步骤无限期挂死(2026-12-13
+    Windows CI 的 `functional suite (windows)` 在 ConPTY 步骤卡了 3 小时,
+    workflow 整体判红)。
+
+    改为直接对底层 socket 设超时后读取:超时抛 `socket.timeout`,调用方
+    捕获后当作「本轮没读到」继续走自己的 deadline 逻辑。
+
+    解码口径与 pywinpty 的 `read()` 一致:遇到 UTF-8 截断(多字节字符被
+    拆到两次读取)时补读后续字节,避免把一个汉字劈成两半。
+    """
+    sock = process.fileobj
+    previous = sock.gettimeout()
+    sock.settimeout(timeout)
+    try:
+        data = sock.recv(1024)
+        if not data:
+            # 对端已关闭(EOF):pywinpty 的 `read()` 在此处抛 EOFError,
+            # 此处按「本轮没读到」处理,EOF 的判定交给调用方的
+            # `process.isalive()` 与外层 finally。
+            return ""
+        # 补读被截断的 UTF-8 续字节(与 pywinpty `read()` 同款处理)。
+        while True:
+            try:
+                data.decode("utf-8")
+                break
+            except UnicodeDecodeError:
+                try:
+                    extra = sock.recv(1)
+                except (TimeoutError, socket.timeout):
+                    # 续字节迟迟不到:保留已读部分,交给末尾的 replace 解码。
+                    break
+                if not extra:
+                    break
+                data += extra
+    except (TimeoutError, socket.timeout):
+        return ""
+    except OSError:
+        return ""
+    finally:
+        try:
+            sock.settimeout(previous)
+        except OSError:
+            pass
+    return data.decode("utf-8", errors="replace")
 
 
 def _main() -> int:
@@ -83,7 +131,7 @@ def _main() -> int:
             while time.monotonic() < deadline:
                 if not process.isalive():
                     _fail_infrastructure("TUI 在启动完成前退出")
-                chunk = _read(process)
+                chunk = _read_nonblocking(process, timeout=0.5)
                 if chunk:
                     stream.feed(chunk.encode("utf-8", errors="replace"))
                     boot_text = "\n".join(screen.display)
@@ -100,7 +148,7 @@ def _main() -> int:
             deadline = time.monotonic() + 20
             input_visible = False
             while time.monotonic() < deadline:
-                chunk = _read(process)
+                chunk = _read_nonblocking(process, timeout=0.5)
                 if chunk:
                     stream.feed(chunk.encode("utf-8", errors="replace"))
                     visible = "\n".join(screen.display)
@@ -115,12 +163,9 @@ def _main() -> int:
             process.write(chr(3))
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and process.isalive():
-                try:
-                    chunk = _read(process)
-                    if chunk:
-                        stream.feed(chunk.encode("utf-8", errors="replace"))
-                except EOFError:
-                    break
+                chunk = _read_nonblocking(process, timeout=0.5)
+                if chunk:
+                    stream.feed(chunk.encode("utf-8", errors="replace"))
                 time.sleep(0.05)
             if process.isalive():
                 process.terminate(force=True)
