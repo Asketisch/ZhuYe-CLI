@@ -1,0 +1,22 @@
+{
+  "$schemaNote": "agents-map 项目级配置:阈值/排除/自主权限。autonomy 显式对齐默认(auto 同步,全局守卫与代码搬移 proposal 门禁)。",
+  "ignore_stale_paths": [
+    "plugins/catalog.toml",
+    "event/sys/unix/parse.rs",
+    "tests/live/cli_e2e.toml"
+  ],
+  "ignore_structure_paths": [
+    "crates/zhuye-cli/src/tui_core",
+    "crates/zhuye-cli/src/tui_core/bottom_pane",
+    "crates/zhuye-cli/src/tui_core/chatwidget"
+  ],
+  "governance": {
+    "autonomy": {
+      "doc_sync": "auto",
+      "lessons_evolution": "auto",
+      "local_guard": "auto",
+      "global_guard": "propose",
+      "restructure": "propose"
+    }
+  }
+}

@@ -21,17 +21,18 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 
 | 想了解什么 | 读哪个 AGENTS.md |
 |---|---|
-| slash 命令注册表与唯一解析边界(`SlashCommandId` / `parse_slash` / 权威 JSON 导出;渲染看 `history_render`、执行看 `tui`、门禁看 `tests`) | [src/slash/](crates/zhuye-cli/src/slash/AGENTS.md) |
-| 历史行渲染 / statusline / cells / marker / notify | [src/history_render/](crates/zhuye-cli/src/history_render/AGENTS.md) |
-| 事件循环 / 按键路由 / UiState / 协议投影 / slash 执行分发 | [src/tui/](crates/zhuye-cli/src/tui/AGENTS.md) |
-| 呈现原语(vendored 上游 / 换行 / composer / 快照) | [src/tui_core/](crates/zhuye-cli/src/tui_core/AGENTS.md) |
-| headless 子命令(exec / serve / plugin / skill / mcp / config / hooks / task / pipeline / session 等 23 组 / clap 路由) | [src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
+| slash 命令注册表与唯一解析边界(`SlashCommandId` / `parse_slash` / 权威 JSON 导出;渲染看 `history_render`、执行看 `tui`、门禁看 `tests`) | [crates/zhuye-cli/src/slash/](crates/zhuye-cli/src/slash/AGENTS.md) |
+| 历史行渲染 / statusline / cells / marker / notify | [crates/zhuye-cli/src/history_render/](crates/zhuye-cli/src/history_render/AGENTS.md) |
+| 事件循环 / 按键路由 / UiState / 协议投影 / slash 执行分发 | [crates/zhuye-cli/src/tui/](crates/zhuye-cli/src/tui/AGENTS.md) |
+| 呈现原语(vendored 上游 / 换行 / composer / 快照) | [crates/zhuye-cli/src/tui_core/](crates/zhuye-cli/src/tui_core/AGENTS.md) |
+| headless 子命令(exec / serve / plugin / skill / mcp / config / hooks / task / pipeline / session 等 23 组 / clap 路由) | [crates/zhuye-cli/src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
 | 构建面 / 依赖 / feature / bootstrap / 桩层 / picker | [crates/zhuye-cli/](crates/zhuye-cli/AGENTS.md) |
 | 测试分层 / 组字母 / coverage-audit / CI 门禁 | [tests/](tests/AGENTS.md) |
 | 构建 / 发版 / 安装脚本 | [scripts/](scripts/AGENTS.md) |
 | 架构与系统说明(用户向,中英双语) | [docs/architecture.md](docs/architecture.md) · [README 文档表](README.md)(外链) |
 | 核心引擎(submodule,只读消费) | [zhuye-agent/AGENTS.md](zhuye-agent/AGENTS.md)(外链,展开见下方「submodule 侧索引」) |
 | 贡献流程 / submodule 升级 | [CONTRIBUTING.md](CONTRIBUTING.md)(外链) |
+| 错题沉淀 / 复盘水位线（返工教训与证据） | [LESSONS.md](LESSONS.md) |
 | 第三方来源与许可证 | [NOTICE](NOTICE)(外链) |
 
 **submodule 侧索引(只读)**:`zhuye-agent/` 内已落地同构的分层 AGENTS.md 体系
@@ -91,7 +92,7 @@ ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional
 
 | 模块 | 职责 |
 |------|------|
-| `src/bin/main.rs` | thin binary:clap 路由。无子命令 → TUI;`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 23 个子命令 → headless 执行完退出 |
+| `crates/zhuye-cli/src/bin/main.rs` | thin binary:clap 路由。无子命令 → TUI;`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 23 个子命令 → headless 执行完退出 |
 | `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread,进入 TUI |
 | `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界 |
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
@@ -181,7 +182,7 @@ zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secr
    [tests/README.md](tests/README.md),「能力 × 覆盖层」映射见
    [tests/COVERAGE.md](tests/COVERAGE.md)。
 3. **slash 命令单一事实源 + 覆盖门禁** —— 新增 / 改名 / 改结局的 slash 命令
-   (见上方约束 8):在 `src/slash/` 注册后,`tests/functional/test_slash.py` 的 `MATRIX`
+   (见上方约束 8):在 `crates/zhuye-cli/src/slash/` 注册后,`tests/functional/test_slash.py` 的 `MATRIX`
    必须同步行,写明结局类别(`wired` / `panel` / `placeholder` / `unrecognized` / `exit`)
    与期望屏幕文本;`make coverage-audit` 通过 `--dump-slash-registry` JSON ×
    `MATRIX` AST 做双向差集与类别一致性校验,漏补或错类直接失败。
@@ -194,11 +195,12 @@ zhuye-llm(ModelRegistry)、zhuye-tools(内置工具)、zhuye-config、zhuye-secr
    | 代码改动 | 同步更新 |
    |---|---|
    | 新增 / 移除 src 模块目录 | crate 篇速览表 + 根导航表(有独立漂移契约的目录才建篇) |
-   | slash 命令(注册 / 解析 / 分发结局) | `src/slash/` + `src/tui_core/` + `src/tui/` + `tests/`(S 组) |
-   | 事件循环 / 按键 / UiState / 协议投影 | `src/tui/` |
-   | 呈现原语 / 换行 / 快照 / vendored 边界 | `src/tui_core/` |
-   | headless 子命令 / 参数面 | `src/cli/` |
+   | slash 命令(注册 / 解析 / 分发结局) | `crates/zhuye-cli/src/slash/` + `crates/zhuye-cli/src/tui_core/` + `crates/zhuye-cli/src/tui/` + `tests/`(S 组) |
+   | 事件循环 / 按键 / UiState / 协议投影 | `crates/zhuye-cli/src/tui/` |
+   | 呈现原语 / 换行 / 快照 / vendored 边界 | `crates/zhuye-cli/src/tui_core/` |
+   | headless 子命令 / 参数面 | `crates/zhuye-cli/src/cli/` |
    | 依赖 / feature / bootstrap 装配 / 桩层 / picker | `crates/zhuye-cli/` |
+   | 错题沉淀 / 复盘水位线 | `LESSONS.md`(根目录,见其头部 reviewed-through 水位线) |
    | 测试分层 / 组结构 / 覆盖矩阵 / 套件入口 | `tests/` |
    | 脚本新增 / 移除 / 行为变更 | `scripts/` 速览表 |
    | 用户可见文档(README / docs/ / SECURITY 等中文版) | 同步更新对应 `.en.md`(不在 CI 门禁,必须同步) |

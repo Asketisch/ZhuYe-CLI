@@ -79,6 +79,11 @@
    加垫片并重挂快照,扰动不抵收益。新增文件跟随既有落点:上游镜像文件落根,
    本仓自有原语入既有子目录;`chatwidget/`、`bottom_pane/` 的内部扇出同判。
 
+10. **同步帧序位(deferred-flush)**:`custom_terminal.rs` 的 `set_deferred_flush` 打开后,
+    `insert_history.rs` 跳过帧中 `flush`(由同步帧尾统一单次刷盘),且命中延迟模式时复用
+    `last_known_screen_size` 免去帧内重复 `ioctl`。改历史插入 / 帧尾刷盘顺序时保持该序位不变量
+    (延迟模式外仍须立即 flush 保证滚动区操作先生效);光标样式 / 可见性缓存经 `reset_cursor_cache` 失效。
+
 ## 禁止事项
 
 - 不改回 crates.io 官方版 ratatui / crossterm;不删除 unstable feature 声明。

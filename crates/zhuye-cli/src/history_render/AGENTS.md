@@ -16,12 +16,17 @@
 |---|---|
 | `history_render.rs` | `sanitize_agent_display_text`、`history_item_to_lines`、`fullscreen_item_to_lines`、`render_history_item` 及文本清理单测 |
 | `history_render/statusline.rs` | 状态栏 HUD 渲染、`hud_height`、上下文组成结构与调色板回归测试(`identity_line_colors_follow_palette`) |
-| `history_render/cells/` `marker/` `notify/` | 历史行单元 / 标记 / 通知渲染 |
+| `cells.rs` / `marker.rs` / `notify.rs` | 历史行单元 / 标记 / 通知渲染(单文件子模块,非目录) |
 
 ## 本地契约 / 同步点
 
 1. **v1.12 上下文组成快照**:`ContextUsage.composition` 由 adapter `ContextComposition` 臂投影落账;`format_composition()` 只供 `tui/slash_exec.rs` 的 `/status` 渲染六类分解,**状态栏 HUD 不渲染**(一行 HUD 放不下);空快照 = 尚无数据,整段省略。改渲染口径先看 T 组 `test_turn.py::test_status_shows_context_composition_after_turn`。
-2. **`sanitize_agent_display_text` 安全边界**:向终端输出模型文本前必须经过控制序列清理,保留安全格式的同时剥离终端转义注入;修改须保留单测并过 W 组控制序列注入测试。
+2. **状态栏 Git 分支探测（纯 Rust，零子进程）**：`detect_git_branch` 自当前目录向上遍历祖先
+   解析 `.git/HEAD`（普通仓库读 `.git/HEAD`，worktree 读 `.git` 文件的 `gitdir:` 指针），
+   不 spawn `git` 子进程；detached HEAD / 非仓库返回 `None`。`.git` 文件与 `HEAD` 均有界读取
+   （`read_bounded_small_text`）。回归锚点：`git_branch_tests::detect_git_branch_handles_repo_detached_and_worktree`。
+
+3. **`sanitize_agent_display_text` 安全边界**:向终端输出模型文本前必须经过控制序列清理,保留安全格式的同时剥离终端转义注入;修改须保留单测并过 W 组控制序列注入测试。
 
 ## 禁止事项
 
