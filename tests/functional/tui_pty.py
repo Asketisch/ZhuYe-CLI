@@ -38,6 +38,23 @@ from typing import Callable
 
 # 仓库根:tests/functional/pty.py → 上溯两级。
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def screen_lines(screen) -> list[str]:
+    """防御性读屏:pyte 0.8.2 的宽字符补位格可能残留空字符串数据。
+
+    pyte 给双宽字符的后一格写入 ``data=""`` 的 stub,`Screen.display`
+    渲染时假设 stub 紧跟宽字符并跳过;但 stub 之后若被回车覆写成普通
+    字符、或宽字符本身后补上字符,前导格会以 ``""`` 形式进入渲染并在
+    `char[0]` 处抛 ``IndexError``(2026-12-14 Windows ConPTY 冒烟实测,
+    见 COVERAGE D29)。就地修复:把空数据格补成空格再读 `display`,
+    屏幕文本除该格外不变。
+    """
+    for line in getattr(screen, "buffer", {}).values():
+        for x, cell in line.items():
+            if cell.data == "":
+                line[x] = cell._replace(data=" ")
+    return list(screen.display)
 # 被测二进制:默认 release 产物(与 tests/lib.sh 的约定一致)。
 ZHUYE_CLI_BIN = Path(
     os.environ.get("ZHUYE_CLI_BIN", str(ROOT / "target" / "release" / "zhuye-cli"))
@@ -350,7 +367,7 @@ class TuiSession:
     # ── 屏幕读取 ──────────────────────────────────────────────────────
 
     def display_lines(self) -> list[str]:
-        return list(self._screen.display)
+        return screen_lines(self._screen)
 
     def screen_text(self) -> str:
         return "\n".join(self.display_lines())

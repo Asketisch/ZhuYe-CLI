@@ -14,6 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("ZHUYE_CLI_BIN", ROOT / "target/release/zhuye-cli.exe"))
 
+sys.path.insert(0, str(ROOT / "tests" / "functional"))
+from tui_pty import screen_lines  # noqa: E402
+
 # 两次 Ctrl+C 的间隔。必须**远小于** TUI 的双击退出窗口
 # (`QUIT_DOUBLE_PRESS_WINDOW = 1500ms`,见 `crates/zhuye-cli/src/tui/key_router.rs`),
 # 否则第二次会被当成「新一轮首次按下」而只发中断、不退出。
@@ -139,7 +142,7 @@ def _main() -> int:
                 chunk = _read_nonblocking(process, timeout=0.5)
                 if chunk:
                     stream.feed(chunk.encode("utf-8", errors="replace"))
-                    boot_text = "\n".join(screen.display)
+                    boot_text = "\n".join(screen_lines(screen))
                     # ConPTY 会在 110 列处折行,不能要求提示语在同一行连续出现。
                     boot_visible = "ZhuYe-CLI" in boot_text and "/help" in boot_text
                     if boot_visible:
@@ -156,13 +159,13 @@ def _main() -> int:
                 chunk = _read_nonblocking(process, timeout=0.5)
                 if chunk:
                     stream.feed(chunk.encode("utf-8", errors="replace"))
-                    visible = "\n".join(screen.display)
+                    visible = "\n".join(screen_lines(screen))
                     input_visible = "conpty-input-probe" in visible
                     if input_visible:
                         break
                 time.sleep(0.05)
             if not input_visible:
-                print("\n".join(screen.display)[-1000:], file=sys.stderr)
+                print("\n".join(screen_lines(screen))[-1000:], file=sys.stderr)
                 _fail_infrastructure("输入未出现在 ConPTY 屏幕缓冲")
 
             # 退出:**回合进行中**时单次 Ctrl+C 只发中断(不退出)——

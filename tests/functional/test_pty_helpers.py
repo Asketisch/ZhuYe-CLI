@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from tui_pty import KEY_SEQS, Sandbox, normalize, text_reply, tool_call
+from tui_pty import KEY_SEQS, Sandbox, normalize, screen_lines, text_reply, tool_call
 
 
 def test_normalize_collapses_whitespace() -> None:
@@ -508,3 +508,28 @@ def test_scratchpad_gc_removes_only_stale_and_fails_closed(tmp_path: Path) -> No
             sleeper.kill()
             sleeper.wait()
         fx.cleanup()
+
+
+def test_screen_lines_tolerates_wide_char_stub_overwrite() -> None:
+    """U15 宽字符补位格被覆写后 `screen_lines` 不崩溃(D29)。
+
+    pyte 给双宽字符后一格写入 `data=""` 的 stub;stub 之后被普通字符
+    覆写、或宽字符后紧跟字符时,渲染 `char[0]` 抛 IndexError
+    (2026-12-14 Windows ConPTY 冒烟在读输入回显时崩溃)。`screen_lines`
+    就地把空数据格补成空格:宽字符与正常文本不受影响。
+    """
+    pyte = pytest.importorskip("pyte")
+    screen = pyte.Screen(10, 2)
+    stream = pyte.ByteStream(screen)
+    stream.feed("中x".encode("utf-8"))
+    screen.cursor.x = 0
+    screen.draw("y")
+    lines = screen_lines(screen)
+    assert lines[0].startswith("y"), f"覆写后的首格应为 y,实际:{lines[0]!r}"
+    assert "x" in lines[0], f"尾随字符不应丢失,实际:{lines[0]!r}"
+
+    clean = pyte.Screen(10, 2)
+    pyte.ByteStream(clean).feed("中文abc".encode("utf-8"))
+    assert screen_lines(clean)[0].startswith("中文abc"), (
+        f"正常宽字符行不应被修复逻辑改动,实际:{screen_lines(clean)[0]!r}"
+    )
