@@ -2,7 +2,8 @@
 #
 # 仅由 `git push --tags v*` 或 Actions 手动触发。在三个 OS 上并行构建
 # 各平台原生分发包(macOS/Linux tar.gz / Windows zip),上传到 workflow
-# run,tag 触发时聚合到 GitHub Release。
+# run;演练(workflow_dispatch)亦校验 4 平台归档齐备与 SHA256SUMS 汇总,
+# 仅最后一步上传 GitHub Release 限 tag 触发。
 #
 # 注意:本仓库通过 `zhuye-agent/` submodule 引用核心 crate,CI 必须
 # 递归 checkout submodule 才能编译。
@@ -91,10 +92,9 @@ jobs:
           retention-days: 30
 
   release:
-    name: attach to release
+    name: ${{ startsWith(github.ref, 'refs/tags/v') && 'attach to release' || 'verify release bundle (dry-run)' }}
     needs: build
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -102,10 +102,42 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Verify release archives & SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          for suffix in \
+            "arm64-apple-darwin.tar.gz" \
+            "x86_64-apple-darwin.tar.gz" \
+            "x86_64-unknown-linux-gnu.tar.gz" \
+            "x86_64-pc-windows-msvc.zip"; do
+            if ! compgen -G "zhuye-cli-*-${suffix}" >/dev/null; then
+              echo "FAIL: 缺少预期发布归档 zhuye-cli-*-${suffix}" >&2
+              exit 1
+            fi
+          done
+          rm -f SHA256SUMS.txt
+          sha256sum zhuye-cli-* | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: List downloaded
         run: ls -la release-assets/
 
+      - name: Preview release summary (dry-run)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          {
+            echo "## ZhuYe-CLI Release Bundle Verification (dry-run)"
+            echo ""
+            echo '```text'
+            cat release-assets/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*

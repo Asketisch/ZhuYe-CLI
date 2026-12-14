@@ -36,18 +36,28 @@ make release-check
    —— 该脚本按上述标记**机械解析** `CHANGELOG.md`,改动标题语言、版本头
    格式或占位符会直接打断发版流程。
 
-## 3. 打 tag(`./scripts/create_tag.sh`)
+## 3. 两段式严谨打 tag(`./scripts/create_tag.sh`)
 
-一站式发版:版本 bump + CHANGELOG 转正 + 提交 + annotated tag + 推送。
+平时开发无需重编译;发版采用「先推 `main` 演练、同 SHA 全绿后再原地打 tag」两段式流程:
 
 ```bash
-./scripts/create_tag.sh --dry-run    # 只打印不执行,验证流程首选
-./scripts/create_tag.sh --no-push    # 本地打 tag 不推送
-./scripts/create_tag.sh --yes        # 跳过交互确认
+# 阶段一:本地终检 + 版本 bump + CHANGELOG 转正 + 推 main + 触发 release.yml 演练(不打 tag)
+./scripts/create_tag.sh --prepare --dispatch
+# 仅做全量审查找 --full;纯预览加 --dry-run
+
+# 查看当前 HEAD 在远端 ci + release 的全绿状态
+./scripts/create_tag.sh --status
+
+# 阶段二:确认远端 ci 与 release 均全绿后,在当前 HEAD 原地打 tag 并推送正式发布
+./scripts/create_tag.sh --tag
 ```
 
-- 版本 bump 与 CHANGELOG 转正**必须同一次执行**完成;
-- 推送 `v*` tag 触发 `.github/workflows/release.yml` 发布流水线;
+- 通过 `./scripts/git_pre_push_tag_gate.sh --install` 安装的 `pre-push` 钩子对日常分支推送零阻塞,仅在推送 `v*` tag 时拦截校验;
+- 同步核对父仓锁定的 `zhuye-agent` submodule 指针已合入上游跟踪分支且上游 `CI` / `docs-gate` 已通过;
+- 若仓库当前 `Cargo.toml` 版本尚未打 tag 且 `CHANGELOG.md` 尚未转正(例如待转正当前版本),可直接传 `./scripts/create_tag.sh --prepare <cur> --dispatch`(或 `--allow-current`);
+- 仅涉及纯 TUI 小改时可传 `--skip-release-drill` 凭 `ci` + 上游校验直接打 tag;涉及跨平台构建/submodule 升级时保留 `release.yml` 演练;
+- 版本 bump 与 CHANGELOG 转正由 `--prepare` 同一次提交完成;
+- 推送 `v*` tag 触发 `.github/workflows/release.yml` 正式发布;
 - **测试环境不推真 tag**。
 
 ## 4. 打包与安装

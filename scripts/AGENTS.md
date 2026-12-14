@@ -2,13 +2,16 @@
 
 > **何时读我**:改 `scripts/` 下任何脚本、调整构建打包 / 发版 tag / 安装行为之前,先读本篇。
 
-## 脚本速览(共 4 个脚本)
+## 脚本速览(共 7 个脚本)
 
 | 脚本 | 用途 | 关键行为 |
 |---|---|---|
 | `build.sh` | 跨平台构建 | `--fast`(release-fast)/ `--install` / `--dist`(打包 tar.gz / zip 到 `dist/`)/ `--target=<triple>` 交叉编译 / `--dry-run`;**打包前校验 submodule 已初始化** |
 | `check_workspace_mirror.py` | 镜像校验 | 校验根 `Cargo.toml` 与 `zhuye-agent/Cargo.toml` 的 `[workspace.dependencies]` 及 `[workspace.lints]` 一致性;另核对 `zhuye-*` 别名条目的路径存在性、`package` 字段与裸名条目一致性(2026-12-11 起);由 `make check-mirror` 与 CI `fmt` job 调用 |
-| `create_tag.sh` | 一站式发版 tag | 版本 bump + CHANGELOG 转正 + `Cargo.lock` 过期包校验(自上游成员列表生成期望包集,2026-12-11 起替代旧 `zhuye*` 前缀 grep) + 提交 + annotated tag + 推送;`--dry-run` / `--no-push` / `--yes`;**推送 `v*` tag 触发 `.github/workflows/release.yml`** |
+| `create_tag.sh` | 两段式严谨发版 | `--prepare`(本地终检 + bump/支持 `--allow-current` + CHANGELOG 转正 + `Cargo.lock` 校验 + 推 `main` 可选 `--dispatch`) / `--status` / `--tag`(校验上游 `zhuye-agent` + 本仓 `ci`/`release` 全绿后原地打 `v*` tag 推送);`--skip-release-drill` / `--dry-run` / `--no-push` / `--yes` / `--full` |
+| `release_preflight.sh` | 发版本地终检 | `--fast`(mirror / runner-tests / YAML / fmt) / 默认(加 clippy 与 Windows 交叉 check) / `--full`(加 `make release-check` 与 `dist-dry`);平时开发无需执行 |
+| `check_release_ready.py` | 远端与上游校验 | 核对版本、CHANGELOG、父仓锁定的 `zhuye-agent` 指针(已合入上游 `main` 且上游 `CI`/`docs-gate` 通过)及本仓 `ci` / `release` 状态 |
+| `git_pre_push_tag_gate.sh` | Tag 推送守卫 | Git `pre-push` 钩子入口(`--install` 安装);普通分支零阻塞放行,仅拦截未通过静态门禁或远端全绿校验的 `v*` tag |
 | `install.sh` | 全局安装 | 优先装已有 `target/release/zhuye-cli`(缺失自动构建);默认 `/usr/local/bin`,`--local` → `~/.local/bin`,可 `--install-dir` 自定义 |
 
 `dist/` 产物目录被 gitignore;Makefile 侧入口见根 AGENTS.md 常用命令
@@ -18,7 +21,7 @@
 
 - 新增 / 移除脚本或改变既有 flag 语义 → 更新本篇速览表,并核对根 AGENTS.md
   「常用命令」与 README 的构建发布章节是否需要联动。
-- 发版链路:`create_tag.sh` 的版本 bump 与 `CHANGELOG.md` 转正必须同一次执行完成;
+- 发版链路:先经 `create_tag.sh --prepare` 完成本地终检、版本 bump 与 `CHANGELOG.md` 转正并推 `main` 演练,确认 `create_tag.sh --status` 全绿后再执行 `create_tag.sh --tag` 原地打标;
   只想验证流程用 `--dry-run`,**测试环境不推真 tag**。
 
 ## 注意事项

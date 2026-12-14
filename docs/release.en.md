@@ -42,20 +42,28 @@ two steps: `make release-check` first, then package.
   **mechanically** against those markers; changing the header language,
   version-header format, or placeholder breaks the release flow outright.
 
-## 3. Tagging (`./scripts/create_tag.sh`)
+## 3. Two-Stage Tagging (`./scripts/create_tag.sh`)
 
-One-shot release: version bump + CHANGELOG promotion + commit + annotated
-tag + push.
+Keep daily development free of extra rebuilds; releases use a two-stage flow so the exact commit SHA verified in CI and release rehearsal is tagged in-place:
 
 ```bash
-./scripts/create_tag.sh --dry-run    # print only, preferred for verifying the flow
-./scripts/create_tag.sh --no-push    # create the tag locally without pushing
-./scripts/create_tag.sh --yes        # skip interactive confirmation
+# Stage 1: local preflight + version bump + CHANGELOG promotion + push main + trigger release.yml rehearsal (no tag yet)
+./scripts/create_tag.sh --prepare --dispatch
+# Add --full for full release-check; add --dry-run to preview
+
+# Check whether HEAD is green on both ci and release workflows
+./scripts/create_tag.sh --status
+
+# Stage 2: once ci and release are green on HEAD, tag & push in-place
+./scripts/create_tag.sh --tag
 ```
 
-- The version bump and the CHANGELOG promotion **must happen in the same
-  run**;
-- pushing a `v*` tag triggers the `.github/workflows/release.yml` pipeline;
+- The `pre-push` hook installed via `./scripts/git_pre_push_tag_gate.sh --install` lets normal branch pushes pass immediately and only gates `v*` tag pushes;
+- verifies that the pinned `zhuye-agent` submodule gitlink is merged into its tracked upstream branch and has passed upstream `CI` / `docs-gate`;
+- if `Cargo.toml` is already at an untagged version whose `CHANGELOG.md` section is not promoted yet, pass `--prepare <cur> --dispatch` (or `--allow-current`) to promote it cleanly;
+- for pure TUI tweaks unrelated to packaging/submodule, `--skip-release-drill` allows tagging directly once `ci` and upstream checks pass;
+- the version bump and CHANGELOG promotion still happen in the same commit during `--prepare`;
+- pushing a `v*` tag triggers the `.github/workflows/release.yml` release publish;
 - **never push a real tag from a test environment**.
 
 ## 4. Packaging and Installation
