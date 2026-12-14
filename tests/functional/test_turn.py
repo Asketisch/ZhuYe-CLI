@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -337,7 +338,41 @@ def test_persona_disabled_by_active_config(tui, mock_script, sandbox) -> None:
     )
 
 
-def test_background_bash_updates_ps_tasks_and_auto_wakes(tui, mock_script) -> None:
+def _background_wake_turns(sandbox) -> dict:
+    """读落盘会话,统计独立回合数与后台完成唤醒注入的 user 消息。
+
+    自动唤醒回合由引擎以 `bg-wake-*` submission 提交,落盘时新开独立
+    `turn_id`,且 user 消息文本含 `[background task ... completed ...]`
+    摘要(见 `submission_loop/input.rs::format_background_task_items`)。
+    禁用 `background-watch` 时只有首轮一个 `turn_id`,无此注入消息。
+    以落盘为准可避开屏幕上完成通知与首轮回复的落屏顺序竞态(D27)。
+    """
+    turn_ids = set()
+    texts = []
+    for path in sandbox.session_files():
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("type") != "message":
+                continue
+            if rec.get("turn_id"):
+                turn_ids.add(rec["turn_id"])
+            if rec.get("role") != "user":
+                continue
+            content = rec.get("content")
+            blocks = content if isinstance(content, list) else []
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                text = block.get("text", "")
+                if "[background task" in text and "completed" in text:
+                    texts.append(text)
+    return {"turns": len(turn_ids), "turn_ids": turn_ids, "texts": texts}
+
+
+def test_background_bash_updates_ps_tasks_and_auto_wakes(tui, mock_script, sandbox) -> None:
     """T17 `background-watch` 接线:`bash(run_in_background=true)` 空闲后自动唤醒,并进 `/ps` 与 `/tasks`。"""
     script = mock_script(
         [
@@ -359,16 +394,28 @@ def test_background_bash_updates_ps_tasks_and_auto_wakes(tui, mock_script) -> No
         s.type_text("y")
         s.wait_text("─ ─ ─", timeout=30)
         # 后台任务完成后 `background-watch` 触发空闲自动唤醒:
-        # 1) 完成 Notice 标注 `将自动唤醒`; 2) 在该 Notice 之后无需用户输入即产生新一轮 `• BG_SHORT_OK`。
+        # 1) 完成 Notice 标注 `将自动唤醒`; 2) 无需用户输入即产生新一轮回复。
+        # 回合边界用落盘 `turn_id` 判定(见 D27):唤醒回合会新开独立
+        # `turn_id` 并把 `[background task ... completed]` 摘要注入为 user
+        # 消息;屏幕上完成通知与首轮回复谁先上屏取决于调度,不能靠子串
+        # 相对位置断言。`─ ─ ─` 计数只作屏幕侧佐证(≥2 = 至少两轮收尾)。
         s.wait_text("后台任务完成", timeout=30)
-        txt = s.wait(
-            lambda t: "后台任务完成" in t
-            and "• BG_SHORT_OK" in t.split("后台任务完成", 1)[1],
-            timeout=30,
-            label="自动唤醒回复",
-        )
-        assert "将自动唤醒" in txt, f"完成通知应带自动唤醒标记:\n{txt[-600:]}"
         s.wait_idle(timeout=20)
+        wake = _background_wake_turns(sandbox)
+        assert wake["turns"] >= 2, (
+            "启用 background-watch 后应自动唤醒新开回合(独立 turn_id),"
+            f"实测落盘回合={wake['turns']} turns={sorted(wake['turn_ids'])}\n"
+            f"wake_user={wake['texts']}"
+        )
+        assert wake["texts"], (
+            "自动唤醒回合应注入后台完成摘要(user 消息含 [background task ... completed]):"
+            f"{wake['texts']}"
+        )
+        txt = s.normalized()
+        assert "将自动唤醒" in txt, f"完成通知应带自动唤醒标记:\n{txt[-600:]}"
+        # 分隔线只在回合收尾时渲染且唤醒回合收尾可能晚于本次抓屏,
+        # 故只要求至少一条(首轮收尾已出现),不按计数锁两轮。
+        assert "─ ─ ─" in txt, f"屏幕应至少有首轮收尾分隔线:\n{txt[-600:]}"
         s.type_text("/ps")
         s.key("enter")
         ps_txt = s.wait_text("/ps: background tasks", timeout=15)
@@ -443,10 +490,23 @@ def test_background_watch_disabled_suppresses_auto_wake(
         txt = s.wait_text("后台任务完成", timeout=20)
         assert "将自动唤醒" not in txt, f"禁用后完成通知不应含自动唤醒:\n{txt[-600:]}"
         time.sleep(1.0)
-        txt = s.wait_idle(timeout=15)
-        after_done = txt.split("后台任务完成", 1)[1]
-        assert "NO_WAKE_SHORT_OK" not in after_done, (
-            f"禁用 background-watch 后完成通知之后不应触发自动唤醒:\n{after_done[-600:]}"
+        s.wait_idle(timeout=15)
+        # 不用「完成通知之后的子串」判定(D27 假红):首轮回复与完成通知谁
+        # 先落屏取决于调度,通知可能排在首轮回复之前。改为落盘为准——
+        # 禁用时不得新开独立回合,也不得注入后台完成摘要。
+        wake = _background_wake_turns(sandbox)
+        assert wake["turns"] == 1, (
+            "禁用 background-watch 后不应新开回合(独立 turn_id),"
+            f"实测落盘回合={wake['turns']} turns={sorted(wake['turn_ids'])}\n"
+            f"wake_user={wake['texts']}"
+        )
+        assert not wake["texts"], (
+            "禁用 background-watch 后不应注入后台完成摘要(user 消息):"
+            f"{wake['texts']}"
+        )
+        txt = s.normalized()
+        assert txt.count("─ ─ ─") == 1, (
+            f"禁用后屏幕应只有首轮一轮收尾分隔线:\n{txt[-600:]}"
         )
         assert not s.has_panic()
 
