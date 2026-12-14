@@ -53,6 +53,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 ```bash
 make build                      # cargo build --release -p zhuye-cli
 make run                        # 构建并启动 TUI
+make run-fast                   # release-fast profile 构建并启动(无 LTO、仅自有 crate 增量;本地迭代)
 make check / make check-fast C=zhuye-cli   # 类型检查(全 workspace / 单 crate)
 make check-mirror               # 校验根 Cargo.toml 与 submodule 依赖/lints 镜像一致性
 make test                       # cargo test --workspace
@@ -66,12 +67,22 @@ make release-check              # 发版前全量审查(编译面 + 能力覆盖
 make dist                       # ./scripts/build.sh --dist:构建+打包当前平台分发包到 dist/
 make dist-dry                   # 预览 dist 打包命令
 make install                    # 装到 /usr/local/bin(或 --local → ~/.local/bin)
-make gc                         # 清 incremental/llvm-cov/examples 与 >7 天过期构建单元(Cargo 1.100)
-make gc-deep                    # 深清理:再清 build/deps/.fingerprint(配合全局 sccache 可快速回填)
+make gc                         # 增量目录压到总量上限内(默认 2000MB,LRU)+ 清 llvm-cov/examples 与 >7 天过期构建单元
+make gc DRY_RUN=1               # 只打印将删除的路径,不实际删除
+make gc-release                 # 只清 release/release-fast 的构建单元(保最终二进制与 dev 热缓存)
+make gc-deep                    # 深清理:再清 incremental/build/deps/.fingerprint(配合全局 sccache 可快速回填)
 
 # 全功能测试套件(入口语义与分层单点见 tests/AGENTS.md;make test-suite* 为其封装)
 ./tests/run_all.sh              # 离线全量:能力覆盖层 + Rust 编译面 + 覆盖自审
 ./tests/run_all.sh functional|audit|e2e-gateway|live|live-e2e|live-full|live-practice
+
+# 本地快速回路(可选):被测二进制改用 release-fast(无 LTO、仅自有 crate 增量);
+# CI 与 make release-check 固定 release,发布门禁不受影响。
+ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional
+# 编译面的日常内循环用 -p zhuye-cli:`--workspace` 会连带构建并运行 submodule 引擎 crate 的
+# 全部测试目标(引擎 crate 被 Cargo 自动吸收为 workspace 成员),产物体积与耗时都高出一个量级。
+# 禁止本地设 CARGO_INCREMENTAL=1:它会压过 profile,把增量打开到引擎 crate(增量目录
+# 无界增长,且 sccache 对增量单元直接报错)。
 ```
 
 ## 架构

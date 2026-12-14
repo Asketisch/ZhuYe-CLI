@@ -271,6 +271,7 @@ zhuye-cli preference forget <key>
 
 ```bash
 make build          # release 构建(LTO)
+make run-fast       # release-fast 构建并启动(无 LTO、仅自有 crate 增量)
 make test           # cargo test --workspace
 make test-fast      # nextest 加速(需 cargo-nextest)
 make test-suite     # 全功能测试套件(能力覆盖层 + Rust 编译面 + 覆盖自审)
@@ -291,7 +292,9 @@ make help           # 全部 target
 | `./tests/run_all.sh e2e-gateway` | 真实 HTTP/SSE 全链路:8 组 21 个场景 | 否(本地假 provider,零 token) | 同为 CI 门禁 |
 | `./tests/run_all.sh live` | 真实模型下的完整链路(Plan mode / 子代理 / `/goal` / `/loop`) | 是(需配凭据与配额) | 手动回归;未设 `ZHUYE_LIVE=1` 时跳过、不发请求 |
 
-- `./scripts/build.sh --fast` 用 `release-fast` profile(无 LTO,增量编译快)。
+- `./scripts/build.sh --fast` 用 `release-fast` profile(无 LTO,增量只给 `zhuye-cli`)。
+- 本地快速回路:`ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional`;
+  默认与 `make release-check` 固定 release(发布同款 fat-LTO 产物)。
 - `tests/` 目录集中存放全部测试脚本(分层说明见 `tests/README.md`,功能覆盖矩阵见 `tests/COVERAGE.md`):`./tests/run_all.sh` 一键跑离线全量(能力覆盖层 + Rust 编译面 + 覆盖自审),`./tests/run_all.sh e2e-gateway` 以本地多方言 HTTP/SSE 网关跑通 8 组 20 个全链路场景(零 token),`./tests/run_all.sh live` 是本地 live 端到端脚本(真实 LLM + 真实工具),手动回归 Plan mode / 子代理 / `/goal` / `/loop` 等完整链路。
 - 能力覆盖层用 **真二进制 + pty** 驱动,断言「用户真的看到了什么、真的落了什么盘」;`tests/tools/coverage_audit.py` 会机械核对「声明的 slash 命令」与「已测的命令」——新增命令忘了加用例,CI 直接红。
 - CI(`.github/workflows/release.yml`)仅在 `v*` tag 时于 macOS/Linux/Windows 并行构建分发包,需递归 checkout submodule。

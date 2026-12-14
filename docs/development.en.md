@@ -27,15 +27,28 @@ make build                      # cargo build --release -p zhuye-cli
 ```bash
 make build                      # release build
 make run                        # build and launch the TUI
+make run-fast                   # release-fast build and launch (no LTO, local crate incremental only)
 make check / make check-fast C=zhuye-cli   # type-check (whole workspace / single crate)
 make test                       # cargo test --workspace
 make test-fast                  # cargo nextest (requires cargo-nextest)
 make test-suite                 # ./tests/run_all.sh: full functional suite
 make test-suite-fast            # capability coverage only (skips the cargo compile surface)
 make coverage-audit             # coverage audit: slash commands × test-matrix diff
-make gc                         # clear incremental caches under all profiles in the target dir (no rebuild)
-make gc-deep                    # deep clean: also drop deps/.fingerprint/examples (next build ~ cold build)
+make gc                         # keep incremental under a size cap (2000MB default, LRU) + drop stale build units
+make gc DRY_RUN=1               # print the paths that would be removed, delete nothing
+make gc-release                 # drop only release/release-fast build units (keep binaries and dev hot caches)
+make gc-deep                    # deep clean: also drop incremental/build/deps/.fingerprint (next build ~ cold)
 ```
+
+After editing one line, `cargo check` / `cargo build` use package-level
+incremental compilation for `zhuye-cli` (engine crates produce no incremental
+directories and keep hitting sccache); `make gc` evicts by size cap + LRU and
+never clears a hot incremental unit. `ZHUYE_TEST_PROFILE=release-fast` switches
+the functional-test entrypoint to a no-LTO fast build; the release gate stays on
+`release`. For the daily loop prefer `cargo test -p zhuye-cli`:
+`cargo test --workspace` also builds and runs every test target of the engine
+crates (automatically absorbed as workspace members), an order of magnitude
+larger in both disk and time.
 
 Before submitting any change: `cargo fmt --all -- --check` +
 `cargo clippy --workspace --all-targets -- -D warnings`.

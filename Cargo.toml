@@ -215,19 +215,37 @@ panic = "abort"
 strip = "symbols"
 
 # Fast development profile: no LTO, high parallelism.
+# 增量同样只给 zhuye-cli(见下方 dev/test 的反向开关说明)。
 [profile.release-fast]
 inherits = "release"
 lto = false
 codegen-units = 16
 opt-level = 2
+incremental = false
+
+[profile.release-fast.package.zhuye-cli]
 incremental = true
 
 # ── dev / test profile ──────────────────────────────────────────────────
-# 关闭 incremental 避免磁盘无界膨胀并让全局 sccache 生效；默认仅保留自有 crate
-# 行号表（panic 精确到文件名与行号），需单步变量调试时临时传 CARGO_PROFILE_DEV_DEBUG=2。
+# 增量编译用「反向开关」:根 profile 保持关闭,只对 zhuye-cli 具名打开。
+# Cargo 的 incremental 是 profile 级开关,同时作用于 workspace 成员与 path 依赖;
+# 引擎 crate 在本仓被 Cargo 自动吸收为 workspace 成员,package."*" 不匹配成员 ——
+# 根上开着再用通配符排除行不通,只能根上关、对本仓 crate 具名开。
+# 效果:引擎 crate 与外部依赖不产生增量目录、继续被全局 sccache 命中;
+# 增量目录只剩 zhuye-cli 自己的几个单元。全开增量的对照实测为 2.4 GB / 83 个
+# 单元(其中 zhuye_cli 自身 0.8 GB),且第一次改码要建 425 次 sccache miss 的
+# 增量状态,故不采用;本方案稳态实测 1.6 GB / 14 个单元。
+# 默认仅保留自有 crate 行号表(panic 精确到文件名与行号),需单步变量调试时
+# 临时传 CARGO_PROFILE_DEV_DEBUG=2。
+# 禁止本地设 CARGO_INCREMENTAL=1:会压过以上配置,把增量开到包括引擎 crate
+# 在内的全部 crate(目录无界且 sccache 报错);CI 反向显式写 CARGO_INCREMENTAL=0。
 [profile.dev]
 incremental = false
 debug = "line-tables-only"
+
+# 具名覆盖优先于根 profile:增量只开给本仓自有 crate。
+[profile.dev.package.zhuye-cli]
+incremental = true
 
 # 外部依赖与 zhuye-agent submodule 路径 crate 开发期免生成 DWARF。
 [profile.dev.package."*"]
@@ -237,7 +255,10 @@ debug = 0
 debug = "line-tables-only"
 codegen-units = 256
 
-# 包级覆盖不会从 profile.dev 自动继承到 profile.test，需显式关闭。
+# 包级覆盖不会从 profile.dev 自动继承到 profile.test,需显式打开/关闭。
+[profile.test.package.zhuye-cli]
+incremental = true
+
 [profile.test.package."*"]
 debug = 0
 

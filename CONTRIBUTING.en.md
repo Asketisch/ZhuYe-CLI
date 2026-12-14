@@ -62,6 +62,12 @@ two **compile-surface** checks:
 > builds it automatically if missing), Python 3 + `pytest` + `pyte`
 > (`pip install pytest pyte`). Missing must-have dependencies such as
 > pytest / pyte count as infrastructure errors, not as passing.
+>
+> For a shorter local "edit → functional test" loop use
+> `ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional` (no LTO,
+> incremental only for `zhuye-cli`). The default and `make release-check`
+> stay on `release`, so the release gate is unaffected. The entry script
+> revalidates the binary with `cargo build --profile … --locked` every time.
 
 Note: clippy lint sets differ across rustc versions. If your toolchain is
 newer than CI's, the bar is "no errors from `cargo check` + no new warnings".
@@ -128,6 +134,15 @@ Key points:
 - This repository's `AGENTS.md` records this project's architecture and
   constraints; the submodule-side notes live in `zhuye-agent/AGENTS.md`
   (both in Chinese).
+- **Run `make gc` after a pointer or toolchain upgrade**: Cargo never
+  garbage-collects build directories. An upgrade changes dependency and
+  `zhuye-cli` incremental unit hashes, leaving orphans behind. `make gc` pushes
+  `incremental/` back under `GC_INC_MAX_MB` (2000 MB by default, LRU) and drops
+  stale build units.
+- **Use `cargo test -p zhuye-cli` for the daily loop**: `cargo test --workspace`
+  also builds and runs every test target of the engine crates (automatically
+  absorbed as workspace members), an order of magnitude larger in disk and
+  time. The pre-release gate still runs the full suite.
 
 ### Wiring Log
 

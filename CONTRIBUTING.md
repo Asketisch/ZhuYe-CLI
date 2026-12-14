@@ -51,6 +51,11 @@ python3 tests/tools/coverage_audit.py --strict   # 覆盖自审
 > 前置：`cargo build --release -p zhuye-cli`（入口脚本会自动补建）、
 > Python 3 + `pytest` + `pyte`（`pip install pytest pyte`）。
 > 缺 pytest / pyte 等必测依赖时判基础设施错误，不算通过。
+>
+> 本地想缩短「改码 → 跑功能测试」回路时,用
+> `ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional`(无 LTO、
+> 仅 `zhuye-cli` 开增量);默认与 `make release-check` 固定 `release`,发布门禁
+> 不受影响。入口脚本每次按选定 profile 带 `--locked` 重新校验二进制新鲜度。
 
 注意：不同 rustc 版本的 clippy lint 集有差异，若你的工具链比 CI 新，
 以 `cargo check` 无错误 + 不新增警告为底线。
@@ -101,6 +106,12 @@ git add zhuye-agent && git commit            # 指针与代码适配一起提交
   否则两边会漂移。
 - 本仓库的 `AGENTS.md` 记录本项目的架构与约束,submodule 侧的说明见
   `zhuye-agent/AGENTS.md`。
+- **升级指针或工具链后跑一次 `make gc`**:Cargo 不回收构建目录,升级会让依赖单元
+  与 `zhuye-cli` 的增量单元换 hash、留下孤儿;`make gc` 把增量目录压回
+  `GC_INC_MAX_MB` 上限(默认 2000MB、LRU)并清掉过期构建单元。
+- **日常内循环用 `cargo test -p zhuye-cli`**:`cargo test --workspace` 会连带构建
+  并运行引擎 crate 的全部测试目标(引擎 crate 被 Cargo 自动吸收为 workspace
+  成员),体积与耗时都高一个量级;发布前门禁仍跑全量。
 
 ### 接线记录
 

@@ -97,19 +97,43 @@ wire 协议(Submission / Op / EventMsg)的演进属于引擎仓库,本仓库只�
 
 ## 6. 构建 profile 策略
 
-- `[profile.release]`:thin LTO + `codegen-units = 1` + `strip = "symbols"`,
-  供发布分发。
-- `[profile.release-fast]`:无 LTO、`opt-level = 2`、`incremental = true`,
-  供本地快速迭代(`scripts/build.sh --fast`);产物落在
-  `target/release-fast/`,增量目录不会被 cargo 自动回收 —— 由 `make gc` 清理。
-- `[profile.dev]`:刻意关闭 `incremental` —— cargo 不会自动 GC
-  `target/<profile>/incremental/`,开启增量会让磁盘占用无界增长;代价是
-  首次构建略慢。
-- `[profile.test]`:`debug = 1`(仅行号)+ `codegen-units = 256`,
-  加速测试产物的编译与链接。
+目标是在「改码后重编要快」与「产物目录不无界膨胀」之间取甜点:**增量只给本仓自己的
+crate,磁盘靠总量上限兜底**。
 
-清理面的完整语义(含交叉编译产物根 `target/<triple>/<profile>/`)见根
-`Makefile` 的 `gc` / `gc-deep` 目标。
+- `[profile.release]`:fat LTO + `codegen-units = 1` + `panic = "abort"` +
+  `strip = "symbols"`,供发布分发。`panic = "abort"` 与终端状态复位配合:
+  全局 panic hook 在进程终止前主动复位终端(见 `term/terminal.rs`)。
+- `[profile.dev]`:根上保持 `incremental = false`,只对 `zhuye-cli` 具名打开
+  (`[profile.dev.package.zhuye-cli]`),`debug = "line-tables-only"`(panic 堆栈
+  精确到文件名与行号)。**为什么反向开关**:Cargo 的 `incremental` 是 profile 级
+  开关,同时作用于 workspace 成员与 path 依赖;而 submodule 的引擎 crate 被 Cargo
+  自动吸收为 workspace 成员,`package."*"` 通配符不匹配成员 —— 根上开着再用
+  通配符排除是行不通的,只能根上关、对本仓 crate 具名开。效果:增量目录只剩
+  `zhuye-cli` 自己的几个单元,引擎 crate 与外部依赖不产生增量目录,继续被全局
+  sccache 缓存。
+- `[profile.test]`:与 dev 同口径(`debug = "line-tables-only"`、
+  `codegen-units = 256`,同样只对 `zhuye-cli` 打开增量;包级覆盖不自动从
+  dev 继承)。dev 与 test 的有效设置保持一致,依赖产物才能在 `cargo build` 与
+  `cargo test` 之间共用。
+- `[profile.release-fast]`:无 LTO、`opt-level = 2`,增量同样只给 `zhuye-cli`,
+  供本地快速迭代(`scripts/build.sh --fast`、`make run-fast`),产物落在
+  `target/release-fast/`。
+- `[profile.*.package."*"] debug = 0`:外部依赖开发期与测试期免生成 DWARF。
+
+**增量目录的磁盘上限**由根 `Makefile` 的 `make gc` 兜底(Cargo 自身不回收构建
+目录):每个 `incremental/` 下按单元目录的修改时间从新到旧累加体积,累计超过
+`GC_INC_MAX_MB`(默认 2000)的部分淘汰 —— 本机实测稳态 1.6 GB / 14 个单元
+(含 clippy 的另一套 check 单元),故默认上限取 2000;最近使用的增量单元留着,日常改码后的
+下次构建仍是增量;哈希变化留下的孤儿最旧,最先淘汰。`make gc DRY_RUN=1` 只打印
+待删路径,`make gc-release` 只让出 release 系构建单元。
+
+**不要设置 `CARGO_INCREMENTAL=1`**:它会压过 profile,把增量打开到包括引擎 crate
+在内的全部 crate,增量目录随 submodule 升级无界增长,还会让 sccache 直接报错。
+CI 反向利用同一条规则:workflow 显式写 `CARGO_INCREMENTAL=0`(单次构建用不到
+增量,构建目录与 rust-cache 都不因此膨胀)。
+
+清理面的完整语义(含交叉编译产物根 `target/<triple>/<profile>/`、`gc-release` /
+`gc-deep`)见根 `Makefile` 的 `gc` 系列目标。
 
 ## 7. 深入阅读
 

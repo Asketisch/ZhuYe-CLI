@@ -5,7 +5,42 @@
 
 ## [Unreleased]
 
-(无)
+### 构建
+
+- 增量编译改为「只对 `zhuye-cli` 具名打开」的反向开关:根 `dev` / `test` /
+  `release-fast` profile 保持 `incremental = false`,`[profile.*.package.zhuye-cli]`
+  显式打开。引擎 crate 被 Cargo 自动吸收为 workspace 成员、`package."*"` 不匹配
+  成员,根上开增量再用通配符排除行不通。**A/B 实测**:全开增量为 2.4 GB / 83 个
+  单元且第一次改码 `check` 花 32.9 秒(425 次 sccache miss);本方案稳态 1.6 GB /
+  14 个单元。
+- 改码重编实测(两类改动点 × 3 次取中位数):`cargo check` 6.9 → 2.7 秒(61%↑,
+  深层改动 8.3 → 2.7 秒 / 67%↑)、`cargo build` 11.8 → 5.7 秒(52%↑)、
+  `cargo test --no-run` 15.1 → 7.2 秒(52%↑)、`cargo clippy --all-targets`
+  9.8 → 5.1 秒(48%↑)。
+- `make gc` 的增量清理由「全删」改为**总量上限 LRU**:按单元目录修改时间从新到旧
+  累加体积,超过 `GC_INC_MAX_MB`(默认 2000 MB)才淘汰最旧单元,活跃增量保留,
+  下次改码仍是增量。新增 `make gc DRY_RUN=1`(只打印待删路径)与
+  `make gc-release`(只清 release / release-fast 构建单元,保留最终二进制与 dev
+  热缓存)。
+- 能力覆盖层被测二进制的构建 profile 由 `ZHUYE_TEST_PROFILE` 选择(默认 `release`
+  发布同款 fat-LTO,可选 `release-fast` 无 LTO 快构建);入口导出 `ZHUYE_CLI_BIN`
+  使 Python 层与各子脚本取到同一路径,`make coverage-audit` 跟随该变量,
+  `make release-check` 与 CI 固定 release。新增 `make run-fast`。
+- CI workflow(`ci.yml` / `release.yml`)显式 `CARGO_INCREMENTAL=0`,压过包级增量,
+  单次构建的 build 目录与 rust-cache 不因此膨胀。
+- 顺带记录(本次不改):`target/debug/` 跑完 check / build / test / clippy 全套后的
+  稳态约 7.9 GB(`build/` 下 2043 个单元目录),主要来自 `--workspace --all-targets`
+  连带构建并运行引擎 crate 的全部测试目标(自动成员吸收)。日常内循环建议
+  `cargo test -p zhuye-cli`;改门禁口径需单独决策。
+
+### 文档
+
+- 根 `AGENTS.md` 常用命令与禁止事项、`crates/zhuye-cli/AGENTS.md` 契约 15、
+  `docs/architecture.md` / `docs/development.md` / `CONTRIBUTING.md` 及对应
+  `.en.md` 同步增量范围、`make gc` 三目标与快速回路。
+- `tests/AGENTS.md` 新增构建配置验证矩阵行与 profile 开关说明;
+  `tests/COVERAGE.md` / `tests/README.md` 的构建工具面由 24 断言更新为 58 断言;
+  `README.md` / `README.en.md` 补 `make run-fast` 与 `ZHUYE_TEST_PROFILE`。
 
 ## [0.1.4] — 2026-12-01
 

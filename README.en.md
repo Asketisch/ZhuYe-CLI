@@ -272,6 +272,7 @@ takes precedence); `[active].persona = false` disables injection entirely.
 
 ```bash
 make build          # release build (with LTO)
+make run-fast       # build and launch with release-fast (no LTO, local crate incremental only)
 make test           # cargo test --workspace
 make test-fast      # cargo nextest (requires cargo-nextest)
 make test-suite     # full functional suite (capability coverage + Rust compile surface + coverage audit)
@@ -292,7 +293,9 @@ make help           # list all targets
 | `./tests/run_all.sh e2e-gateway` | Real HTTP/SSE full link: 8 groups / 21 scenarios | No (local fake provider, zero tokens) | Also a CI gate |
 | `./tests/run_all.sh live` | Full link under a real model (Plan mode / sub-agents / `/goal` / `/loop`) | Yes (needs credentials and quota) | Manual regression; skipped without `ZHUYE_LIVE=1`, no requests sent |
 
-- `./scripts/build.sh --fast` uses the `release-fast` profile (no LTO, faster incremental builds).
+- `./scripts/build.sh --fast` uses the `release-fast` profile (no LTO; incremental only for `zhuye-cli`).
+- Faster local loop: `ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional`;
+  the default and `make release-check` stay on `release` (the shipped fat-LTO binary).
 - The `tests/` directory holds all test scripts (layering documented in `tests/README.md`, functional coverage matrix in `tests/COVERAGE.md`): `./tests/run_all.sh` runs the full offline suite in one shot (capability coverage layer + Rust compile surface + coverage audit), `./tests/run_all.sh e2e-gateway` exercises 8 groups / 20 full-link scenarios over real HTTP/SSE via a local multi-dialect fake provider (zero tokens), while `./tests/run_all.sh live` is the local live end-to-end suite (real LLM + real tools) for manually validating Plan mode / sub-agents / `/goal` / `/loop` end-to-end.
 - The capability coverage layer drives the **real binary over a pty** and asserts what the user actually sees and what actually lands on disk; `tests/tools/coverage_audit.py` mechanically diffs "declared slash commands" against "commands under test" — add a command without a test case and CI goes red.
 - The release CI (`.github/workflows/release.yml`) only triggers on a `v*` tag and builds distribution packages in parallel on macOS / Linux / Windows. Submodules must be checked out recursively.

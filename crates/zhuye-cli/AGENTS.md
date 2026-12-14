@@ -266,6 +266,18 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       `experimental_surface.rs` 扩至 27 项断言锚定新增 `PluginProfile` / `PluginsConfigured` / `PluginState` 消费面。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
+15. **增量编译范围:只对 `zhuye-cli` 具名打开**(根 `Cargo.toml` 的
+    `[profile.dev.package.zhuye-cli]` / `[profile.test.package.zhuye-cli]` /
+    `[profile.release-fast.package.zhuye-cli]`):根 profile 保持 `incremental = false`，
+    引擎 crate 虽经 path 依赖引入,却被 Cargo 自动吸收为 workspace 成员,
+    `package."*"` 不匹配成员 —— 用通配符排除行不通,只能反向开关。
+    改块 profile 后引擎 crate 与外部依赖不产生 `incremental/` 目录、继续被全局
+    sccache 命中;Cargo.toml 契约与真实产物的运行时核对由
+    `tests/rust/build_tooling.sh` 断言。**禁止本地设 `CARGO_INCREMENTAL=1`**
+    (压过 profile 把增量开到全部 crate,目录无界且 sccache 报错);CI 反向显式
+    `CARGO_INCREMENTAL=0`。增量目录的磁盘上限由 `make gc` 的 `GC_INC_MAX_MB`
+    (默认 2000MB、LRU)兜底;功能测试入口的 profile 由 `ZHUYE_TEST_PROFILE`
+    选择(默认 release,发布门禁固定 release)。
 
 ## 桩层
 

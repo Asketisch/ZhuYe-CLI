@@ -28,6 +28,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # CI 每次都是单次构建,增量编译只有开销没有复用。Cargo.toml 里给 zhuye-cli 打开
+  # 了包级 incremental(本地改码回路用),这里的显式关闭会压过它:构建目录与
+  # rust-cache 缓存都不因增量目录膨胀。Cargo 在 CI 环境下本就默认关闭增量,
+  # 显式写出是双保险,也让意图不依赖那条隐式规则。
+  CARGO_INCREMENTAL: "0"
   # ── macOS runner 标签(全仓统一,四个 job 共用)────────────────
   # 2026-12 CI 事故:`macos-latest` 指向 macos-26-arm64,该 arm64 池在
   # 高峰期被占满,三个 macOS job 排队 15 分钟拿不到 runner,被 GitHub

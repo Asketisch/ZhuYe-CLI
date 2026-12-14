@@ -24,15 +24,25 @@ make build                      # cargo build --release -p zhuye-cli
 ```bash
 make build                      # release 构建
 make run                        # 构建并启动 TUI
+make run-fast                   # release-fast 构建并启动(无 LTO、仅自有 crate 增量)
 make check / make check-fast C=zhuye-cli   # 类型检查(全 workspace / 单 crate)
 make test                       # cargo test --workspace
 make test-fast                  # cargo nextest(需已安装 cargo-nextest)
 make test-suite                 # ./tests/run_all.sh:全功能套件
 make test-suite-fast            # 只跑能力覆盖层(跳过 cargo 编译面)
 make coverage-audit             # 覆盖自审:slash 命令 × 测试矩阵差集核对
-make gc                         # 清产物根下全部 profile 的 incremental 缓存(不触发重编)
-make gc-deep                    # 深清理:再清 deps/.fingerprint/examples(下次构建接近冷构建)
+make gc                         # 增量目录压到总量上限内(默认 2000MB,LRU)+ 清过期构建单元
+make gc DRY_RUN=1               # 只打印待删路径
+make gc-release                 # 只清 release/release-fast 构建单元(保留最终二进制与 dev 热缓存)
+make gc-deep                    # 深清理:再清 incremental/build/deps/.fingerprint(下次接近冷构建)
 ```
+
+改一行源码后的 `cargo check` / `cargo build` 走 `zhuye-cli` 的包级增量(引擎 crate
+不产生增量目录、继续走 sccache);`make gc` 用总量上限 + LRU 淘汰,不会清掉正在
+使用的热增量。`ZHUYE_TEST_PROFILE=release-fast` 可把功能测试入口切到无 LTO 的
+快构建,发布门禁仍固定 release。日常内循环用 `cargo test -p zhuye-cli`:
+`cargo test --workspace` 会连带构建并运行引擎 crate 的全部测试目标(自动成员
+吸收),产物体积与耗时都高一个量级。
 
 任何改动提交前:`cargo fmt --all -- --check` +
 `cargo clippy --workspace --all-targets -- -D warnings`。

@@ -16,24 +16,40 @@
 #   终端 TUI —— 因此这里额外提供 mock 脚本生成与 pty 相关的基础环境变量,
 #   但**不**提供 wire 会话设施(那由 tests/functional/ 的 pty 层负责)。
 
-# ── 仓库根与二进制定位 ────────────────────────────────────────────────────
+# ── 仓库根与被测二进制定位 ──────────────────────────────────────────────────
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$TESTS_DIR/.." && pwd)"
-ZHUYE_CLI_BIN="${ZHUYE_CLI_BIN:-$ROOT/target/release/zhuye-cli}"
+
+# ZHUYE_TEST_PROFILE:能力覆盖层被测二进制的构建 profile。
+#   release(默认)—— 发布同款 fat-LTO 产物;CI 与 `make release-check` 固定用它,
+#                     日常默认也是它,保证「测的就是要发的」。
+#   release-fast   —— 无 LTO、仅自有 crate 增量的快构建(opt-level 2,运行期语义与
+#                     release 一致)。改一行代码后重编实测从十几秒降到几秒,想缩短
+#                     「改码 → 跑功能测试」回路时用:
+#                       ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional
+#                     代价是 target/release-fast/ 下多一份依赖产物(不想要了
+#                     `make gc-release` 即可)。它不是发布产物,发布前审查不走它。
+ZHUYE_TEST_PROFILE="${ZHUYE_TEST_PROFILE:-release}"
+ZHUYE_CLI_BIN="${ZHUYE_CLI_BIN:-$ROOT/target/$ZHUYE_TEST_PROFILE/zhuye-cli}"
+# 导出给下游:Python 层(tui_pty.py)、e2e 网关与 live 脚本各自也有「ZHUYE_CLI_BIN
+# 优先、否则回退 target/release/」的默认值;导出后它们与本文件取到同一条路径,
+# 不会各算各的(否则 release-fast 回路里入口构建的与被测的会是两份二进制)。
+export ZHUYE_CLI_BIN
 
 # ensure_release_binary:入口统一调用,保证被测二进制与源码一致。
 # 「缺了才建」的旧写法在 submodule 指针升级 / 源码变更后会让旧二进制
 # 冒充新行为(实测:v0.1.8 升级后本地与 CI macos 缓存均出现假绿)。
 # 改为每次走 cargo build —— 无改动时增量判定是秒级,不构成负担;带
 # --locked 让 Cargo.lock 过期在套件入口就响亮失败,而不是拖到测试层。
-# 若显式指定了外部 ZHUYE_CLI_BIN(非默认构建产物路径),则信任用户自带
-# 的二进制,不代跑 cargo(产物路径归用户自己保证新鲜)。
+# 构建的 profile 跟随 ZHUYE_TEST_PROFILE。
+# 若显式指定了外部 ZHUYE_CLI_BIN(不等于当前 profile 的默认构建产物路径),则
+# 信任用户自带的二进制,不代跑 cargo(产物路径归用户自己保证新鲜)。
 ensure_release_binary() {
-    if [ "$ZHUYE_CLI_BIN" = "$ROOT/target/release/zhuye-cli" ]; then
-        echo "── 校验/刷新 release 二进制 ──"
+    if [ "$ZHUYE_CLI_BIN" = "$ROOT/target/$ZHUYE_TEST_PROFILE/zhuye-cli" ]; then
+        echo "── 校验/刷新 $ZHUYE_TEST_PROFILE 二进制 ──"
         cargo build --manifest-path "$ROOT/Cargo.toml" \
-            --release -p zhuye-cli --quiet --locked || {
-            echo "FAIL: release 二进制构建失败(Cargo.lock 过期或编译错误)" >&2
+            --profile "$ZHUYE_TEST_PROFILE" -p zhuye-cli --quiet --locked || {
+            echo "FAIL: $ZHUYE_TEST_PROFILE 二进制构建失败(Cargo.lock 过期或编译错误)" >&2
             exit 2
         }
     fi
@@ -310,10 +326,10 @@ make_mock_script() {
     done
 }
 
-# require_binary:确认 release 二进制存在,否则提示构建命令后退出。
+# require_binary:确认被测二进制存在,否则提示构建命令后退出。
 require_binary() {
     if [ ! -x "$ZHUYE_CLI_BIN" ]; then
-        echo "FAIL: $ZHUYE_CLI_BIN 不存在;先执行 cargo build --release -p zhuye-cli" >&2
+        echo "FAIL: $ZHUYE_CLI_BIN 不存在;先执行 cargo build --profile $ZHUYE_TEST_PROFILE -p zhuye-cli" >&2
         exit 2
     fi
 }

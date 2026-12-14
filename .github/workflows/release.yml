@@ -20,6 +20,11 @@ on:
 permissions:
   contents: write       # softprops/action-gh-release 上传资产所需
 
+env:
+  # 与 ci.yml 同口径:发布构建是单次构建,显式关闭增量编译,压过 Cargo.toml 里
+  # 给 zhuye-cli 打开的包级 incremental。
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   build:
     name: build (${{ matrix.os }})

@@ -26,10 +26,10 @@ source "$HERE/../lib.sh"
 
 cd "$ROOT"
 
-# release 二进制不存在则构建(幂等)
+# 被测二进制不存在则构建(幂等);profile 跟随 lib.sh 的 ZHUYE_TEST_PROFILE。
 if [ ! -x "$ZHUYE_CLI_BIN" ]; then
-    echo "── 构建 release 二进制 ──"
-    cargo build --release -p zhuye-cli --quiet || exit 2
+    echo "── 构建 $ZHUYE_TEST_PROFILE 二进制 ──"
+    cargo build --profile "$ZHUYE_TEST_PROFILE" -p zhuye-cli --quiet || exit 2
 fi
 
 if ! require_cmd python3; then

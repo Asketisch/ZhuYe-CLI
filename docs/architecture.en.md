@@ -114,21 +114,52 @@ StateGraph transitions) see the submodule's
 
 ## 6. Build Profile Strategy
 
-- `[profile.release]`: thin LTO + `codegen-units = 1` + `strip = "symbols"`,
-  for release distribution.
-- `[profile.release-fast]`: no LTO, `opt-level = 2`, `incremental = true`, for
-  fast local iteration (`scripts/build.sh --fast`); artifacts land in
-  `target/release-fast/`, and cargo never reclaims that incremental
-  directory — `make gc` does.
-- `[profile.dev]`: `incremental` is deliberately disabled — cargo does not
-  garbage-collect `target/<profile>/incremental/`, so leaving it on makes disk
-  usage grow without bound; the cost is a slightly slower first build.
-- `[profile.test]`: `debug = 1` (line tables only) + `codegen-units = 256`, to
-  speed up compiling and linking test artifacts.
+The sweet spot is "incremental compilation only for this repo's own crate, with
+a hard disk ceiling": fast recompiles after an edit without unbounded cache
+growth.
+
+- `[profile.release]`: fat LTO + `codegen-units = 1` + `panic = "abort"` +
+  `strip = "symbols"`, for release distribution. `panic = "abort"` pairs with
+  the global panic hook that restores the terminal before the process exits
+  (see `term/terminal.rs`).
+- `[profile.dev]`: the root profile keeps `incremental = false`; incremental
+  compilation is enabled **only** for `zhuye-cli` via
+  `[profile.dev.package.zhuye-cli]`, with `debug = "line-tables-only"` so panic
+  traces still have file:line. Why inverted: Cargo's `incremental` is a
+  profile-wide switch that covers both workspace members and path dependencies,
+  and the engine crates from the `zhuye-agent` submodule are automatically
+  absorbed as workspace members — the `"*"` package wildcard does **not** match
+  members. So "turn it on globally, exclude dependencies via `*`" cannot work;
+  the root must stay off and the local crate opted in by name. Result: only a
+  handful of `zhuye-cli` incremental units exist; engine and registry crates
+  produce no incremental directories and keep hitting the shared sccache.
+- `[profile.test]`: same effective settings as dev (`debug = "line-tables-only"`,
+  `codegen-units = 256`, incremental likewise only for `zhuye-cli` — package
+  overrides are not inherited from dev). Keeping dev and test aligned lets
+  `cargo build` and `cargo test` share dependency artifacts.
+- `[profile.release-fast]`: no LTO, `opt-level = 2`, incremental likewise only
+  for `zhuye-cli`; for fast local iteration (`scripts/build.sh --fast`,
+  `make run-fast`), with artifacts in `target/release-fast/`.
+- `[profile.*.package."*"] debug = 0`: no DWARF for external dependencies.
+
+**The disk ceiling** is enforced by `make gc` in the root `Makefile` (Cargo does
+not garbage-collect build directories): under each `incremental/`, unit
+directories are accumulated newest-first by mtime, and everything past
+`GC_INC_MAX_MB` (2000 by default; measured steady state here is 1.6 GB / 14
+units, including a second set of check units from clippy). Recently used units survive so
+the next build after an edit is still incremental; orphaned units from hash
+changes are oldest and evicted first. `make gc DRY_RUN=1` only lists what would
+be deleted; `make gc-release` drops only release-family build units.
+
+**Never set `CARGO_INCREMENTAL=1` locally**: it overrides the profiles and
+enables incremental for every crate including the engine crates, causing
+unbounded incremental directories and an sccache error. CI does the opposite
+explicitly: its workflows set `CARGO_INCREMENTAL=0` (single-shot builds gain
+nothing from incremental, and neither the build dir nor rust-cache bloats).
 
 For the full cleanup semantics (including cross-compilation roots
-`target/<triple>/<profile>/`) see the `gc` / `gc-deep` targets in the root
-`Makefile`.
+`target/<triple>/<profile>/`, `gc-release` and `gc-deep`) see the `gc` family of
+targets in the root `Makefile`.
 
 ## 7. Further Reading
 

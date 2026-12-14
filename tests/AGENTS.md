@@ -23,6 +23,11 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 无参 = 前三默认入口;入口先 `ensure_release_binary` 保证二进制与源码对齐;离线套件
 `ZHUYE_MODEL=mock/mock-1` 或本地 `TuiScriptedGateway` + 隔离 HOME(mktemp),不依赖外网与 API key。
 
+`ensure_release_binary` 的构建 profile 由 `ZHUYE_TEST_PROFILE` 决定(默认 `release`,
+发布同款 fat-LTO 产物;可选 `release-fast`,无 LTO、仅 `zhuye-cli` 开增量),
+并把定位到的 `ZHUYE_CLI_BIN` 导出给下游 Python / 子脚本,避免入口构建的和被测的
+是两份二进制。`make release-check` 显式钉死 `release`,CI 也固定 `release`。
+
 ## 验证矩阵(按改动范围选跑;根篇检查表步骤 6 的单点)
 
 | 改动范围 | 必跑命令 |
@@ -32,6 +37,7 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 | TUI 行为(渲染 / 按键 / 弹层 / 轮次 / 落盘 / CLI 语义) | `./tests/run_all.sh functional` |
 | slash 命令 | `./tests/run_all.sh functional` + `make coverage-audit` |
 | CLI 子命令参数面 | `./tests/run_all.sh rust` |
+| 构建配置(profile / Makefile 清理目标 / 测试入口的二进制 profile) | `./tests/run_all.sh rust`(内含 `build_tooling.sh` 的文件系统断言与 profile 桩测试)+ `make check-mirror` |
 | 仅文档 / 注释 | 无需跑测试,自查链接与命令是否仍有效 |
 | 发版前 | `make release-check` |
 
@@ -50,6 +56,8 @@ CI 的 `test` job 用 `cargo nextest run --profile ci --workspace --locked --all
   D12 / D13 / D19 / D23)。**恒定失败的用例三次全红仍判红**,重试只兜时序抖动,
   不掩盖真实缺陷;
 - nextest 不跑 doctest,CI 另有一条 `cargo test --workspace --locked --doc`。
+- CI workflow 显式设 `CARGO_INCREMENTAL=0`(压过 Cargo.toml 里给 `zhuye-cli`
+  打开的包级增量):单次构建用不到增量,构建目录与 rust-cache 都不因此膨胀。
 
 本地复现 CI 口径用 `cargo nextest run --profile ci`(需已安装 cargo-nextest,
 `make test-fast` 亦基于 nextest)。
