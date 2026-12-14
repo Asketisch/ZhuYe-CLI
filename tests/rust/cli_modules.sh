@@ -254,6 +254,12 @@ assert_exit "lsp ls 离线退出码为 0" 0 "$LAST_RC"
 run_cli "$TMP/mcp_ls.txt" mcp ls
 assert_exit "mcp ls 离线退出码为 0" 0 "$LAST_RC"
 
+run_cli "$TMP/mcp_auth_help.txt" mcp auth --help
+assert_contains "mcp auth --help 含 usage" "Usage:" "$TMP/mcp_auth_help.txt"
+
+run_cli "$TMP/cfg_ls.txt" config ls
+assert_contains "config ls 含 compact.trigger_ratio" "compact.trigger_ratio" "$TMP/cfg_ls.txt"
+
 run_cli "$TMP/exec_help.txt" exec --help
 assert_contains "exec --help 含 prompt-profile" "prompt-profile" "$TMP/exec_help.txt"
 

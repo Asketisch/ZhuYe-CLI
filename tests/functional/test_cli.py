@@ -964,3 +964,57 @@ def test_bundled_plugin_cli_and_profile_config_roundtrip(sandbox) -> None:
     assert r_unset.returncode == 0
     r_doc2 = run_cli(sandbox, "doctor", "--dump-config")
     assert json.loads(r_doc2.stdout)["plugins"]["profile"] == "standard"
+
+
+def test_cli_v025_mcp_auth_config_ratio_and_project_plugin(sandbox) -> None:
+    """C27 `compact.trigger_ratio` / `mcp auth` 校验 / `--scope project` 与 `.claude-plugin/plugin.json` `plugin show`."""
+    # 1. compact.trigger_ratio 读写往返
+    r_set = run_cli(sandbox, "config", "set", "compact.trigger_ratio", "0.72")
+    assert r_set.returncode == 0, f"config set trigger_ratio 失败:{r_set.stderr}"
+    r_show = run_cli(sandbox, "config", "show")
+    assert r_show.returncode == 0 and "0.72" in r_show.stdout, f"config show 应含 0.72:\n{r_show.stdout}"
+    r_unset = run_cli(sandbox, "config", "unset", "compact.trigger_ratio")
+    assert r_unset.returncode == 0
+    r_ls = run_cli(sandbox, "config", "ls")
+    assert "compact.trigger_ratio" in r_ls.stdout and "0.72" not in r_ls.stdout
+
+    # 2. mcp auth 对 stdio server 明确拒斥(证明路由到真实传输校验而非空桩)
+    r_add = run_cli(sandbox, "mcp", "add", "local_stdio", "--command", "cat")
+    assert r_add.returncode == 0, f"mcp add 失败:{r_add.stderr}"
+    r_auth = run_cli(sandbox, "mcp", "auth", "local_stdio")
+    assert r_auth.returncode != 0
+    assert "HTTP/SSE" in (r_auth.stderr + r_auth.stdout), (
+        f"mcp auth stdio 应提示仅支持 HTTP/SSE:\n{r_auth.stderr}\n{r_auth.stdout}"
+    )
+
+    # 3. project scope 安装 + load_with_workspace 发现 + `.claude-plugin/plugin.json` / `@builtin` show + uninstall
+    proj_src = sandbox.cwd / "src_proj_plugin"
+    (proj_src / ".claude-plugin").mkdir(parents=True)
+    (proj_src / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "proj-demo", "version": "0.2.0", "author": "CI"}),
+        encoding="utf-8",
+    )
+    r_inst = run_cli(sandbox, "plugin", "install", str(proj_src), "--scope", "project")
+    assert r_inst.returncode == 0, f"project scope install 失败:{r_inst.stderr}"
+    proj_registry = sandbox.cwd / ".zhuye" / "plugins" / "installed_plugins.json"
+    assert proj_registry.is_file(), "project scope 应写 <cwd>/.zhuye/plugins/installed_plugins.json"
+    user_registry = Path(sandbox.home) / ".zhuye" / "plugins" / "installed_plugins.json"
+    if user_registry.is_file():
+        assert "proj-demo@inline" not in user_registry.read_text(encoding="utf-8")
+
+    r_pl = run_cli(sandbox, "plugin", "list")
+    assert r_pl.returncode == 0 and "proj-demo@inline" in r_pl.stdout, (
+        f"plugin list 应合并 workspace 项目级插件:\n{r_pl.stdout}"
+    )
+    r_show_proj = run_cli(sandbox, "plugin", "show", "proj-demo@inline")
+    assert r_show_proj.returncode == 0 and "0.2.0" in r_show_proj.stdout, (
+        f"plugin show 应支持 .claude-plugin/plugin.json:\n{r_show_proj.stdout}"
+    )
+    r_show_builtin = run_cli(sandbox, "plugin", "show", "plan-mode@builtin")
+    assert r_show_builtin.returncode == 0 and "[builtin:plan-mode@builtin]" in r_show_builtin.stdout, (
+        f"plugin show 应支持 @builtin:\n{r_show_builtin.stdout}"
+    )
+    r_un = run_cli(sandbox, "plugin", "uninstall", "proj-demo@inline", "--scope", "project", "-y")
+    assert r_un.returncode == 0, f"project scope uninstall 失败:{r_un.stderr}"
+    r_pl_after = run_cli(sandbox, "plugin", "list")
+    assert "proj-demo@inline" not in r_pl_after.stdout

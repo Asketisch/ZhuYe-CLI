@@ -330,6 +330,14 @@ def test_disabled_plan_mode_fails_closed(tui, mock_script, sandbox) -> None:
             f"禁用态提交 /plan 应返回明确错误提示:\n{txt2[-600:]}"
         )
 
+        # 3. 禁用态下 `/mode plan` 亦应 fail-closed 返回禁用错误而非切到 Plan 模式。
+        s.type_text("/mode plan")
+        s.key("enter")
+        txt3 = s.wait_text("set_permission_mode", timeout=20)
+        assert "plan-mode" in txt3 and "未启用" in txt3, (
+            f"禁用态提交 /mode plan 应被引擎拦截:\n{txt3[-600:]}"
+        )
+
 
 def test_pure_profile_disables_default_plugins_unless_whitelisted(
     tui, mock_script, sandbox
