@@ -229,6 +229,8 @@ enum McpAction {
     Test { name: String },
     /// 打印某个 server 的完整 TOML 配置。
     Show { name: String },
+    /// 为远程 HTTP/SSE MCP server 执行 OAuth PKCE 登录并保存令牌至 secrets。
+    Auth { name: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -696,6 +698,7 @@ fn main() -> anyhow::Result<()> {
             },
             McpAction::Test { name } => block_on_cli(zhuye_cli::cli::mcp::test(&name))?,
             McpAction::Show { name } => zhuye_cli::cli::mcp::show(&name),
+            McpAction::Auth { name } => block_on_cli(zhuye_cli::cli::mcp::auth(&name))?,
         },
         Some(Command::Config { action }) => match action {
             ConfigAction::Show { reveal } => zhuye_cli::cli::config::show(reveal),

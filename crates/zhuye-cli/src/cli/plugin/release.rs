@@ -431,8 +431,7 @@ async fn download_to_file_with_sha256(
 
 /// 裸名安装入口:读默认 plugins root 并透传 release API env 覆盖。
 pub async fn install_from_release(name: &str, scope: PluginScope) -> Result<()> {
-    let root = zhuye_plugin::default_plugins_root()
-        .ok_or_else(|| anyhow!("HOME unset; cannot locate plugins dir"))?;
+    let root = super::plugins_root_for_scope(scope)?;
     let api_override = std::env::var("ZHUYE_PLUGIN_RELEASE_API")
         .ok()
         .map(|s| s.trim().to_string())

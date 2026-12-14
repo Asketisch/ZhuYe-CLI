@@ -101,6 +101,7 @@ pub fn allowed_keys() -> &'static [&'static str] {
         "ollama.num_gpu",
         "ollama.timeout_secs",
         "compact.trigger_tokens",
+        "compact.trigger_ratio",
         "model.context_window",
         "model.reasoning_effort",
         "hooks.enabled",
@@ -167,6 +168,13 @@ pub fn apply_set(cfg: &mut ZhuyeConfig, key: &str, value: &str) -> Result<(), St
             group_mut(cfg, "ollama").timeout_secs = Some(parse_u64(value, key)?);
         }
         "compact.trigger_tokens" => cfg.compact.trigger_tokens = Some(parse_u32(value, key)?),
+        "compact.trigger_ratio" => {
+            let ratio = value
+                .trim()
+                .parse::<f32>()
+                .map_err(|_| format!("invalid value '{value}' for {key} (expected f32)"))?;
+            cfg.compact.trigger_ratio = Some(ratio);
+        }
         "model.context_window" => {
             let sec = cfg.model.get_or_insert_with(Default::default);
             sec.context_window = Some(parse_u32(value, key)?);
@@ -224,6 +232,7 @@ pub fn apply_unset(cfg: &mut ZhuyeConfig, key: &str) -> Result<(), String> {
         "ollama.num_gpu" => group_mut(cfg, "ollama").num_gpu = None,
         "ollama.timeout_secs" => group_mut(cfg, "ollama").timeout_secs = None,
         "compact.trigger_tokens" => cfg.compact.trigger_tokens = None,
+        "compact.trigger_ratio" => cfg.compact.trigger_ratio = None,
         "model.context_window" => {
             if let Some(m) = cfg.model.as_mut() {
                 m.context_window = None;
@@ -302,6 +311,10 @@ pub fn current_value_of(cfg: &ZhuyeConfig, key: &str) -> String {
         "compact.trigger_tokens" => cfg
             .compact
             .trigger_tokens
+            .map_or_else(String::new, |v| v.to_string()),
+        "compact.trigger_ratio" => cfg
+            .compact
+            .trigger_ratio
             .map_or_else(String::new, |v| v.to_string()),
         "model.context_window" => cfg
             .model
@@ -445,5 +458,23 @@ model = "claude-3-5-sonnet-latest"
         assert_eq!(current_value_of(&cfg, "plugins.profile"), "standard");
         assert!(apply_set(&mut cfg, "plugins.profile", "invalid").is_err());
         assert!(apply_set(&mut cfg, "nope", "x").is_err());
+    }
+
+    #[test]
+    fn compact_trigger_ratio_roundtrip_preserves_trigger_tokens() {
+        let mut cfg = ZhuyeConfig::default();
+        apply_set(&mut cfg, "compact.trigger_ratio", "0.75").unwrap();
+        assert_eq!(current_value_of(&cfg, "compact.trigger_ratio"), "0.75");
+        apply_set(&mut cfg, "compact.trigger_tokens", "32000").unwrap();
+        assert_eq!(cfg.compact.trigger_tokens, Some(32_000));
+        assert_eq!(
+            cfg.compact.trigger_ratio,
+            Some(0.75),
+            "设置 trigger_tokens 时不得覆盖清空 trigger_ratio"
+        );
+        apply_unset(&mut cfg, "compact.trigger_ratio").unwrap();
+        assert_eq!(cfg.compact.trigger_ratio, None);
+        assert_eq!(current_value_of(&cfg, "compact.trigger_ratio"), "<unset>");
+        assert!(apply_set(&mut cfg, "compact.trigger_ratio", "not_a_float").is_err());
     }
 }

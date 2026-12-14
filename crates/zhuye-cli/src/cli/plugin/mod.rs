@@ -28,6 +28,24 @@ fn plugins_root() -> anyhow::Result<std::path::PathBuf> {
         .ok_or_else(|| anyhow!("HOME unset; cannot locate plugins dir"))
 }
 
+/// 解析不同安装作用域对应的插件根目录：`Project` 落在 `<cwd>/.zhuye/plugins`。
+pub(super) fn plugins_root_for_scope(scope: PluginScope) -> anyhow::Result<std::path::PathBuf> {
+    if scope == PluginScope::Project {
+        let cwd = std::env::current_dir().context("cannot determine current working directory")?;
+        return Ok(cwd.join(".zhuye").join("plugins"));
+    }
+    plugins_root()
+}
+
+/// 加载全局插件管理器并合并当前工作区 `<cwd>/.zhuye/plugins` 中的项目级插件。
+fn load_manager_with_workspace() -> anyhow::Result<(PluginManager, std::path::PathBuf)> {
+    let root = plugins_root()?;
+    let cwd = std::env::current_dir().ok();
+    let mgr = PluginManager::load_with_workspace(&root, cwd.as_deref())
+        .with_context(|| format!("failed to load PluginManager at {}", root.display()))?;
+    Ok((mgr, root))
+}
+
 fn marketplaces_path() -> anyhow::Result<std::path::PathBuf> {
     zhuye_plugin::default_marketplaces_path()
         .ok_or_else(|| anyhow!("HOME unset; cannot locate marketplaces file"))
@@ -45,7 +63,7 @@ fn marketplaces_path() -> anyhow::Result<std::path::PathBuf> {
 /// GitHub Release 下载对应 `.tar.gz`(sha256 fail-closed 校验)后交给
 /// `install_local` 直装,行为锚点见 C23。
 pub async fn install(path: &Path, scope: PluginScope) -> anyhow::Result<()> {
-    let root = plugins_root()?;
+    let root = plugins_root_for_scope(scope)?;
     let mut mgr = PluginManager::load(&root)?;
 
     let raw = path.to_string_lossy();
@@ -115,8 +133,7 @@ fn render_install_report(report: &zhuye_plugin::InstallReport, marketplace: &str
 
 /// 列出已安装插件与内建 bundled 插件（含启用状态与 profile）。
 pub fn list() -> anyhow::Result<()> {
-    let root = plugins_root()?;
-    let mgr = PluginManager::load(&root)?;
+    let (mgr, root) = load_manager_with_workspace()?;
     let cfg = zhuye_config::load_default();
     let enabled_set: HashSet<String> = cfg.plugins.enabled_plugins.iter().cloned().collect();
     let items = mgr.list_with_enabled(&enabled_set);
@@ -177,8 +194,7 @@ pub fn list() -> anyhow::Result<()> {
 
 /// 显示插件元数据详情（支持外部已安装插件与内建 bundled 插件）。
 pub fn info(id_str: &str) -> anyhow::Result<()> {
-    let root = plugins_root()?;
-    let mgr = PluginManager::load(&root)?;
+    let (mgr, _root) = load_manager_with_workspace()?;
     let target = parse_id_or_bundled(id_str)?;
     let cfg = zhuye_config::load_default();
     if let Some(id) = target.full_id.as_ref()
@@ -230,8 +246,7 @@ pub fn info(id_str: &str) -> anyhow::Result<()> {
 pub fn enable(id_str: &str) -> anyhow::Result<()> {
     let target = parse_id_or_bundled(id_str)?;
     let is_bundled = zhuye_plugin::is_bundled_plugin(&target.short_name);
-    let root = plugins_root()?;
-    let mgr = PluginManager::load(&root)?;
+    let (mgr, _root) = load_manager_with_workspace()?;
     let installed = target
         .full_id
         .as_ref()
@@ -329,7 +344,7 @@ pub fn disable(id_str: &str) -> anyhow::Result<()> {
 
 /// 卸载指定 scope 的插件并从配置文件中移除启停记录。
 pub fn uninstall(id_str: &str, scope: PluginScope, yes: bool) -> anyhow::Result<()> {
-    let root = plugins_root()?;
+    let root = plugins_root_for_scope(scope)?;
     let mut mgr = PluginManager::load(&root)?;
     let id = parse_id(id_str)?;
     if mgr.lookup_entry(&id).is_none() {
@@ -363,26 +378,45 @@ pub fn uninstall(id_str: &str, scope: PluginScope, yes: bool) -> anyhow::Result<
     Ok(())
 }
 
-/// 输出插件清单 `plugin.toml` 原文。
+/// 输出插件清单原文（支持 `plugin.toml` / `.claude-plugin/plugin.json` 与 `@builtin` 内建插件）。
 pub fn show_manifest(id_str: &str) -> anyhow::Result<()> {
-    let root = plugins_root()?;
-    let mgr = PluginManager::load(&root)?;
-    let id = parse_id(id_str)?;
-    let entry = mgr
-        .lookup_entry(&id)
-        .ok_or_else(|| anyhow!("plugin '{id}' not installed"))?;
-    let manifest_path = entry.install_path.join("plugin.toml");
-    if !manifest_path.exists() {
-        return Err(anyhow!(
-            "manifest missing at {}; plugin cache may be corrupted",
-            manifest_path.display()
-        ));
+    let (mgr, _root) = load_manager_with_workspace()?;
+    let target = parse_id_or_bundled(id_str)?;
+    let cfg = zhuye_config::load_default();
+    if let Some(entry) = target.full_id.as_ref().and_then(|id| mgr.lookup_entry(id)) {
+        let manifest_path = PluginManifest::find_in_dir(&entry.install_path).ok_or_else(|| {
+            anyhow!(
+                "manifest missing under {}; expected plugin.toml or .claude-plugin/plugin.json",
+                entry.install_path.display()
+            )
+        })?;
+        let text = std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("read {}", manifest_path.display()))?;
+        println!("[{}]", manifest_path.display());
+        print!("{text}");
+        return Ok(());
     }
-    let text = std::fs::read_to_string(&manifest_path)
-        .with_context(|| format!("read {}", manifest_path.display()))?;
-    println!("[{}]", manifest_path.display());
-    print!("{text}");
-    Ok(())
+    if zhuye_plugin::is_bundled_plugin(&target.short_name) {
+        let name = &target.short_name;
+        let default_on = zhuye_plugin::bundled_plugin_default_on(name);
+        let active = zhuye_plugin::bundled_plugin_enabled_with_profile(
+            name,
+            cfg.plugins.profile,
+            &cfg.plugins.enabled_plugins,
+            &cfg.plugins.disabled_plugins,
+        );
+        println!("[builtin:{name}@builtin]");
+        println!("name = \"{name}\"");
+        println!("scope = \"builtin\"");
+        println!("profile = \"{}\"", cfg.plugins.profile);
+        println!("default_enabled = {default_on}");
+        println!("enabled = {active}");
+        if let Some(cfg_val) = cfg.plugins.config.get(name) {
+            println!("config = {cfg_val}");
+        }
+        return Ok(());
+    }
+    Err(anyhow!("plugin '{}' not installed", target.display))
 }
 
 fn format_marketplace_source(src: &zhuye_plugin::manifest::MarketplaceSource) -> String {
@@ -476,5 +510,49 @@ mod tests {
                 .iter()
                 .any(|p| p.split('@').next() == Some("plan-mode"))
         );
+    }
+
+    #[test]
+    fn show_manifest_handles_claude_plugin_json_and_builtin() {
+        let home = TempDir::new().unwrap();
+        let _guard = lock_home(home.path());
+
+        show_manifest("plan-mode@builtin").unwrap();
+
+        let root = home.path().join("ext_claude_plugin");
+        std::fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            root.join(".claude-plugin/plugin.json"),
+            r#"{"name":"ext-c","version":"1.2.3","author":"Tester"}"#,
+        )
+        .unwrap();
+        let plugins_dir = plugins_root().unwrap();
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let mut reg = InstalledPluginsFile::new();
+        reg.upsert(
+            PluginId::new("ext-c", "mkt").unwrap(),
+            zhuye_plugin::state::InstallationEntry {
+                scope: PluginScope::User,
+                install_path: root,
+                version: "1.2.3".into(),
+                installed_at: zhuye_plugin::state_now(),
+                last_updated: zhuye_plugin::state_now(),
+                git_commit_sha: None,
+                checksum_sha256: None,
+            },
+        );
+        std::fs::write(
+            plugins_dir.join("installed_plugins.json"),
+            serde_json::to_string_pretty(&reg).unwrap(),
+        )
+        .unwrap();
+        show_manifest("ext-c@mkt").unwrap();
+    }
+
+    #[test]
+    fn plugins_root_for_scope_routes_project_to_workspace_dir() {
+        let cwd = std::env::current_dir().unwrap();
+        let project_root = plugins_root_for_scope(PluginScope::Project).unwrap();
+        assert_eq!(project_root, cwd.join(".zhuye").join("plugins"));
     }
 }
