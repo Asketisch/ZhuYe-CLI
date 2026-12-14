@@ -17,7 +17,7 @@
 
 | 层 | 位置 | 测谁 | 依赖 SDK? | 规模 |
 |---|---|---|---|---|
-| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 282 条(收集;278 通过,仅差分场景 4 条未配双二进制时 SKIP) |
+| **能力覆盖层**(主) | `tests/functional/` | **Rust 代码在真产物上的行为**(真二进制 + pty + pyte 屏幕快照) | ❌ | 295 条(收集;291 通过,仅差分场景 4 条未配双二进制时 SKIP) |
 | **覆盖自审层** | `tests/tools/coverage_audit.py` | 「声明了什么」× 「测了什么」的**机械差集** | ❌ | 4 条门禁 |
 | CLI 参数面 | `tests/rust/cli_core.sh`、`cli_modules.sh` | 全量 23 组 headless 子命令与 TUI 启动参数的**参数矩阵**与输出契约(bash,含退出码) | ❌ | 164 断言(99 + 65) |
 | 构建工具面 | `tests/rust/build_tooling.sh` | Makefile 清理目标 `gc` / `gc-release` / `gc-deep` 的**语义**(增量按总量上限 LRU 淘汰、`DRY_RUN` 只预览、release 单独清理、保留 deps/.fingerprint/未过期单元/release 二进制;产物根跟随 `CARGO_TARGET_DIR`)+ 根 Cargo.toml 增量范围契约 + 真实 `incremental/` 目录核对 + `ZHUYE_TEST_PROFILE` / make 入口桩断言 | ❌ | 58 断言 |
@@ -50,14 +50,14 @@
 | 弹层 / 浮层 / 选择器 / 鼠标反向门禁 | O1–O12 | — | ✅ picker 数门禁 |
 | 对话轮次 / 流式 / 工具 / 统计 / 后台任务 / 回合交付物 | T1–T21(T10b 上下文组成分解,v1.12;T12/T13 persona 注入 / 显式关闭,F19;T17–T20 `background-watch` 自动唤醒、`/ps`、`/stop`、禁用门控、`background_wait`;T21 `WorkspaceChanges` 回合交付物摘要,指针 2e903947) | — | — |
 | 会话持久化 / 恢复 / plan 落盘 | P1–P9 | cli_modules(session) | — |
-| headless CLI 语义 | C1–C26(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 `.tar.gz` 归档直装 + `.zip` 拒绝,指针 62ddd352;C23 裸名 Release 平台下载 + sha256 fail-closed;C24/C25 `binary-local` 裸名拒绝与 `code-search` 目录安装,指针 b8b12892;C26 bundled 插件 `@builtin`/裸名 CRUD 与 `plugins.profile`,指针 2b723bc2) | cli_core + cli_modules(23 组子命令参数面) | — |
+| headless CLI 语义 | C1–C27(C11/C12 子会话血缘,v1.12;C13–C15 preference 审批门,F19;C16 `traces ls` `[telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 `.tar.gz` 归档直装 + `.zip` 拒绝,指针 62ddd352;C23 裸名 Release 平台下载 + sha256 fail-closed;C24/C25 `binary-local` 裸名拒绝与 `code-search` 目录安装,指针 b8b12892;C26 bundled 插件 `@builtin`/裸名 CRUD 与 `plugins.profile`,指针 2b723bc2;C27 `compact.trigger_ratio` / `mcp auth` / `--scope project` 与 `plugin show`,指针 09f58993) | cli_core + cli_modules(23 组子命令参数面) | — |
 | 键盘交互(权限循环 / 历史召回 / 编辑器 / 复制 / 多行 / vim) | K1–K11(无 K6) | — | — |
 | 渲染与视觉(宽字符 / 折行 / markdown / 主题 / resize / 小窗) | V1–V9 | — | — |
 | 工作流与容错(审批(含越界写强制审批)/ AskUser / loop / 恢复边界 / 坏输入 / 信号 / 热重载 / 子代理 / 控制序列注入 / AGENTS.md / 自定义命令) | W1–W19(W17 preference 注入循环;W18 `AGENTS.md`;W19 `.zhuye/commands`) | — | — |
 | 真实 HTTP 链路(Anthropic/OpenAI SSE / 跨天恢复 / busy 窗口 Esc·Ctrl+C 中断 / 凭据 failover / 跨 provider 降级 / 动态免费模型发现 / 402 钱包耗尽 / ModelRoutingPlugin v2 / 提醒段不抢占 last-user) | H1–H10(H8 402 failover;H9 v2 分级路由与禁用门控;H10 turn-meter 请求级提醒跳过与不入盘,指针 62ddd352) | — | — |
 | TUI 版本差分(rollout / 副作用 / 屏幕标记 / panic;3 场景 × 双二进制,另有发布版到候选版恢复与续写) | D 组(`test_differential.py`,需 ZHUYE_DIFF=1) | — | — |
 | ANSI 解析 / 文本截断 / JSON 紧凑化不变量(任意输入不 panic、可见文本保持、字素上限、幂等、JSON 语义保持) | —(Rust 属性测试:`ansi_escape::tests` + `text_formatting::property_tests`,proptest) | — | — |
-| 引擎 additive 诊断事件族投影(流恢复 `StreamRecovery*` ×4 / 缓存保温 `CacheWarming` / MCP 交互请求 `McpElicitation` / 恢复时结果未知的工具执行 `ToolExecutionUncertain` → Notice 行;回合级预算遥测 `TaskBudgetSnapshot` → 有意丢弃无消费面;`convert_event` 无通配臂,E0004 即接线门) | —(Rust 单测:`tui/conversion.rs` tests,锚定文案关键字;差集辅助函数 `removed_mcp_tools` 同) | — | — |
+| 引擎 additive 诊断事件族投影(流恢复 `StreamRecovery*` ×4 / 缓存保温 `CacheWarming` / MCP 交互请求 `McpElicitation` / 恢复时结果未知的工具执行 `ToolExecutionUncertain` → Notice 行;回合级预算遥测 `TaskBudgetSnapshot` → 有意丢弃无消费面;`convert_event` 无通配臂,E0004 即接线门) | —(Rust 单测:`tui/conversion.rs` tests,锚定文案关键字) | — | — |
 | v1.x 特性段装配(`[tool_journal]` / `[turn_scheduling]` / `[task_budget]` / `[dynamic_context]` / `[provenance]` / `[cache_warming]` / `[tool_results]` → `AgentConfig`,与 exec 同口径;F01 prompt 注入 guard 默认开) | —(Rust 单测:`bootstrap_wiring::tests` apply_feature_sections ×3;热重载段比 `config_reload::tests` v1x 段名清单) | — | — |
 | F19 个性化装配(指针 2eb2937:`M4Deps` persona 三字段(`[active].persona` 默认开 / persona.toml 工作区优先 / `$ZHUYE_HOME/preferences.json`)+ `zhuye_exec::PreferenceTool` 注册 + explorer 兜底空串按子代理模型解析;引擎侧语义在 zhuye-memory / zhuye-core,本仓只装配) | 功能层:T12 / T13(persona 注入与关闭)、W17(observe 审批→pending 不注入→accept 同会话注入,trace 落盘锚点)、C13–C15(preference CLI 门) | cli_core(preference 参数面) | — |
 | Plugin v2 / Model Routing / Smart Switch / 后台驱动全量对齐(指针 e8b04b3:`bootstrap_plugins_v2` + `ModelRoutingPlugin` + 9 类钱包 `QuotaSource` + `SmartSwitchController` 轮询 + `GroupDrained` + `--full-auto` + `/compact <focus>` + `AGENTS.md` + `user_commands` + `CronTool`/`goal-queue`/`ActivityLogger`/`CrossSessionRecall`/`spawn_autopilot_driver`/`spawn_memory_consolidation_task` + `config_reload.rs` 全量对齐 + `[telemetry].dir`) | 功能层:B16(`--full-auto`)、S9(`/compact <focus>`)、S10(`/status` 路由摘要)、W18(`AGENTS.md`)、W19(`.zhuye/commands`)、H8(402 钱包 failover)、H9(v2 分级路由与禁用门控)、C16(`traces ls [telemetry].dir`);Rust 单测 10 条 | cli_core(`--full-auto` 参数与互斥) | — |
@@ -71,6 +71,7 @@
 | 裸名 Release 平台下载安装(本仓新能力,消费上游 v0.1.21 插件分发平台化 + `plugins/catalog.toml` SSOT):`plugin install <name>` 裸名(无路径分隔符 / 无 `@` / 非归档后缀 / 本地不存在同名路径)→ 内嵌 catalog(`include_str!`)解析 binary-release 名单与平台矩阵 → 按本机 target triple(镜像引擎 `host_target_triple` 口径)挑 release 资产 `zhuye-plugin-<name>-<version>-<triple>.tar.gz` → 有界流式下载(256 MiB 闸,对齐引擎 `MAX_ARCHIVE_FILE_BYTES`)→ 下载后比对 sha256(fail-closed;**期望校验和先于归档下载解析** —— 主 `v*` Release 的聚合 `SHA256SUMS.txt` 优先且存在即权威、缺条目不降级,独立插件 Release 的逐资产 `.sha256` sidecar 回退,皆无即拒)→ 交给引擎 `install_local` 归档直装;`release_tag` 支持 latest / 热修 tag,`ZHUYE_PLUGIN_RELEASE_API` 整体覆盖清单端点,`ZHUYE_GITHUB_TOKEN` 提升 API 配额;Rust 侧 dev-deps 新增 wiremock / tar / flate2(仅测试面,主依赖零新增) | 功能层:C23(离线全链路,校验载体按上游两条发布流水线建模:主 Release 聚合清单命中且不请求 sidecar / 独立插件 Release sidecar 回退 / 重复安装 / 平台缺失 / 聚合清单条目篡改 / 无载体不下载归档 / 非分发型拒绝 / 卸载清理);CLI 参数面:cli_core `plugin install --help` 含 GitHub Release;Rust 单测:release.rs 15 项(catalog 解析 / triple 落矩阵 / pick_asset 正负例 / release_tag URL / 聚合清单精确匹配、版式容错、无效与矛盾条目拒绝 / wiremock 全链路:聚合清单真装、清单篡改、缺条目不降级、sidecar 回退真装 + AlreadyInstalled、校验失败 fail-closed 不写台账、无载体不下载归档、平台缺失报错口径) | cli_core(99 断言) | ✅ wiremock 全链路断言真落盘(`installed_plugins.json` + cache 副本);变异验证:摘掉聚合清单分支(退回只认 sidecar)即 3 项全链路单测翻红、原 8 项照常通过;对真实 v0.1.23 Release 隔离走查 `plugin install kms` 成功,校验和与 `SHA256SUMS.txt` 逐字符一致 |
 | 代码索引检索插件 `code-search`(指针 `b8b12892`,引擎 2 提交;既有 crate 零 `.rs` 变更,协议 / experimental 门控 / `zhuye-config` / `zhuye-exec/src` 全零变更,镜像 86 项零漂移):引擎新增 `crates/integrations/zhuye-code-search` shim(Remote `coidx-http-server` REST / Local 双向代理本机 `coidx-mcp-server` + 注入 `readOnlyHint` + 隐藏无 `gitserver` 的 `file_log`/`diff` + 括号包裹默认 `repo`/`branch` 过滤 / Degraded 标准 `isError` 不阻断宿主;显式 `mode`/`bin_dir` 缺失必须报错进降级态,不得静默切换;`admin_token` 仅对 `/api/admin/*` 携带且脱敏),`plugins/code-search` 登记进 catalog 且 **`kind = "binary-local"`**(与 `browser` 同类,只出构建脚本、不产出 Release 资产),`package_plugin.sh` 内置默认值且可选资产目录扩到 `commands hooks skills agents`。本仓接线:① **不进依赖图**(按上游该 crate 禁止事项,与 `zhuye-browser` / `zhuye-memory-distill` 同类;`cargo metadata` 已验证,根清单不镜像);② 裸名安装拒绝口径锚定(判定只看 `kind` 不猜目录名;补模块注释 + 单测排除名单 + C24);③ 目录安装路径锚定(C25,该插件在本仓唯一的可安装形态);④ `ui_hints` 本仓无消费面,留观不接(见 §8) | 功能层:C24(`binary-local` 裸名在触网前本地拒绝,注入必连不上的 `ZHUYE_PLUGIN_RELEASE_API` 仍报 catalog 文案而非 HTTP 失败;`browser` 同口径对照)、C25(`plugins/code-search` 目录安装 / list / enable 写隔离 config.toml / uninstall);Rust 单测:`catalog_lists_binary_release_plugins_only` 排除名单补 `code-search` | — | ✅ `make check-mirror` 86 项零漂移;`cargo check -p zhuye-cli --all-targets` / `clippy -D warnings` / `fmt` 全过 |
 | post-v0.1.24 架构收敛、`PluginProfile` 与包名镜像(指针 `2b723bc2`,引擎 7 提交):引擎 39 个 workspace crate 目录与包名去 `zhuye-` 前缀(lib 保持 `zhuye_*`);引入 `PluginProfile::{Standard, Pure}`、`plan-mode` / `goal-mode` / `smart-prompt` 插件化、`EventMsg::{PluginsConfigured, PluginState}`、`ActivePromptPolicySnapshot`、`zhuye_session::build_side_channel_factory` 统一旁路、`[goal]` 配置段移除与 `[tool_defer]` 静态门控收归插件。本仓接线:① 根 `Cargo.toml` 无前缀镜像 + `zhuye-*` 兼容别名双层声明,`check_workspace_mirror.py` / `create_tag.sh` 同步适配;② `TuiArgs` 增 `--disable-plugin` 与 `--plugin-profile`(`--profile`),`bootstrap.rs` / `config_reload.rs` / `tui/mod.rs` 增 `CliPluginOverrides` + `watcher_seed_config` 防止首次 `~/.zhuye/` 写盘或热重载冲掉 CLI 覆盖;③ `bootstrap_wiring::build_side_channel_factory` 委托 `zhuye_session::build_side_channel_factory` 保留 `prompt_guard`;④ `conversion`/`adapter` 接入 `PluginsConfigured`(静默)与 `PluginState`(Notice);⑤ `open_prompt_picker` 消费 `ActivePromptPolicySnapshot`;⑥ `/plugin` overlay、`plugin` CLI、`/status`、`config`、`doctor` 全量对齐 `PluginProfile` 与 `@builtin`/裸名 | 功能层:G7(默认开启 `plan-mode` 挂载 `PlanWrite`)、G8(`--disable-plugin plan-mode` + `--plan-mode` 启动 fail-closed 且卸载 `PlanWrite`/`ExitPlanMode` 与 `/plan`)、G9(`--plugin-profile pure` 下 `/status` 展示 `profile=pure`、关闭非基座默认插件并支持白名单放行 `goal-mode`)、G10(`/plugin` 浮层展示 `Builtin Bundled Plugins` 与生效 profile)、C26(bundled 插件 `list`/`info`/`disable`/`enable` 与 `plugins.profile` `config`/`doctor` 读写);Rust 单测:lib/`tui`/`config_reload`/`plugin_overlay`/`doctor`/`config`/`experimental_surface`(27 项) | cli_core(103 断言:补 `--disable-plugin` / `--plugin-profile`) | ✅ `make check-mirror` 86 项零漂移;`coverage_audit` 零差集;`e2e-gateway` 140/140 全绿 |
+| v0.1.25 依赖瘦身、运行时全装配审计、`ui_hints` 与 CLI 齐备(指针 `09f58993`,引擎 23 提交):`reqwest` 0.13 / `thiserror` 2 / `opentelemetry-http`、`McpLifecycleEvent::{ResourcesChanged, Disconnected}` + `with_runtime_sync`、`wire_plugin_runtime_session`、`register_context_injection_hooks`、`default_tool_registry_with_options`(`max_options`)、`handle_reload_with_lsp`、`PluginsConfiguredEvent.ui_hints`、CLI `mcp auth` / `compact.trigger_ratio` / `pipeline_default_tools` / `plugin --scope project` 与 `show`。本仓:`bootstrap_mcp` 委托 `with_runtime_sync`、`CliPluginOverrides` 保活 `--plugin`、headless CLI 补齐并新增 C27 与 G8 `/mode plan` 断言、`experimental_surface` 扩至 28 项 | 功能层:C27(`compact.trigger_ratio` / `mcp auth` stdio 拒斥 / `--scope project` + `plugin show` `.claude-plugin/plugin.json` & `@builtin`)、G8(`/mode plan` 禁用 fail-closed);Rust 单测:bootstrap ×2 / bootstrap_mcp ×1 / config_reload ×2 / cli::mcp auth ×1 / cli::config ×1 / cli::plugin ×2 / experimental_surface +1 | cli_modules(`mcp auth --help` / `config ls` `compact.trigger_ratio`) | ✅ `make check-mirror` 86 项同步;全套件绿 |
 | Rust 编译面 | — | workspace_tests(cargo test/clippy/fmt/doc) | — |
 | 构建工具面(`gc` / `gc-release` / `gc-deep` 清理语义、增量范围契约、产物根跟随 `CARGO_TARGET_DIR`) | — | build_tooling(bash,文件系统结果断言 + cargo 桩断言) | — |
 
@@ -256,6 +257,7 @@
 | C24 | 裸名拒绝 `binary-local` 插件(指针 `b8b12892`:新增 `code-search`) | `plugin install code-search` 非零退出,错误点名插件、含「不是随 Release 独立分发的插件」与「目录安装」指引;**注入必连不上的 `ZHUYE_PLUGIN_RELEASE_API` 时仍是 catalog 本地拒绝文案而非 HTTP 失败**(误判成分发型会打到 `releases/latest` 找不存在的资产,报成误导性的「平台缺失」);可用名单只含分发型(`kms` / `memory-distill` 在列,`code-search` 不在);拒绝后 `plugin list` 无半装态;`browser` 同口径对照仍被拒 |
 | C25 | `code-search` 目录安装路径(指针 `b8b12892`) | `plugin install <submodule>/plugins/code-search` 成功并回显 `installed code-search@inline`;`plugin list` 可见;`plugin enable code-search@inline` 成功且把插件名写进**隔离 HOME** 的 config.toml;`plugin uninstall` 后 list 不可见。裸名被拒(C24)不等于装不上 —— 目录安装是该插件在本仓唯一的可安装形态。不起 MCP server(`.mcp.json` 指向需先构建的 shim 二进制),只断言 headless 落盘与输出契约 |
 | C26 | bundled 插件与 `plugins.profile` 全周期(指针 `2b723bc2`) | `plugin list` 展示 `Builtin bundled plugins`(`plan-mode` / `goal-mode` / `smart-prompt`);`plugin info <id>` / `disable <id>` / `enable <id>@builtin` 读写切换状态并持久化;`config set/unset plugins.profile` 写入与还原并由 `doctor --dump-config` 输出 `"plugins.profile"` 校验(`pure` / `standard`) |
+| C27 | `compact.trigger_ratio`、`mcp auth` 与 `--scope project`/`plugin show`(指针 `09f58993`) | `config set/unset compact.trigger_ratio` 读写与清理;`mcp auth` 对 `stdio` server 明确拒绝并提示仅支持 `HTTP/SSE`;`plugin install --scope project` 落盘 `<cwd>/.zhuye/plugins` 且不污染用户目录、`plugin list` 合并发现、`plugin show` 渲染 `.claude-plugin/plugin.json` 与 `@builtin`、`plugin uninstall --scope project` 清理 |
 
 ### K 组 键盘交互(`test_keys.py`)
 
@@ -338,7 +340,7 @@
 | G5 | 门控插件默认态零变化(上游 8da90e5) | 空 `[plugins]` 下 `tool_search` 命中 `web_search [builtin]`(默认开 + 升级零影响) |
 | G6 | `disabled_plugins` = 注册门控 | `[plugins].disabled_plugins = ["web-search"]` 后 `tool_search` 报 `No tools matched`,直调报 `tool not found`(区别于可见性过滤与缺 key 执行错误) |
 | G7 | `plan-mode` 默认开启(指针 `2b723bc2`) | 默认 Standard 预设下 `tool_search` 命中 `PlanWrite [builtin]` |
-| G8 | `--disable-plugin plan-mode` fail-closed(指针 `2b723bc2`) | `--plan-mode` + `--disable-plugin plan-mode` 启动非 0 退出且报错提及 `plan-mode`;单传 `--disable-plugin plan-mode` 时 `tool_search` 无 `PlanWrite [builtin]:` / `ExitPlanMode [builtin]:`,直调 `PlanWrite` 报 `✗ PlanWrite` + `tool not found`,且提交 `/plan` 返回未启用/`plugin_disabled` 提示 |
+| G8 | `--disable-plugin plan-mode` fail-closed(指针 `2b723bc2`、`09f58993`) | `--plan-mode` + `--disable-plugin plan-mode` 启动非 0 退出且报错提及 `plan-mode`;单传 `--disable-plugin plan-mode` 时 `tool_search` 无 `PlanWrite [builtin]:` / `ExitPlanMode [builtin]:`,直调 `PlanWrite` 报 `✗ PlanWrite` + `tool not found`,且提交 `/plan` 与 `/mode plan` 均返回未启用/`plugin_disabled` 提示 |
 | G9 | `--plugin-profile pure` + 白名单(指针 `2b723bc2`) | `--plugin-profile pure` 下 `/status` 展示 `profile=pure`、`/prompt` 提示 `smart-prompt` 已禁用、`tool_search("web_search")` 报 `No tools matched`;配置 `[plugins]` `profile = "pure"` + `enabled_plugins = ["goal-mode"]` 后 `tool_search("goal")` 命中 `goal [builtin]` |
 | G10 | `/plugin` overlay 展示内建与预设(指针 `2b723bc2`) | `--plugin-profile pure` 下 `/plugin` 浮层同时展示 `Installed Plugins` 与 `Builtin Bundled Plugins`、`profile=pure`、`plan-mode` |
 
@@ -411,11 +413,11 @@
 | `security audit` | cli_core | e2e-gateway |
 | `preference ls/accept/reject/forget`(F19) | cli_core | C13–C15(注入循环 W17) |
 | `exec` / `serve` | cli_core + cli_modules(`--help`) | — |
-| `config` (`show`/`get`/`set`/`unset`/`edit`/`doctor`) | cli_core(`--help`) | C17 |
+| `config` (`show`/`get`/`set`/`unset`/`edit`/`ls`) | cli_core(`--help`) + cli_modules(`config ls` `compact.trigger_ratio`) | C17, C27 |
 | `task` (`ls`/`show`/`create`/`update`/`stop`/`purge`/`team`) | cli_core(`--help`) | C18 |
-| `doctor` (`--dump-config`) / `pipeline` / `mcp` | cli_core(`--help`) + cli_modules(`mcp ls`) | C19 |
+| `doctor` (`--dump-config`) / `pipeline` / `mcp` (`ls`/`add`/`remove`/`test`/`show`/`auth`) | cli_core(`--help`) + cli_modules(`mcp ls`/`mcp auth --help`) | C19, C27 |
 | `secrets` (`set`/`list`/`delete`) / `hooks` (`ls`/`disable`/`enable`) | cli_core(`--help`) | C20 |
-| `plugin` (`install`/`list`/`info`/`enable`/`disable`/`uninstall`/`marketplace`) | cli_core(`--help`) | C21–C26, G1–G4, G10 |
+| `plugin` (`install`/`list`/`info`/`enable`/`disable`/`show`/`uninstall`/`marketplace`) | cli_core(`--help`) | C21–C27, G1–G4, G10 |
 | `login` / `init` / `models` / `skill` / `lsp` / `update` / `version` | cli_core + cli_modules(`lsp ls`/`skill`/`update`/`version`) | — |
 
 顶层:`--help` / `-h` / `--version` / `--cwd` / `-C` / TUI 参数
@@ -568,7 +570,7 @@
 | `functional/test_flow.py` | 21 条(审批(含 W16 越界写强制审批 + W17 preference 注入循环,F19)/ AskUser / loop / 恢复边界 / 容错 / 信号 / 热重载 / 子代理(含 v1.12 血缘断言) / 控制序列注入 / W18 `AGENTS.md` / W19 `.zhuye/commands`) |
 | `functional/test_turn.py` | 20 条(T10b 为 v1.12 上下文组成;T12/T13 为 F19 persona 注入 / 关闭;T17–T20 为 d3a8be1 `background-watch` 自动唤醒、`/ps`、`/stop` 与 `background_wait`;T21 为 2e903947 回合交付物摘要) |
 | `functional/test_keys.py` | 11 条(键盘交互) |
-| `functional/test_cli.py` | 26 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 为 62ddd352 `.tar.gz` 归档直装 + `.zip` 拒绝;C23 为裸名 Release 平台下载 + sha256 fail-closed,覆盖主 Release 聚合清单与独立插件 sidecar 两种校验载体;C24/C25 为 b8b12892 `binary-local` 裸名拒绝与 `code-search` 目录安装;C26 为 2b723bc2 bundled 插件全周期与 `plugins.profile` 读写) |
+| `functional/test_cli.py` | 27 条(C11/C12 为 v1.12 子会话血缘;C13–C15 为 F19 preference 审批门;C16 `traces ls [telemetry].dir`;C17–C21 config/task/doctor/secrets/hooks/plugin;C22 为 62ddd352 `.tar.gz` 归档直装 + `.zip` 拒绝;C23 为裸名 Release 平台下载 + sha256 fail-closed,覆盖主 Release 聚合清单与独立插件 sidecar 两种校验载体;C24/C25 为 b8b12892 `binary-local` 裸名拒绝与 `code-search` 目录安装;C26 为 2b723bc2 bundled 插件全周期与 `plugins.profile` 读写;C27 为 `09f58993` `compact.trigger_ratio`、`mcp auth` 与 `--scope project`/`plugin show`) |
 | `functional/test_render.py` | 10 条(渲染与视觉;V10 为 2e903947 长单行回复回归) |
 | `functional/test_pty_helpers.py` | 16 条(U9a–U9c 为 `TuiDriver` 回合收尾判定的离线回归,见 §6 D18;U10–U12 为 `lib.sh` scratchpad 清扫助手的真 bash 行为级用例,见 §6 D20;U3b/U3c 为沙箱工具链 hermetic 回归,见 §6 D21) |
 | `functional/test_session.py` | 9 条 |
@@ -576,12 +578,12 @@
 | `functional/test_coverage_audit.py` | 4 条 |
 | `functional/test_http_mock.py` | 10 条(真实 HTTP + SSE + busy + failover + Ctrl+C + 跨 provider + 动态发现 + H8 402 钱包 failover + H9 ModelRoutingPlugin v2 + H10 提醒段不抢占 last-user) |
 | `functional/test_differential.py` | 10 条(比较器自测 6 条恒跑;差分场景与跨版本恢复 4 条需 `ZHUYE_DIFF_BASELINE/CANDIDATE`,否则 SKIP) |
-| **能力覆盖层合计** | **289 条**(实跑 285 通过,仅 4 条差分跳过) |
+| **能力覆盖层合计** | **295 条**(实跑 291 通过,仅 4 条差分跳过) |
 | `rust/cli_core.sh` | 103 断言(含退出码;含全 23 组顶层子命令与 TUI 启动参数 `--disable-plugin`/`--plugin-profile` 及互斥;含 C23 install help 提及 GitHub Release) |
-| `rust/cli_modules.sh` | 65 断言(含退出码) |
+| `rust/cli_modules.sh` | 67 断言(含退出码;含 `mcp auth --help` 与 `config ls compact.trigger_ratio`) |
 | `rust/build_tooling.sh` | 58 断言(文件系统结果断言 + Cargo.toml 契约 + cargo 桩断言;gc 适配 Cargo 1.100) |
-| `crates/zhuye-cli/tests/experimental_surface.rs` | 27 条(指针 `7157b5d2` 起锚定引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder`;`2b723bc2` 增 `zhuye_v024_plugin_profile_and_protocol_are_reachable` 断言 `PluginProfile` / `PluginsConfigured` / `PluginState`;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
-| 另有 `cargo test --workspace` / clippy / fmt / doc | `zhuye-cli` lib 1658 passed / 19 ignored + bin 1 passed + experimental_surface 27 passed(本仓唯一集成测试文件即 `tests/experimental_surface.rs`;`cargo test --workspace` 因自动成员吸收会一并跑 submodule 各 crate 的测试目标,计数不逐项列) |
+| `crates/zhuye-cli/tests/experimental_surface.rs` | 28 条(指针 `7157b5d2` 起锚定引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder`;`2b723bc2` 增 `zhuye_v024_plugin_profile_and_protocol_are_reachable`;`09f58993` 增 `zhuye_v025_wiring_and_ui_hints_are_reachable`;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
+| 另有 `cargo test --workspace` / clippy / fmt / doc | `zhuye-cli` lib 1675 passed / 19 ignored + bin 1 passed + experimental_surface 28 passed(本仓唯一集成测试文件即 `tests/experimental_surface.rs`;`cargo test --workspace` 因自动成员吸收会一并跑 submodule 各 crate 的测试目标,计数不逐项列) |
 
 ---
 
@@ -623,7 +625,7 @@
   (见 §6 D20),本仓只覆盖套件收尾兜底;引擎自身 `ensure_scratchpad`
   的对称清理面留待上游实现后随升级补断言。
 
-- **插件 `ui_hints`(`extension_center` 槽)**:指针 `b8b12892` 的 `plugins/code-search` 是上游第一个带 `ui_hints` 的插件(此前只有 `memory-distill`),`plugin.toml` 声明了一个 `extension_center` 条目(指向 `/code-search`)。引擎侧有 `PluginRuntime::all_ui_hints()` 读口,但本仓 `crates/` 对 `ui_hints` / `extension_center` **零引用**(grep 确认)—— TUI 没有扩展中心面板可挂,属**留观不接**,不是遗漏:接它需要先落地一个扩展中心视图,应由该视图的批次同批接线。`code-search` 的 `commands` / `skills` / `mcp_servers` 三槽走既有插件通道(`bootstrap_plugins_v2`),不受此项影响。
+- **插件 `ui_hints`（`ExtensionCenter` / `ComposerMenu` / `TelemetryTab` 三槽）**：指针 `b8b12892` 的 `plugins/code-search` 带 `extension_center` 条目，指针 `09f58993` 在协议 `PluginsConfiguredEvent.ui_hints` 新增 `PluginUiSlot::{ExtensionCenter, ComposerMenu, TelemetryTab}` 结构化快照（`conversion.rs` / `adapter.rs` 已透传进 `state.plugin_capabilities`）。目前 TUI 尚未落地扩展中心面板、Composer 动态插件菜单或独立遥测插件子页签，属**留观不接**（应在对应视图落地时同批接线）。`commands` / `skills` / `mcp_servers` 三槽继续走 `bootstrap_plugins_v2` 通道，不受影响。
 
 > 已从本清单移出(2026-10 离线实证可测,已纳入 W 组):审批链路
 > `⚠ APPROVAL NEEDED`(W1/W2)、`AskUserQuestion` / `ask_user` 面板

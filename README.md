@@ -199,7 +199,7 @@ zhuye-cli --cwd /path/to/project          # 指定工作目录
 
 - **会话与自动化引擎**:`exec`(非交互单次/流式执行)、`serve`(HTTP API 服务)、`login`(API Key/端点配置与校验)、`init`(初始化工作区 `AGENTS.md`)、`update`(自更新)、`version`
 - **模型、配置与安全**:`models`、`config`(`show`/`get`/`set`/`unset`/`edit`/`doctor`)、`secrets`(`set`/`list`/`delete`)、`doctor`(含 `--dump-config`)、`security`(`audit`)、`preference`(`ls`/`accept`/`reject`/`forget`)
-- **扩展与集成**:`plugin`(含 `marketplace`)、`skill`、`mcp`、`lsp`、`hooks`(`ls`/`disable`/`enable`)、`workspace`(`clone`/`ls`)
+- **扩展与集成**:`plugin`(含 `show` / `--scope project` / `marketplace`)、`skill`、`mcp`(含 `auth`)、`lsp`、`hooks`(`ls`/`disable`/`enable`)、`workspace`(`clone`/`ls`)
 - **编排与遥测**:`task`(含 `team`)、`pipeline`(`run`/`team`)、`discussion`(`run`/`ls`)、`session`、`traces`
 
 ### `session`(本地 session 管理)

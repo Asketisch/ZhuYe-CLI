@@ -198,7 +198,7 @@ When invoked with a subcommand, the binary runs headlessly and exits without ent
 
 - **Execution & Lifecycle**: `exec` (non-interactive run), `serve` (HTTP API server), `login` (API key / provider setup & check), `init` (scaffold workspace `AGENTS.md`), `update`, `version`
 - **Models, Config & Security**: `models`, `config` (`show`/`get`/`set`/`unset`/`edit`/`doctor`), `secrets` (`set`/`list`/`delete`), `doctor` (incl. `--dump-config`), `security` (`audit`), `preference` (`ls`/`accept`/`reject`/`forget`)
-- **Extensions & Integrations**: `plugin` (incl. `marketplace`), `skill`, `mcp`, `lsp`, `hooks` (`ls`/`disable`/`enable`), `workspace` (`clone`/`ls`)
+- **Extensions & Integrations**: `plugin` (incl. `show` / `--scope project` / `marketplace`), `skill`, `mcp` (incl. `auth`), `lsp`, `hooks` (`ls`/`disable`/`enable`), `workspace` (`clone`/`ls`)
 - **Orchestration & Telemetry**: `task` (incl. `team`), `pipeline` (`run`/`team`), `discussion` (`run`/`ls`), `session`, `traces`
 
 ### `session` — local session management

@@ -70,15 +70,19 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
    bootstrap 的 `PreferenceTool`、pre_loop 注入侧三方共用
    `$ZHUYE_HOME/preferences.json`(`zhuye_config::data_path_or_relative`,
    每次全量「load → 改 → save」不养进程内副本)。实现照搬引擎
-   `runtime/cli/src/commands/preference.rs`(指针 2eb2937 引入;2b723bc2 前目录名为 `zhuye-cli`),
+   `zhuye-agent/crates/runtime/cli/src/commands/preference.rs`(指针 2eb2937 引入;2b723bc2 前目录名为 `zhuye-cli`),
    两侧漂移时以引擎为准同步;装配面四件同步见 [crate 篇](../../AGENTS.md)
    契约 13。
+
+8. **有界 I/O(2026-12-13 安全加固,6f5a0f2)**:stdin 的密钥读取(`login` / `secrets set`)经
+   `.take(64 KiB)` 截断,禁止整段无界读入;`session show` / `export` 改流式逐行读
+   (前 20 行预览 / 全量导出),不再把整份 rollout 一次性读入内存。新增 CLI 读入面跟随同一口径。
 
 ## 禁止事项
 
 - 不引入对 `tui_core` / `crate::tui` 的依赖(headless 产物不拉渲染层)。
 - 不复刻 submodule 已提供的聚合 / 读取逻辑。
-- 不新增子命令而不同步第 5 条的四个落点。
+- 不新增子命令而不同步第 5 条的四个落点(补充:`mcp auth` / `config compact.trigger_ratio` / `pipeline` 使用 `pipeline_default_tools` / `plugin --scope project` 与 `show` 已于 `09f58993` 批对齐并纳入 C27)。
 
 ## 深入阅读
 

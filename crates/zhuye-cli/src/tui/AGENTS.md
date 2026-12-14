@@ -98,17 +98,18 @@
    `state.user_prompt_turns`;`WorkspaceChanges`(v0.1.20 `deliverables` 内建插件回合收尾
    工作区变更 + 显式交付物聚合)→ 「📦 回合交付物」Notice(文件 > 8 个折叠计数、
    `★` 标注 `presented_files`、空摘要丢弃),T 组 T21 以真实 git 工作区锚定上屏;
-   `PluginsConfigured`(2b723bc2 起)静默更新 `state.plugin_capabilities`(不制造启动噪音)、
+   `PluginsConfigured`(2b723bc2 起)静默更新 `state.plugin_capabilities`(不制造启动噪音;自 `09f58993` 起附带 `ui_hints` 结构快照)、
    `PluginState` 更新状态并发出 `🔌 插件状态` Notice。
    各臂均有 conversion / routing_status / adapter 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
-8. **插件控制面与热重载隔离**(2b723bc2 起):`open_prompt_picker` 通过
+8. **插件控制面与热重载隔离**(2b723bc2 起、`09f58993` 扩齐):`open_prompt_picker` 通过
    `thread.plugin_snapshot_provider("smart-prompt")` 消费 `ActivePromptPolicySnapshot`
    (`smart-prompt` 禁用时弹温和 Notice 而非报错或静默);`/plugin` overlay 通过
    `load_plugins_with_profile` 同时列出 `Installed Plugins` 与 `Builtin Bundled Plugins`
    及生效 profile;`/status` 展示 `plugins: profile=...`;`/goal` 在 `goal-mode`
    未激活时抑制乐观成功提示;`tui/mod.rs` 把 `runtime.watcher_seed_config` 传给
-   `ConfigWatcher::spawn` 并把 `runtime.plugin_overrides` 传给 `spawn_config_reload_task`,
-   防止 `~/.zhuye/` 运行时写盘触发虚假重载冲掉 CLI `--disable-plugin` / `--plugin-profile`。
+   `ConfigWatcher::spawn` 并把 `runtime.plugin_overrides` 与 `runtime.lsp_manager` 传给
+   `spawn_config_reload_task`(`handle_reload_with_lsp`),防止 `~/.zhuye/` 运行时写盘触发虚假重载
+   冲掉 CLI `--plugin` / `--disable-plugin` / `--plugin-profile`。
 
 ## 禁止事项
 

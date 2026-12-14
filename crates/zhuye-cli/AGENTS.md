@@ -61,14 +61,15 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
    cli 篇)。新增入口时按此选 runtime,不要把 TUI 路径改成多线程。
 6. **`unsafe` 边界**:`bootstrap.rs::run` 中的 `maybe_bridge_sandbox_os_level` 仅在构造 `tokio` runtime 之前的纯单线程启动期调用一次(SAFETY 论证在注释内),不得在异步/多线程期复制 `unsafe set_var` 写法;其余 unsafe 集中在 tui_core(见该篇)。
 6. **PlanWrite 三件套与 `plan-mode` 插件门控**:EnterPlanMode / ExitPlanMode / PlanWrite
-   统一经单一事实源 `zhuye_tools::register_builtin_tools_with_gates` 按 `plan-mode` 内置插件
-   开关与 `PluginProfile` 门控注册(`--plan-mode` 开启时若 `plan-mode` 禁用则 fail-closed 拒启)
+   统一经单一事实源 `zhuye_session::default_tool_registry_with_options`（内部走
+   `zhuye_tools::register_builtin_tools_with_gates` 并支持 `max_questions` / `max_options`）
+   按 `plan-mode` 内置插件开关与 `PluginProfile` 门控注册(`--plan-mode` 开启时若 `plan-mode` 禁用则 fail-closed 拒启)
    —— **勿在本仓 bootstrap 手工内联追加工具注册**,新增装配需求对齐 headless
    `zhuye-agent/crates/runtime/exec/src/headless.rs` 参照物(`bootstrap_wiring.rs` 头注释)。
-8. **门控型 bundled 插件装配**(上游 `8da90e5` 基建,`2b723bc2` 扩至 `PluginProfile`):
+8. **门控型 bundled 插件装配**(上游 `8da90e5` 基建,`2b723bc2` 扩至 `PluginProfile`, `09f58993` 补全 `--plugin` 热重载保活):
    门控判定单一事实源是 `zhuye_plugin::bundled_plugin_enabled_with_profile`(默认表
    `BUNDLED_PLUGIN_DEFAULTS`,预设 `PluginProfile::{Standard, Pure}`);
-   `TuiArgs` 支持 `--disable-plugin` 与 `--plugin-profile`(`--profile`),并通过
+   `TuiArgs` 支持 `--plugin` / `--disable-plugin` 与 `--plugin-profile`(`--profile`),并通过
    `CliPluginOverrides` + `watcher_seed_config` 在热重载期间持续生效;
    bootstrap.rs 三处接线 —— 工具注册经 `bundled_tool_gates_with_profile`、
    verify-hooks 插件启用 = `enable_hook_names` 注入 `verification` / `test_runner`
@@ -82,15 +83,14 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
     (否则子会话落「未归属」组)。升级 submodule 时若 `SubAgentFactory`
     增删装配点,同步本仓 `build_m5` 与 exec `bootstrap_m5` 对齐;
     读取侧血缘标注见 [cli 篇](src/cli/AGENTS.md) 契约 6。
-11. **MCP 生命周期事件双臂**(`bootstrap_wiring::bootstrap_mcp` 同款转发 task,
-    指针 e246299 起,611b20c 补齐交互面):`ToolsChanged` 按注册表现状求差集反注册
-    消失工具、新工具绑活连接重挂(注册表是 LLM 可见面唯一真相,差集辅助函数
-    `removed_mcp_tools` 有单测);`Elicitation` 先将 oneshot 发送端登记进
-    `factory.approval_context().mcp_elicitations`(先于发 `EventMsg::McpElicitation`),
-    并挂 `ZHUYE_MCP_ELICITATION_TTL_SECS`(默认 300s)超时 fail-closed `cancel`
-    保底任务;TUI 经 `adapter` / `conversion` / `views/interaction_widgets` /
-    `key_router` 渲染 `Link` 与 `Form`(`Text{secret}`/`Number`/`Boolean`/`Enum`)
-    并提交 `Op::McpElicitationResponse`。
+11. **MCP 生命周期事件托管**(`bootstrap_wiring::bootstrap_mcp`,指针 `09f58993` 收口):
+    直接委托 `zhuye_mcp::McpConnectionManager::with_runtime_sync` 构造内置串行同步 actor
+    (传 `tools`、`elicitation_waiters = factory.approval_context().mcp_elicitations`、`host_event_tx`
+    与 `on_tools_synced` 缓存失效回调),即使 `[mcp_servers]` 启动为空也始终返回活管理器供
+    热重载动态增删 server。统一接管 `Started`/`Failed`/`Stopped`/`ToolsChanged`/`ResourcesChanged`
+    /`Disconnected`(清理断开句柄与工具并转发失败)/ `Elicitation`(登记 waiter + TTL fail-closed
+    `cancel`);TUI 经 `adapter` / `conversion` / `views/interaction_widgets` / `key_router`
+    渲染 `Link` 与 `Form` 并提交 `Op::McpElicitationResponse`。
 12. **v1.x 特性段装配单点**(`bootstrap_wiring::apply_feature_sections`,
     指针 e52bfda 起):配置段 → `AgentConfig` 的映射集中在该纯函数(与 exec
     `headless` 装配同口径)—— `[tool_journal].strict` / `[turn_scheduling].serial` /
@@ -240,7 +240,7 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       仍 13 件,无新增装配点(本节不扩)。新增 `crates/integrations/code-search`
       (原名 `zhuye-code-search`;Remote `coidx-http-server` / Local 代理本机 `coidx-mcp-server` / Degraded 三态)与
       `plugins/code-search`,后者在 catalog 里是 **`kind = "binary-local"`**(与 `browser` 同类,
-      只出 `scripts/build_code_search_plugin.sh`,不产出 Release 资产)。本仓三处:
+      只出 `zhuye-agent/scripts/build_code_search_plugin.sh`,不产出 Release 资产)。本仓三处:
       ① **不进依赖图** —— 按上游该 crate 的禁止事项(与 `zhuye-browser` / `zhuye-memory-distill`
       同类),根 `[workspace.dependencies]` 不镜像,`cargo metadata` 已验证不在构建图;
       ② **裸名安装拒绝口径** —— `cli/plugin/release.rs` 只放行 `kind == "binary-release"`,
@@ -264,8 +264,9 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       ⑤ `bootstrap.rs` / `tui/mod.rs` / `config_reload.rs` 新增 `CliPluginOverrides` + `watcher_seed_config`,
       使 `--disable-plugin` 与 `--plugin-profile` 在 `ConfigWatcher` 首次磁盘活动与后续配置重载期间持续保活。
       `experimental_surface.rs` 扩至 27 项断言锚定新增 `PluginProfile` / `PluginsConfigured` / `PluginState` 消费面。
+    - **指针 `09f58993`(v0.1.25 / `origin/main` 收敛批次)**:① 根 `Cargo.toml` 同步上游 `reqwest` 0.13(`rustls`/`query`/`form`)、`thiserror` 2、`opentelemetry-http` 与 `opentelemetry-otlp`,移出冗余 `once_cell`/`schemars`(`make check-mirror` 86 项同步);② `bootstrap_mcp` 委托 `McpConnectionManager::with_runtime_sync` 且空配置亦建活管理器;`bootstrap.rs` `build_tool_registry` 走 `default_tool_registry_with_options`(`max_options`)、上下文钩子委托 `register_context_injection_hooks`、插件会话委托 `wire_plugin_runtime_session`(`CommandsRescanner` + 回合生命周期守卫)、`CliPluginOverrides` 补齐 `--plugin` 保活;`config_reload` + `tui/mod.rs` 接 `handle_reload_with_lsp` 与 `lsp_manager`;③ `ui_hints` 扩展到 `ExtensionCenter`/`ComposerMenu`/`TelemetryTab` 三槽(TUI 尚无消费面板,延续 COVERAGE §8 **留观不接**);`experimental_surface.rs` 扩至 28 项断言。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
-    **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前无未接留观项)。
+    **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前仅 `ui_hints` 三槽留观)。
 15. **增量编译范围:只对 `zhuye-cli` 具名打开**(根 `Cargo.toml` 的
     `[profile.dev.package.zhuye-cli]` / `[profile.test.package.zhuye-cli]` /
     `[profile.release-fast.package.zhuye-cli]`):根 profile 保持 `incremental = false`，
