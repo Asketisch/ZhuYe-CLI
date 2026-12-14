@@ -14,8 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("ZHUYE_CLI_BIN", ROOT / "target/release/zhuye-cli.exe"))
 
-sys.path.insert(0, str(ROOT / "tests" / "functional"))
-from tui_pty import screen_lines  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+# 平台中立助手(tui_pty 导入 fcntl 只能在 Unix 跑,Windows 禁忌,见 COVERAGE D30)。
+from screen_lines import screen_lines  # noqa: E402
 
 # 两次 Ctrl+C 的间隔。必须**远小于** TUI 的双击退出窗口
 # (`QUIT_DOUBLE_PRESS_WINDOW = 1500ms`,见 `crates/zhuye-cli/src/tui/key_router.rs`),

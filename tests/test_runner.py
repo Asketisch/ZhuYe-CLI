@@ -114,5 +114,30 @@ class RunnerTest(unittest.TestCase):
         self.assertIn(marker, log)
 
 
+class ScreenLinesImportTest(unittest.TestCase):
+    """`screen_lines` 必须平台中立:Windows 的 conpty.py 直接导入它(D30)。"""
+
+    def test_screen_lines_imports_without_unix_modules(self) -> None:
+        # 模拟 Windows:屏蔽 fcntl/termios 后仍须能导入并读屏。
+        # 若助手回迁 tui_pty(其顶部导入 fcntl),此测试在真机同样变红。
+        import importlib.util
+
+        for name in ("fcntl", "termios"):
+            saved = sys.modules.pop(name, None)
+            sys.modules[name] = None  # type: ignore[assignment]
+            try:
+                spec = importlib.util.spec_from_file_location(
+                    "screen_lines", TESTS_DIR / "screen_lines.py"
+                )
+                assert spec is not None and spec.loader is not None
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                self.assertTrue(callable(mod.screen_lines))
+            finally:
+                del sys.modules[name]
+                if saved is not None:
+                    sys.modules[name] = saved
+
+
 if __name__ == "__main__":
     unittest.main()
