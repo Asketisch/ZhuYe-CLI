@@ -167,6 +167,7 @@ pub async fn run_async(
                     crate::config_reload::ConfigReloadDeps {
                         factory: Some(runtime.factory.clone()),
                         mcp_manager: runtime.mcp_manager.clone(),
+                        lsp_manager: runtime.lsp_manager.clone(),
                         tools: runtime.tools.clone(),
                         plugin_runtime: Some(runtime.plugin_runtime.clone()),
                         hook_engine: Some(runtime.hook_engine.clone()),

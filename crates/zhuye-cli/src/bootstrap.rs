@@ -74,13 +74,25 @@ pub struct TuiRuntimeHandles {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CliPluginOverrides {
     pub plugin_profile: Option<zhuye_protocol::PluginProfile>,
+    pub plugins: Option<Vec<String>>,
     pub disable_plugins: Vec<String>,
 }
 
 impl CliPluginOverrides {
     pub(crate) fn from_args(args: &TuiArgs) -> Self {
+        let plugins = args
+            .plugins
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty());
         Self {
             plugin_profile: args.plugin_profile.map(Into::into),
+            plugins,
             disable_plugins: args
                 .disable_plugins
                 .iter()
@@ -93,6 +105,9 @@ impl CliPluginOverrides {
     pub(crate) fn apply(&self, cfg: &mut zhuye_config::ZhuyeConfig) {
         if let Some(profile) = self.plugin_profile {
             cfg.plugins.profile = profile;
+        }
+        if let Some(list) = &self.plugins {
+            cfg.plugins.enabled_plugins = list.clone();
         }
         for id in &self.disable_plugins {
             if !cfg
@@ -321,27 +336,23 @@ pub(crate) struct BuiltToolRegistry {
     pub gates: zhuye_tools::BundledToolGates,
 }
 
-/// 纯 helper：注册内置工具（单一事实源 `register_builtin_tools_with_gates`）并挂载 prompt guard。
+/// 纯 helper：注册内置工具（单一事实源 `zhuye_session::default_tool_registry_with_options`）并挂载 prompt guard。
 pub(crate) fn build_tool_registry(
     zhuye_cfg: &zhuye_config::ZhuyeConfig,
     profile: zhuye_protocol::PluginProfile,
     enabled_plugins: &[String],
     disabled_plugins: &[String],
 ) -> BuiltToolRegistry {
-    let tools = Arc::new(ToolRegistry::default());
     let gates =
         zhuye_plugin::bundled_tool_gates_with_profile(profile, enabled_plugins, disabled_plugins);
-    let ask_uq_max = zhuye_cfg
+    let ask_uq_resolved = zhuye_cfg
         .ask_user_question
         .as_ref()
-        .and_then(|s| s.resolved())
-        .map(|r| r.max_questions as u32);
-    zhuye_tools::register_builtin_tools_with_gates(
-        &tools,
-        ask_uq_max,
-        Arc::new(zhuye_ast::AstTool::new()),
-        gates,
-    );
+        .and_then(|s| s.resolved());
+    let ask_uq_max = ask_uq_resolved.as_ref().map(|r| r.max_questions as u32);
+    let ask_uq_max_options = ask_uq_resolved.as_ref().map(|r| r.max_options);
+    let tools =
+        zhuye_session::default_tool_registry_with_options(ask_uq_max, ask_uq_max_options, gates);
 
     let prompt_guard_enabled = crate::bootstrap_wiring::resolve_prompt_guard_enabled(zhuye_cfg);
     let prompt_guard = prompt_guard_enabled.then(|| {
@@ -845,23 +856,9 @@ pub(crate) async fn assemble_runtime(
     spawn_cron_driver(&tools, &thread, session_id);
     spawn_autopilot_driver(&thread, cancel.clone());
 
-    // 7. 内置 hooks（Plan / ReadBeforeEdit 委托 zhuye_session 共享装配）。
+    // 7. 内置 hooks（Plan / ReadBeforeEdit / 上下文注入委托 zhuye_session 共享装配）。
     zhuye_session::register_plan_and_edit_hooks(&thread, &zhuye_cfg);
-    if zhuye_cfg.active.agents_md.unwrap_or(true) {
-        let user_data_dir = zhuye_config::data_path_or_relative(&[]);
-        thread.register_hook(zhuye_exec::builtin_hooks::AgentsMdHook::new(
-            workspace.clone(),
-            Some(user_data_dir),
-        ));
-    }
-    let recall_hook =
-        zhuye_exec::builtin_hooks::CrossSessionRecallHook::new(session_id.to_string());
-    let recall_hook = if zhuye_memory::backend_from_env() == zhuye_memory::MemoryBackend::Sqlite {
-        recall_hook.with_workspace_filter(workspace.display().to_string())
-    } else {
-        recall_hook
-    };
-    thread.register_hook(recall_hook);
+    zhuye_session::register_context_injection_hooks(&thread, &zhuye_cfg, &workspace, session_id);
 
     // 8. CLI 启动模式日志。
     if args.plan_mode {
@@ -870,13 +867,17 @@ pub(crate) async fn assemble_runtime(
         tracing::info!("tui started with --full-auto (Bubble mode)");
     }
 
-    // 9. MCP / LSP bootstrap（未挂载外部 MCP 时仅构造一份空管理器供资源/插件双侧共用）。
+    // 9. MCP / LSP bootstrap（始终构造挂载 `with_runtime_sync` 的 MCP 管理器供工具、插件与热重载共用）。
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::channel::<zhuye_protocol::Event>(64);
+    let mcp_cache_cfg = thread.config().clone();
     let mcp_manager = bootstrap_mcp(
         &zhuye_cfg,
         lifecycle_tx.clone(),
         tools.clone(),
         factory.approval_context().mcp_elicitations.clone(),
+        Some(Arc::new(move || {
+            let _ = mcp_cache_cfg.bump_cache_generation();
+        })),
     )
     .await;
     let lsp_disabled = zhuye_cfg.plugins.is_disabled("lsp")
@@ -892,21 +893,17 @@ pub(crate) async fn assemble_runtime(
     )
     .await;
 
-    let mcp_or_empty = mcp_manager.clone().unwrap_or_else(|| {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<zhuye_mcp::McpLifecycleEvent>(16);
-        Arc::new(zhuye_mcp::McpConnectionManager::new(tx))
-    });
     tools.register(Arc::new(zhuye_mcp::ListMcpResourcesTool::new(
-        mcp_or_empty.clone(),
+        mcp_manager.clone(),
     )));
     tools.register(Arc::new(zhuye_mcp::ReadMcpResourceTool::new(
-        mcp_or_empty.clone(),
+        mcp_manager.clone(),
     )));
     tools.register(Arc::new(zhuye_mcp::ListMcpPromptsTool::new(
-        mcp_or_empty.clone(),
+        mcp_manager.clone(),
     )));
     tools.register(Arc::new(zhuye_mcp::GetMcpPromptTool::new(
-        mcp_or_empty.clone(),
+        mcp_manager.clone(),
     )));
 
     // 9.5 Plugin v2 挂载(默认内建插件套件经 `zhuye_session` 单一事实源装配):
@@ -936,7 +933,7 @@ pub(crate) async fn assemble_runtime(
     let plugin_runtime = zhuye_plugin::runtime::bootstrap_plugins_v2(
         tools.clone(),
         thread.hook_engine(),
-        mcp_or_empty,
+        mcp_manager.clone(),
         skills_for_plugins,
         factory.clone(),
         zhuye_plugin::runtime::PluginBootstrapOptions {
@@ -954,16 +951,7 @@ pub(crate) async fn assemble_runtime(
         },
     )
     .await;
-    let user_cmd_dirs = vec![
-        workspace.join(".zhuye").join("commands"),
-        zhuye_config::data_path_or_relative(&["commands"]),
-    ];
-    let user_cmds = {
-        let guard = plugin_runtime.lock().await;
-        guard
-            .as_ref()
-            .map_or(0, |rt| rt.register_user_commands(&user_cmd_dirs))
-    };
+    let user_cmds = zhuye_session::wire_plugin_runtime_session(&thread, &plugin_runtime).await;
     if user_cmds > 0 {
         tracing::info!(count = user_cmds, "user slash commands mounted");
     }
@@ -991,7 +979,7 @@ pub(crate) async fn assemble_runtime(
         plugin_runtime,
         lsp_manager,
         smart_switch,
-        mcp_manager,
+        mcp_manager: Some(mcp_manager),
         factory,
         tools,
         hook_engine,
@@ -1414,5 +1402,38 @@ mod tests {
         assert!(handles.tools.get("goal").is_some());
         assert!(handles.tools.get("EnterPlanMode").is_none());
         assert!(thread.plugin_snapshot_provider("smart-prompt").is_none());
+        assert!(
+            handles.mcp_manager.is_some(),
+            "空 [mcp_servers] 启动也应持有带 runtime_sync 的 mcp_manager"
+        );
+        assert!(
+            thread.commands_rescanner_handle().read().is_some(),
+            "wire_plugin_runtime_session 必须注入 CommandsRescanner"
+        );
+        assert!(
+            !thread.turn_lifecycle_hooks_handle().read().is_empty(),
+            "wire_plugin_runtime_session 必须注入回合生命周期守卫"
+        );
+    }
+
+    #[test]
+    fn build_tool_registry_forwards_ask_user_question_max_options() {
+        let mut cfg = zhuye_config::ZhuyeConfig::default();
+        cfg.ask_user_question = Some(zhuye_config::schema::AskUserQuestionSection {
+            max_questions: Some(3),
+            max_options: Some(2),
+            ..Default::default()
+        });
+        let built = build_tool_registry(&cfg, zhuye_protocol::PluginProfile::Standard, &[], &[]);
+        let schema = built
+            .tools
+            .get("ask_user_question")
+            .expect("ask_user_question registered")
+            .parameters_schema();
+        assert_eq!(schema["properties"]["questions"]["maxItems"], 3);
+        assert_eq!(
+            schema["properties"]["questions"]["items"]["properties"]["options"]["maxItems"],
+            2
+        );
     }
 }

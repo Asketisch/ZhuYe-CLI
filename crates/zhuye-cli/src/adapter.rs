@@ -2289,6 +2289,7 @@ fn apply_event_updates_plugin_capabilities_and_formats_plugin_state_notice() {
         active_plugins: vec!["plan-mode".into(), "goal-mode".into()],
         disabled_plugins: vec![],
         bundled_plugins: vec![],
+        ui_hints: vec![],
     };
     apply_event(
         &mut state,
@@ -2307,6 +2308,7 @@ fn apply_event_updates_plugin_capabilities_and_formats_plugin_state_notice() {
         active_plugins: vec!["goal-mode".into()],
         disabled_plugins: vec!["plan-mode".into()],
         bundled_plugins: vec![],
+        ui_hints: vec![],
     };
     apply_event(
         &mut state,

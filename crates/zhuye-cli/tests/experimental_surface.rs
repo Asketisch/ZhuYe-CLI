@@ -419,3 +419,36 @@ fn zhuye_v024_plugin_profile_and_protocol_are_reachable() {
         &[],
     ));
 }
+
+/// v0.1.25(`09f58993`)运行时接线与受控 UI 插槽提示消费面断言。
+#[test]
+fn zhuye_v025_wiring_and_ui_hints_are_reachable() {
+    let _ = type_name::<zhuye_protocol::PluginUiSlot>();
+    let _ = type_name::<zhuye_protocol::PluginUiHintEntry>();
+    let _ = type_name::<zhuye_protocol::PluginUiHints>();
+    let _ = type_name::<zhuye_protocol::PluginUiHintContribution>();
+    let ev = zhuye_protocol::PluginsConfiguredEvent::default();
+    assert!(ev.ui_hints.is_empty());
+
+    let _ = type_name::<zhuye_mcp::McpRuntimeSyncOptions>();
+    let _ = zhuye_mcp::McpConnectionManager::with_runtime_sync;
+    let _ = zhuye_session::wire_plugin_runtime_session;
+    let _ = zhuye_session::register_context_injection_hooks;
+    let tools = zhuye_session::default_tool_registry_with_options(
+        Some(2),
+        Some(3),
+        zhuye_tools::BundledToolGates::default(),
+    );
+    let schema = tools
+        .get("ask_user_question")
+        .expect("ask_user_question")
+        .parameters_schema();
+    assert_eq!(schema["properties"]["questions"]["maxItems"], 2);
+    assert_eq!(
+        schema["properties"]["questions"]["items"]["properties"]["options"]["maxItems"],
+        3
+    );
+
+    let pipe_tools = zhuye_exec::pipeline_default_tools(&zhuye_config::ZhuyeConfig::default());
+    assert!(pipe_tools.get("read").is_some());
+}

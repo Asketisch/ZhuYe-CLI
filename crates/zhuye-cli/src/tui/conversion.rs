@@ -1852,6 +1852,7 @@ mod tests {
                 enabled: true,
                 disabled_explicitly: false,
             }],
+            ui_hints: vec![],
         };
 
         let configured = convert_event(zhuye_protocol::Event::new(

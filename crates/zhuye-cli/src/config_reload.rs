@@ -27,6 +27,7 @@ use zhuye_tools::ToolRegistry;
 pub(crate) struct ConfigReloadDeps {
     pub factory: Option<Arc<SubAgentFactory>>,
     pub mcp_manager: Option<Arc<McpConnectionManager>>,
+    pub lsp_manager: Option<Arc<zhuye_lsp::LspConnectionManager>>,
     pub tools: Arc<ToolRegistry>,
     pub plugin_runtime: Option<SharedPluginRuntime>,
     pub hook_engine: Option<Arc<zhuye_hooks::HookEngine>>,
@@ -145,9 +146,9 @@ pub(crate) fn spawn_config_reload_task(
     });
 }
 
-/// 应用一次配置变更（核心装配热重载委托给 `zhuye_exec::handle_reload`，
+/// 应用一次配置变更（核心装配热重载委托给 `zhuye_exec::handle_reload_with_lsp`，
 /// 再补充 TUI 独占的 global context window 同步、`SessionConfigured` 窗口字段填充、
-/// `user_commands` 刷新与 40 段完整 diff）。返回 `Ok(())` 表示已生效并已推事件。
+/// `user_commands` 刷新与完整段 diff）。返回 `Ok(())` 表示已生效并已推事件。
 async fn handle_reload(
     old_cfg: &ZhuyeConfig,
     new_cfg: &ZhuyeConfig,
@@ -158,11 +159,11 @@ async fn handle_reload(
     deps: &ConfigReloadDeps,
 ) -> Result<(), String> {
     let sections_changed = old_cfg.diff(new_cfg).section_names();
-    // 拦截渠道容量为 4：`zhuye_exec::handle_reload` 单轮最多发送 SessionConfigured + ConfigReloaded 两帧，
-    // 有界缓冲可防止在 `handle_reload` 返回前阻塞；待其返回后立即在当前函数全量排空。
+    // 拦截渠道容量为 4：`zhuye_exec::handle_reload_with_lsp` 单轮最多发送 SessionConfigured + ConfigReloaded 两帧，
+    // 有界缓冲可防止在函数返回前阻塞；待其返回后立即在当前函数全量排空。
     let (intercept_tx, mut intercept_rx) = tokio::sync::mpsc::channel(4);
 
-    zhuye_exec::handle_reload(
+    zhuye_exec::handle_reload_with_lsp(
         old_cfg,
         new_cfg,
         registry,
@@ -172,6 +173,7 @@ async fn handle_reload(
         path,
         &intercept_tx,
         deps.mcp_manager.as_deref(),
+        deps.lsp_manager.as_deref(),
         &deps.tools,
         deps.plugin_runtime.as_ref(),
         deps.hook_engine.as_ref(),
@@ -490,6 +492,7 @@ mod tests {
         let deps = ConfigReloadDeps {
             factory: Some(factory),
             mcp_manager: Some(mcp),
+            lsp_manager: None,
             tools,
             plugin_runtime: Some(plugin_rt.clone()),
             hook_engine: Some(hooks),
@@ -565,6 +568,7 @@ mod tests {
         let deps = ConfigReloadDeps {
             factory: None,
             mcp_manager: None,
+            lsp_manager: None,
             tools,
             plugin_runtime: None,
             hook_engine: Some(hooks),
@@ -614,6 +618,7 @@ mod tests {
     fn cli_plugin_overrides_survive_disk_reload_merge() {
         let overrides = crate::bootstrap::CliPluginOverrides {
             plugin_profile: Some(zhuye_protocol::PluginProfile::Pure),
+            plugins: Some(vec!["goal-mode".into()]),
             disable_plugins: vec!["plan-mode".into()],
         };
         let mut disk_cfg = ZhuyeConfig::default();
@@ -623,14 +628,80 @@ mod tests {
             zhuye_protocol::PluginProfile::Pure
         );
         assert_eq!(
+            disk_cfg.plugins.enabled_plugins,
+            vec!["goal-mode".to_string()]
+        );
+        assert_eq!(
             disk_cfg.plugins.disabled_plugins,
             vec!["plan-mode".to_string()]
         );
         // 幂等再应用不重复追加。
         overrides.apply(&mut disk_cfg);
         assert_eq!(
+            disk_cfg.plugins.enabled_plugins,
+            vec!["goal-mode".to_string()]
+        );
+        assert_eq!(
             disk_cfg.plugins.disabled_plugins,
             vec!["plan-mode".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn handle_reload_forwards_lsp_manager_and_tracks_lsp_section_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = Arc::new(ToolRegistry::new());
+        let hooks = Arc::new(zhuye_hooks::HookEngine::new());
+        let registry = Arc::new(ModelRegistry::new());
+        let (lifecycle_tx, mut lifecycle_rx) = tokio::sync::mpsc::channel(8);
+        let (lsp_tx, _lsp_rx) = tokio::sync::mpsc::channel(8);
+        let lsp = Arc::new(zhuye_lsp::LspConnectionManager::new(lsp_tx));
+
+        let old_cfg = cfg_with_model("mock-1");
+        let mut new_cfg = old_cfg.clone();
+        new_cfg.lsp_servers.servers.insert(
+            "rust".into(),
+            zhuye_config::LspServerEntry {
+                command: "true".into(),
+                timeout_ms: Some(1_000),
+                ..Default::default()
+            },
+        );
+
+        let agent_cfg = AgentConfig::new("openai/mock-1", dir.path().to_path_buf());
+        let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel();
+        let deps = ConfigReloadDeps {
+            factory: None,
+            mcp_manager: None,
+            lsp_manager: Some(lsp.clone()),
+            tools,
+            plugin_runtime: None,
+            hook_engine: Some(hooks),
+            lifecycle_tx,
+            plugin_overrides: Default::default(),
+            cancel: CancellationToken::new(),
+        };
+
+        handle_reload(
+            &old_cfg,
+            &new_cfg,
+            &registry,
+            &agent_cfg,
+            &dir.path().join("config.toml"),
+            &ui_tx,
+            &deps,
+        )
+        .await
+        .expect("lsp 热重载应成功");
+
+        lsp.shutdown().await;
+        while lifecycle_rx.try_recv().is_ok() {}
+        let ui_ev = ui_rx.recv().await.expect("应收到 ConfigReloaded");
+        match ui_ev.kind {
+            crate::adapter::UiEventKind::ConfigReloaded {
+                sections_changed, ..
+            } => assert!(sections_changed.contains(&"lsp_servers".to_string())),
+            other => panic!("期望 ConfigReloaded, 实际 {other:?}"),
+        }
     }
 }
