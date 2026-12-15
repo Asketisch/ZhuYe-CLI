@@ -36,7 +36,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 | 第三方来源与许可证 | [NOTICE](NOTICE)(外链) |
 
 **submodule 侧索引(只读)**:`zhuye-agent/` 内已落地同构的分层 AGENTS.md 体系
-(6 层篇 + 8 crate 篇 + 3 顶层目录篇)。本仓库只读消费、**勿在其内修改**;
+(6 层篇 + 8 crate 篇 + 4 顶层目录篇)。本仓库只读消费、**勿在其内修改**;
 升级 submodule 指针时,按此表定位受影响的引擎契约篇再核对消费点:
 
 | 想了解什么(引擎侧) | 读 `zhuye-agent/` 内哪篇 |
@@ -47,7 +47,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 | 多 agent 编排:子代理 / 讨论 / 任务 | [crates/orchestration/](zhuye-agent/crates/orchestration/AGENTS.md) |
 | 外部集成:MCP / LSP / git | [crates/integrations/](zhuye-agent/crates/integrations/AGENTS.md) |
 | 运行时与入口:AgentThread / StateGraph / headless / 引擎 CLI | [crates/runtime/](zhuye-agent/crates/runtime/AGENTS.md) · [core/](zhuye-agent/crates/runtime/core/AGENTS.md) · [exec/](zhuye-agent/crates/runtime/exec/AGENTS.md) · [cli/](zhuye-agent/crates/runtime/cli/AGENTS.md) |
-| 引擎侧脚本 / 双 SDK / 测试分层 | [scripts/](zhuye-agent/scripts/AGENTS.md) · [sdks/](zhuye-agent/sdks/AGENTS.md) · [tests/](zhuye-agent/tests/AGENTS.md) |
+| 共享 Docker 底座 / 引擎侧脚本 / 双 SDK / 测试分层 | [docker/](zhuye-agent/docker/AGENTS.md) · [scripts/](zhuye-agent/scripts/AGENTS.md) · [sdks/](zhuye-agent/sdks/AGENTS.md) · [tests/](zhuye-agent/tests/AGENTS.md) |
 
 ## 常用命令
 

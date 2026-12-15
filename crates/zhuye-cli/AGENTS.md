@@ -265,6 +265,7 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       使 `--disable-plugin` 与 `--plugin-profile` 在 `ConfigWatcher` 首次磁盘活动与后续配置重载期间持续保活。
       `experimental_surface.rs` 扩至 27 项断言锚定新增 `PluginProfile` / `PluginsConfigured` / `PluginState` 消费面。
     - **指针 `09f58993`(v0.1.25 / `origin/main` 收敛批次)**:① 根 `Cargo.toml` 同步上游 `reqwest` 0.13(`rustls`/`query`/`form`)、`thiserror` 2、`opentelemetry-http` 与 `opentelemetry-otlp`,移出冗余 `once_cell`/`schemars`(`make check-mirror` 86 项同步);② `bootstrap_mcp` 委托 `McpConnectionManager::with_runtime_sync` 且空配置亦建活管理器;`bootstrap.rs` `build_tool_registry` 走 `default_tool_registry_with_options`(`max_options`)、上下文钩子委托 `register_context_injection_hooks`、插件会话委托 `wire_plugin_runtime_session`(`CommandsRescanner` + 回合生命周期守卫)、`CliPluginOverrides` 补齐 `--plugin` 保活;`config_reload` + `tui/mod.rs` 接 `handle_reload_with_lsp` 与 `lsp_manager`;③ `ui_hints` 扩展到 `ExtensionCenter`/`ComposerMenu`/`TelemetryTab` 三槽(TUI 尚无消费面板,延续 COVERAGE §8 **留观不接**);`experimental_surface.rs` 扩至 28 项断言。
+    - **指针 `1f081e46`(v0.1.26 + 4 提交,工程/发布与容器底座批次)**:上游仅改 `Cargo.toml` 版本 bump(`0.1.25 → 0.1.26`)/`Cargo.lock`/`sdks/`/`docker/`/`scripts/`/`.github/` 与 `test_serve.py`,**crates/ 与 plugins/ 源码零变更**,外部依赖与 experimental 门控零变更;发版门禁与 `docker/` 调用脚手架已于前序 `8e208c5`/`63211fa` 接入,本批无需代码或依赖接线。
     升级引擎后对照 `zhuye-exec/src/{bootstrap.rs,headless.rs,reload.rs}` 逐项差集,
     **新增装配点必须在同批接线或在本节与 COVERAGE §8 记录留观原因**(当前仅 `ui_hints` 三槽留观)。
 15. **增量编译范围:只对 `zhuye-cli` 具名打开**(根 `Cargo.toml` 的
