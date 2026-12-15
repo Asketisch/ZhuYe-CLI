@@ -2,14 +2,17 @@
 
 > **何时读我**:改 `scripts/` 下任何脚本、调整构建打包 / 发版 tag / 安装行为之前,先读本篇。
 
-## 脚本速览(共 7 个脚本)
+## 脚本速览(共 10 个脚本)
 
 | 脚本 | 用途 | 关键行为 |
 |---|---|---|
 | `build.sh` | 跨平台构建 | `--fast`(release-fast)/ `--install` / `--dist`(打包 tar.gz / zip 到 `dist/`)/ `--target=<triple>` 交叉编译 / `--dry-run`;**打包前校验 submodule 已初始化** |
 | `check_workspace_mirror.py` | 镜像校验 | 校验根 `Cargo.toml` 与 `zhuye-agent/Cargo.toml` 的 `[workspace.dependencies]` 及 `[workspace.lints]` 一致性;另核对 `zhuye-*` 别名条目的路径存在性、`package` 字段与裸名条目一致性(2026-12-11 起);由 `make check-mirror` 与 CI `fmt` job 调用 |
-| `create_tag.sh` | 两段式严谨发版 | `--prepare`(本地终检 + bump/支持 `--allow-current` + CHANGELOG 转正 + `Cargo.lock` 校验 + 推 `main` 可选 `--dispatch`) / `--status` / `--tag`(校验上游 `zhuye-agent` + 本仓 `ci`/`release` 全绿后原地打 `v*` tag 推送);`--skip-release-drill` / `--dry-run` / `--no-push` / `--yes` / `--full` |
-| `release_preflight.sh` | 发版本地终检 | `--fast`(mirror / runner-tests / YAML / fmt) / 默认(加 clippy 与 Windows 交叉 check) / `--full`(加 `make release-check` 与 `dist-dry`);平时开发无需执行 |
+| `create_tag.sh` | 两段式严谨发版 | `--prepare`(本地终检 + bump/支持 `--allow-current` + CHANGELOG 转正 + `Cargo.lock` 校验 + 推 `main` 可选 `--dispatch` / `--watch`) / `--status`(支持 `--watch`) / `--tag`(校验上游 `zhuye-agent` + 本仓 `ci`/`release` 全绿后原地打 `v*` tag 推送);`--skip-release-drill` / `--dry-run` / `--no-push` / `--yes` / `--full` |
+| `workflow.sh` | 零参数交互总控 | 直接运行无参数按编号选日常轻检 / Docker 跨平台 / 远端 CI 演练 / 打 Tag / 清缓存并调用以下各脚本(`--once` 执行一次退出) |
+| `release_preflight.sh` | 发版本地终检 | `--fast`(mirror / runner-tests / YAML / fmt) / 默认(加 clippy 与 Windows 交叉 check) / `--full`(加 `make release-check` 与 `dist-dry`);支持 `--docker` / `--docker-full` 联动跨平台容器检查;平时开发无需执行 |
+| `docker_ci.sh` | 跨平台 Docker 检验 | 优先复用 `zhuye-agent/docker/` 底座(`--arch amd64\|arm64`、`--mode quick\|full`),在 Kiri 容器内跑本仓 Linux + Windows MSVC 交叉检查 / nextest / `--dist` 打包 / `gc` 清理构建缓存 |
+| `ci_dispatch.sh` | 远端 CI 预演触发 | 封装 `gh workflow run` 手动触发 `ci.yml` / `release.yml` 等流水线并支持 `--watch` 盯到结束、`--dry-run` 演练与失败日志摘要 |
 | `check_release_ready.py` | 远端与上游校验 | 核对版本、CHANGELOG、父仓锁定的 `zhuye-agent` 指针(已合入上游 `main` 且上游 `CI`/`docs-gate` 通过)及本仓 `ci` / `release` 状态 |
 | `git_pre_push_tag_gate.sh` | Tag 推送守卫 | Git `pre-push` 钩子入口(`--install` 安装);普通分支零阻塞放行,仅拦截未通过静态门禁或远端全绿校验的 `v*` tag |
 | `install.sh` | 全局安装 | 优先装已有 `target/release/zhuye-cli`(缺失自动构建);默认 `/usr/local/bin`,`--local` → `~/.local/bin`,可 `--install-dir` 自定义 |

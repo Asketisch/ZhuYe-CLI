@@ -3,13 +3,13 @@
 #
 # 用法:
 #   阶段一（本地终检 + 版本 bump + CHANGELOG 转正 + 推 main，暂不打 tag）:
-#     ./scripts/create_tag.sh --prepare [ver] [--allow-current] [--full] [--dispatch] [--no-push] [--dry-run] [--yes]
+#     ./scripts/create_tag.sh --prepare [ver] [--allow-current] [--full] [--dispatch] [--watch] [--no-push] [--dry-run] [--yes]
 #
 #   阶段二（校验当前 HEAD 本地、上游 submodule 与远端全绿后，原地打 v<ver> tag 并推送）:
 #     ./scripts/create_tag.sh --tag [ver] [--skip-release-drill] [--skip-remote-check] [--no-push] [--dry-run] [--yes]
 #
 #   查看当前 HEAD 本地与远端演练就绪状态:
-#     ./scripts/create_tag.sh --status [ver] [--skip-release-drill]
+#     ./scripts/create_tag.sh --status [ver] [--skip-release-drill] [--watch] [--watch-timeout=3600]
 #
 # 其它选项:
 #   --allow-current            允许基于当前 Cargo.toml 版本（未打 tag 且 CHANGELOG 未转正时）直接准备发版
@@ -225,6 +225,70 @@ dispatch_rehearsal() {
   echo "✓ 已触发 release.yml，ci.yml 会由 main 推送自动触发。"
 }
 
+wait_for_release_ready() {
+  local ver="$1" timeout_s="$2" grace_s="$3"
+  shift 3
+  python3 - "$ROOT/scripts/check_release_ready.py" "v$ver" "$timeout_s" "$grace_s" "$@" <<'PYEOF'
+import json, subprocess, sys, time
+
+checker, tag, timeout_s, grace_s = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+extra = sys.argv[5:]
+deadline = time.monotonic() + timeout_s
+grace_deadline = time.monotonic() + grace_s
+
+while True:
+    proc = subprocess.run(
+        ["python3", checker, "--tag", tag, "--commit", "HEAD", "--json", *extra],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode == 2 or not proc.stdout.strip():
+        print(proc.stderr or proc.stdout, file=sys.stderr)
+        raise SystemExit(2)
+    data = json.loads(proc.stdout)
+    local_errors = data.get("local_errors") or []
+    if local_errors:
+        for e in local_errors:
+            print(f"✗ {e}", file=sys.stderr)
+        raise SystemExit(1)
+
+    all_wfs = [
+        *((f"upstream/{w.get('workflow')}", w) for w in (data.get("upstream_workflows") or [])),
+        *((w.get("workflow"), w) for w in (data.get("workflows") or [])),
+    ]
+    lines = []
+    any_fail = False
+    any_running = False
+    any_missing = False
+    for label, w in all_wfs:
+        st = w.get("state")
+        detail = w.get("detail") or ""
+        url = w.get("url") or ""
+        if st == "fail":
+            any_fail = True
+        elif st == "running":
+            any_running = True
+        elif st == "missing":
+            any_missing = True
+        lines.append(f"  [{st.upper():<7}] {label:<18} {detail} {url}".rstrip())
+
+    print(f"\n[{time.strftime('%H:%M:%S')}] {tag} @ {(data.get('commit') or '')[:12]}")
+    print("\n".join(lines))
+
+    if any_fail:
+        raise SystemExit(1)
+    if data.get("ok"):
+        print(f"✅ {tag} 全部远端工作流已通过，可执行: ./scripts/create_tag.sh --tag {tag}")
+        raise SystemExit(0)
+    if any_missing and not any_running and time.monotonic() > grace_deadline:
+        print("FAIL: 部分远端工作流仍未触发，请确认推送或手动 dispatch。", file=sys.stderr)
+        raise SystemExit(1)
+    if time.monotonic() >= deadline:
+        print("FAIL: 等待远端工作流超时。", file=sys.stderr)
+        raise SystemExit(1)
+    time.sleep(15)
+PYEOF
+}
+
 print_next_after_prepare() {
   local ver="$1"
   echo
@@ -252,6 +316,8 @@ SKIP_RELEASE_DRILL=false
 ALLOW_CURRENT=false
 ALLOW_UNMERGED_SUBMODULE=false
 DISPATCH=false
+WATCH=false
+WATCH_TIMEOUT=3600
 VER_ARG=""
 
 for arg in "$@"; do
@@ -270,8 +336,11 @@ for arg in "$@"; do
     --allow-current)           ALLOW_CURRENT=true ;;
     --allow-unmerged-submodule) ALLOW_UNMERGED_SUBMODULE=true ;;
     --dispatch)                DISPATCH=true ;;
+    --watch)                   WATCH=true ;;
+    --watch-timeout=*)         WATCH_TIMEOUT="${arg#--watch-timeout=}" ;;
+    --watch-timeout)           die "--watch-timeout 请使用 --watch-timeout=<秒>" ;;
     -h|--help)                 usage 0 ;;
-    -*)                        die "未知参数: $arg（运行 --help 查看用法）" ;;
+    -*)                        die "未知参数: ${arg}（运行 --help 查看用法）" ;;
     *) [ -z "$VER_ARG" ] || die "只能指定一个版本,已收到:$VER_ARG 与 $arg"
        VER_ARG="$arg" ;;
   esac
@@ -289,10 +358,14 @@ fi
 if [ "$MODE" = "status" ]; then
   ver="${VER_ARG#v}"
   [ -n "$ver" ] || ver="$(cargo_version)"
-  STATUS_FLAGS=(--tag "v$ver" --commit HEAD)
+  STATUS_FLAGS=()
   $SKIP_RELEASE_DRILL && STATUS_FLAGS+=(--skip-release-drill)
   $ALLOW_UNMERGED_SUBMODULE && STATUS_FLAGS+=(--allow-unmerged-submodule)
-  python3 "$ROOT/scripts/check_release_ready.py" "${STATUS_FLAGS[@]}"
+  if $WATCH; then
+    wait_for_release_ready "$ver" "$WATCH_TIMEOUT" 15 "${STATUS_FLAGS[@]}"
+    exit $?
+  fi
+  python3 "$ROOT/scripts/check_release_ready.py" --tag "v$ver" --commit HEAD "${STATUS_FLAGS[@]}"
   exit $?
 fi
 
@@ -307,7 +380,7 @@ if [ "$MODE" = "prepare" ]; then
     && die "tag v$NEW 已存在 —— 换一个版本,或先清理旧 tag。"
   check_unreleased_non_empty
 
-  echo "阶段一（发版准备）: $CUR → $NEW（提交 main，暂不打 tag v$NEW）"
+  echo "阶段一（发版准备）: $CUR → ${NEW}（提交 main，暂不打 tag v${NEW}）"
 
   if $DRY_RUN; then
     echo
@@ -340,7 +413,7 @@ if [ "$MODE" = "prepare" ]; then
   git -C "$ROOT" add "$CARGO_TOML" "$ROOT/Cargo.lock" "$CHANGELOG"
   git -C "$ROOT" commit -m "chore(release): v$NEW —— 版本 bump 与 CHANGELOG 转正"
   echo
-  echo "✓ 已提交 chore(release): v$NEW（尚未打 tag）。"
+  echo "✓ 已提交 chore(release): v${NEW}（尚未打 tag）。"
 
   if $NO_PUSH; then
     echo "(--no-push) 未推送 main。后续手动执行: git push origin main"
@@ -358,7 +431,14 @@ if [ "$MODE" = "prepare" ]; then
   if $DISPATCH; then
     dispatch_rehearsal
   fi
-  print_next_after_prepare "$NEW"
+  if $WATCH; then
+    WATCH_FLAGS=()
+    $SKIP_RELEASE_DRILL && WATCH_FLAGS+=(--skip-release-drill)
+    $ALLOW_UNMERGED_SUBMODULE && WATCH_FLAGS+=(--allow-unmerged-submodule)
+    wait_for_release_ready "$NEW" "$WATCH_TIMEOUT" 90 "${WATCH_FLAGS[@]}"
+  else
+    print_next_after_prepare "$NEW"
+  fi
   exit 0
 fi
 
@@ -370,7 +450,7 @@ if [ "$MODE" = "tag" ]; then
   if [ -n "$VER_ARG" ]; then
     TARGET="${VER_ARG#v}"
     is_semver "$TARGET" || die "非法版本号:$VER_ARG(应为 0.2.0 这样的三段式)"
-    [ "$TARGET" = "$CUR" ] || die "当前版本为 $CUR 与目标 v$TARGET 不一致 —— 请先运行 ./scripts/create_tag.sh --prepare $TARGET。"
+    [ "$TARGET" = "$CUR" ] || die "当前版本为 $CUR 与目标 v$TARGET 不一致 —— 请先运行 ./scripts/create_tag.sh --prepare ${TARGET}。"
   else
     TARGET="$CUR"
   fi
@@ -400,7 +480,7 @@ if [ "$MODE" = "tag" ]; then
     echo "── dry-run: 将执行以下动作 ──"
     echo "  1. git tag -a v$TARGET (当前 HEAD)"
     $NO_PUSH && echo "  2. (--no-push) 不推送 tag" \
-              || echo "  2. git push origin v$TARGET（触发 release.yml 正式发版）"
+              || echo "  2. git push origin v${TARGET}（触发 release.yml 正式发版）"
     exit 0
   fi
 
