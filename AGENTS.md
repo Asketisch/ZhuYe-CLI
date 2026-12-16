@@ -28,7 +28,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 | headless 子命令(exec / serve / plugin / skill / mcp / config / hooks / task / pipeline / session 等 23 组 / clap 路由) | [crates/zhuye-cli/src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
 | 构建面 / 依赖 / feature / bootstrap / 桩层 / picker | [crates/zhuye-cli/](crates/zhuye-cli/AGENTS.md) |
 | 测试分层 / 组字母 / coverage-audit / CI 门禁 | [tests/](tests/AGENTS.md) |
-| 构建 / 发版 / 安装脚本 | [scripts/](scripts/AGENTS.md) |
+| 构建 / 发版 / 安装脚本 / 本地全量顺序测试(`verify_all`) | [scripts/](scripts/AGENTS.md) |
 | 架构与系统说明(用户向,中英双语) | [docs/architecture.md](docs/architecture.md) · [README 文档表](README.md)(外链) |
 | 核心引擎(submodule,只读消费) | [zhuye-agent/AGENTS.md](zhuye-agent/AGENTS.md)(外链,展开见下方「submodule 侧索引」) |
 | 贡献流程 / submodule 升级 | [CONTRIBUTING.md](CONTRIBUTING.md)(外链) |
@@ -65,6 +65,8 @@ make test-e2e-gateway           # ./tests/run_all.sh e2e-gateway:真实 HTTP/SSE
 make test-suite-live            # ./tests/run_all.sh live:live 端到端(需真实 LLM,默认 SKIP)
 make coverage-audit             # 覆盖自审:slash 命令 × 测试矩阵的差集核对(有缺口即失败)
 make release-check              # 发版前全量审查(编译面 + 能力覆盖层 + 全链路网关 + 覆盖自审)
+make verify-all                 # 本地全量顺序测试:除触发 GitHub Actions 之外的全链路(静态→宿主编译/功能/打包→Docker→Nightly→产物校验)
+make verify-all ARGS="--dry-run"  # 预览阶段与命令;ARGS 还可传 --ci-only / --no-docker / --only <阶段> / --keep-going
 make dist                       # ./scripts/build.sh --dist:构建+打包当前平台分发包到 dist/
 make dist-dry                   # 预览 dist 打包命令
 make install                    # 装到 /usr/local/bin(或 --local → ~/.local/bin)
@@ -76,6 +78,10 @@ make gc-deep                    # 深清理:再清 incremental/build/deps/.finge
 # 全功能测试套件(入口语义与分层单点见 tests/AGENTS.md;make test-suite* 为其封装)
 ./tests/run_all.sh              # 离线全量:能力覆盖层 + Rust 编译面 + 覆盖自审
 ./tests/run_all.sh functional|audit|e2e-gateway|live|live-e2e|live-full|live-practice
+
+# 本地全量顺序测试(10 阶段,把 release_preflight / run_all.sh / build.sh --dist / docker_ci / Nightly
+# 离线项串成一条链;不触发 GitHub Actions、不推 tag;日志写 target/verify-all/,失败给 --from 续跑命令)
+./scripts/verify_all.sh [--list|--dry-run|--ci-only|--no-docker|--from <阶段>|--only <s1,s2>|--keep-going]
 
 # 本地快速回路(可选):被测二进制改用 release-fast(无 LTO、仅自有 crate 增量);
 # CI 与 make release-check 固定 release,发布门禁不受影响。

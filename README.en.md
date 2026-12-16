@@ -279,6 +279,7 @@ make test-suite     # full functional suite (capability coverage + Rust compile 
 make test-suite-fast # capability coverage only (skips the cargo compile surface)
 make test-e2e-gateway # real HTTP/SSE full-link gateway gate (local fake provider, 8 groups / 21 scenarios, zero tokens)
 make coverage-audit # coverage audit: diff declared slash commands against tested ones (fails on gaps)
+make verify-all     # local full sequential test run (does not trigger GitHub Actions; args via ARGS, e.g. ARGS="--dry-run")
 make check-fast C=zhuye-cli   # fast type-check for a single crate
 make dist           # build + package current-platform artifacts (tar.gz/zip) into dist/
 make install        # install to /usr/local/bin (or ~/.local/bin, see scripts/install.sh)
@@ -296,6 +297,12 @@ make help           # list all targets
 - `./scripts/build.sh --fast` uses the `release-fast` profile (no LTO; incremental only for `zhuye-cli`).
 - Faster local loop: `ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional`;
   the default and `make release-check` stay on `release` (the shipped fat-LTO binary).
+- `./scripts/verify_all.sh` (= `make verify-all`) chains the entry points above together with the
+  CI-equivalent compile surface, local packaging + artifact review, the Docker cross-platform checks,
+  and the offline nightly items (performance / soak / version differential) into a 10-stage sequential
+  run. It **does not trigger GitHub Actions and does not push tags**; use `--list` for the stages,
+  `--dry-run` to preview, `--ci-only` to mirror CI only, `--no-docker` to skip the container stages.
+  A failure prints a `--from <stage>` resume command; logs go to `target/verify-all/`.
 - The `tests/` directory holds all test scripts (layering documented in `tests/README.md`, functional coverage matrix in `tests/COVERAGE.md`): `./tests/run_all.sh` runs the full offline suite in one shot (capability coverage layer + Rust compile surface + coverage audit), `./tests/run_all.sh e2e-gateway` exercises 8 groups / 20 full-link scenarios over real HTTP/SSE via a local multi-dialect fake provider (zero tokens), while `./tests/run_all.sh live` is the local live end-to-end suite (real LLM + real tools) for manually validating Plan mode / sub-agents / `/goal` / `/loop` end-to-end.
 - The capability coverage layer drives the **real binary over a pty** and asserts what the user actually sees and what actually lands on disk; `tests/tools/coverage_audit.py` mechanically diffs "declared slash commands" against "commands under test" — add a command without a test case and CI goes red.
 - The release CI (`.github/workflows/release.yml`) only triggers on a `v*` tag and builds distribution packages in parallel on macOS / Linux / Windows. Submodules must be checked out recursively.

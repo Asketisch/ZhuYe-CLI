@@ -4,6 +4,7 @@
 # 用法:
 #   ./scripts/workflow.sh          # 打开交互式方案菜单（推荐）
 #   ./scripts/workflow.sh --once   # 执行一次选定方案后退出（返回子脚本退出码，便于测试）
+#   ./scripts/workflow.sh --all [verify_all 参数...]   # 直接执行本地全量顺序测试（参数透传给 scripts/verify_all.sh）
 #   ./scripts/workflow.sh -h       # 显示帮助
 
 set -euo pipefail
@@ -13,13 +14,14 @@ cd "$ROOT"
 ONCE=false
 
 usage() {
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --once)    ONCE=true; shift ;;
+        --all)     shift; exec "$ROOT/scripts/verify_all.sh" "$@" ;;
         -h|--help) usage 0 ;;
         *)         echo "FAIL: 未知参数 ${1}（本脚本无需传参，直接运行 ./scripts/workflow.sh 即可）" >&2; exit 2 ;;
     esac
@@ -113,6 +115,7 @@ print_banner() {
     echo "  分支: ${branch}（${dirty}） | 版本: ${ver} | ${kiri_st}"
     echo "  ${base_st}"
     echo "═══════════════════════════════════════════════════════════════"
+    echo "  [0] 本地全链路 · 顺序测试        (verify_all：静态 → 宿主编译 / 功能 / 打包 → Docker → Nightly；不触发 Actions)"
     echo "  [1] 日常小迭代 · 本地秒级轻检      (release_preflight --fast)"
     echo "  [2] 发版前 · Docker 跨平台检验     (Kiri Linux + Windows MSVC x64/ARM64)"
     echo "  [3] 远端验证 · 触发 GitHub Actions (ci_dispatch：选分支 / 发版演练 / --watch)"
@@ -172,6 +175,51 @@ pick_arch() {
 
 handle_daily_fast() {
     run_action "日常本地秒级轻检" "$ROOT/scripts/release_preflight.sh" --fast
+}
+
+handle_verify_all() {
+    local sub="" extra=""
+    local extra_args=()
+    echo ""
+    echo "── [0] 本地全链路顺序测试（verify_all.sh；不触发 GitHub Actions、不推 tag、不跑真模型） ──"
+    echo "  1) 预览将执行的阶段与命令 (--dry-run，不实际执行)"
+    echo "  2) 列出全部阶段定义与设计性排除项 (--list)"
+    echo "  3) 完整全量顺序测试（静态 → 宿主编译 / 功能 / 打包 → Docker → Nightly → 产物校验）"
+    echo "  4) 仅对齐 CI (--ci-only：跳过重打包与 Nightly)"
+    echo "  5) 跳过容器阶段 (--no-docker：只跑本机阶段)"
+    echo "  6) 自定义 verify_all.sh 参数"
+    echo "  b) 返回上级菜单"
+    prompt_input sub "请选择 [1-6/b]: " "" || return 0
+    [ "$sub" = "b" ] || [ "$sub" = "B" ] && return 0
+
+    case "$sub" in
+        1) run_action "预览本地全链路顺序测试" "$ROOT/scripts/verify_all.sh" --dry-run ;;
+        2) run_action "列出本地全链路阶段" "$ROOT/scripts/verify_all.sh" --list ;;
+        3)
+            confirm_y "确认执行完整全量顺序测试（耗时较长，含 Docker 容器阶段与 Nightly）" || return 0
+            run_action "本地全链路顺序测试（完整）" "$ROOT/scripts/verify_all.sh"
+            ;;
+        4)
+            confirm_y "确认执行 CI 对齐模式（含 Docker 容器阶段）" || return 0
+            run_action "本地全链路顺序测试 (--ci-only)" "$ROOT/scripts/verify_all.sh" --ci-only
+            ;;
+        5)
+            confirm_y "确认执行本机全链路（跳过容器阶段）" || return 0
+            run_action "本地全链路顺序测试 (--no-docker)" "$ROOT/scripts/verify_all.sh" --no-docker
+            ;;
+        6)
+            prompt_input extra "  输入 verify_all.sh 参数（如 --only static,host-rust --keep-going）: " "" || return 0
+            # 按空白切分成独立参数后再传入，保证带值的选项（--only a,b）各自成参。
+            read -r -a extra_args <<< "$extra"
+            if [ "${#extra_args[@]}" -eq 0 ]; then
+                echo "  ! 未输入任何参数"; return 2
+            fi
+            echo "  即将执行: verify_all.sh ${extra_args[*]}"
+            confirm_y "确认执行本地全链路顺序测试" || return 0
+            run_action "本地全链路顺序测试（自定义参数）" "$ROOT/scripts/verify_all.sh" "${extra_args[@]}"
+            ;;
+        *) echo "  ! 无效选择: ${sub}" ;;
+    esac
 }
 
 handle_docker_check() {
@@ -443,11 +491,12 @@ main_loop() {
     local choice="" next="" last_rc=0
     while true; do
         print_banner
-        if ! prompt_input choice "请选择方案 [1-7/q]: " ""; then
+        if ! prompt_input choice "请选择方案 [0-7/q]: " ""; then
             exit 0
         fi
         last_rc=0
         case "$choice" in
+            0) handle_verify_all || last_rc=$? ;;
             1) handle_daily_fast || last_rc=$? ;;
             2) handle_docker_check || last_rc=$? ;;
             3) handle_ci_dispatch || last_rc=$? ;;

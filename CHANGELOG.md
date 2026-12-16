@@ -7,6 +7,15 @@
 
 ### 构建
 
+- 新增 `./scripts/verify_all.sh`(`make verify-all`):本地全量顺序测试,把
+  `release_preflight` / `tests/run_all.sh` / `build.sh --dist` + `tests/release.py` /
+  `docker_ci.sh` / Nightly 离线项(性能 / 长稳 / 版本差分)串成 10 个阶段(静态 →
+  宿主编译 → 功能 → 打包 → Docker 跨平台 → 可选 `cargo audit` → Nightly → 归档校验),
+  逐阶段门禁、日志落盘 `target/verify-all/`、末尾汇总表与 `--from` 断点续跑;
+  **不触发 GitHub Actions、不推 tag**。`scripts/workflow.sh` 新增 `--all` 透传与
+  菜单 `[0]`;新增守卫单测 `tests/test_verify_scripts.py`(不触发远端的文本断言、
+  workflow ↔ 本地链路 Twin Guard、阶段失败路径与工作区零污染守卫),接入
+  `release_preflight.sh --fast` 与 CI `runner-tests`。
 - 增量编译改为「只对 `zhuye-cli` 具名打开」的反向开关:根 `dev` / `test` /
   `release-fast` profile 保持 `incremental = false`,`[profile.*.package.zhuye-cli]`
   显式打开。引擎 crate 被 Cargo 自动吸收为 workspace 成员、`package."*"` 不匹配

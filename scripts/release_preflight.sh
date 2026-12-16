@@ -67,7 +67,8 @@ PY
 step "1/3 工作区镜像与调度器门禁 (check_workspace_mirror + runner-tests + release_gate)"
 python3 scripts/check_workspace_mirror.py
 
-RUNNER_TESTS=(tests.test_runner)
+# verify_scripts 只跑 verify_all.sh 的 --list / --dry-run 与失败路径，不会回调本脚本，无递归风险。
+RUNNER_TESTS=(tests.test_runner tests.test_verify_scripts)
 # 单测调用 pre-push 门禁时跳过自我递归，避免嵌套无限重入。
 if [ "${ZHUYE_IN_RELEASE_GATE_TEST:-0}" != "1" ]; then
   RUNNER_TESTS+=(tests.test_release_gate)

@@ -40,6 +40,7 @@ live 端到端四类。分层判据与用例规模的正式说明见 [tests/READ
 | 构建配置(profile / Makefile 清理目标 / 测试入口的二进制 profile) | `./tests/run_all.sh rust`(内含 `build_tooling.sh` 的文件系统断言与 profile 桩测试)+ `make check-mirror` |
 | 仅文档 / 注释 | 无需跑测试,自查链接与命令是否仍有效 |
 | 发版前 | `make release-check` |
+| 发版前全链路(CI 同口径编译面 + 打包审查 + Docker 跨平台 + Nightly 离线项;不触发 GitHub Actions) | `./scripts/verify_all.sh`(= `make verify-all`;先 `--list` / `--dry-run` 预览,`--ci-only` 只对齐 CI,`--no-docker` 跳过容器阶段) |
 
 缺 pytest / pyte 时能力覆盖层判基础设施错误,首次运行需
 `pip install pytest pyte`(Node 不需要)。
@@ -106,8 +107,10 @@ CI 的 `test` job 用 `cargo nextest run --profile ci --workspace --locked --all
 公共设施:`tui_pty.py`(pty 会话)、`conftest.py`、`mock_anthropic_server.py`、
 `assert_differential_report.py`。根级还有统一调度器 `runner.py`(三仓接口,
 `list` / `run --suite pr/smoke`,注册表 `test_registry.py`)与专项
-`performance.py` / `soak.py` / `release.py` / `conpty.py` / `verification/`。
-`lib.sh` 另提供 **coordinator scratchpad 清扫**(U10–U12):引擎
+`performance.py` / `soak.py` / `release.py` / `conpty.py` / `verification/`,以及调度器与
+发版脚本的守卫单测 `test_runner.py` / `test_release_gate.py` / `test_verify_scripts.py`
+(unittest,由 `scripts/release_preflight.sh --fast` 与 CI `runner-tests` job 运行;不依赖
+submodule 与 Rust 工具链)。`lib.sh` 另提供 **coordinator scratchpad 清扫**(U10–U12):引擎
 `[coordinator]` 便笺目录 `/tmp/zhuye-<pid>` 只建不删(根因在引擎
 `ensure_scratchpad` 无对称清理),双轨套件(`cli_e2e.sh`)进套件前收快照、
 收尾只删「快照之后新增 + 属主进程已退出 + 归当前用户 + 纯数字 pid」的孤儿
@@ -159,7 +162,11 @@ U3b / U3c 钉死这条(变异验证:摘掉 `RUSTUP_AUTO_INSTALL` 即红)。
    「未覆盖项」,缺陷记「已知缺陷」;目录结构变更同步 `README.md` 的目录表。
 4. CI 门禁:`.github/workflows/ci.yml` 的 `functional-suite` job 跑
    `./tests/run_all.sh functional`、`coverage_audit.py --strict` 与 `./tests/run_all.sh e2e-gateway`;
-   `nightly-quality` 含 TUI 差分 —— 改套件结构先看这两个 job 的调用面。
+   `nightly-quality` 含 TUI 差分 —— 改套件结构先看这两个 job 的调用面。`runner-tests` job 与
+   `scripts/release_preflight.sh --fast` 跑同一组根级守卫单测(`tests.test_runner` /
+   `tests.test_release_gate` / `tests.test_verify_scripts`),新增守卫模块必须两处同步 ——
+   `tests/test_verify_scripts.py` 另以 Twin Guard 核对 workflow 引用的检查项都在本地链路
+   (`verify_all.sh` / `release_preflight.sh` / `docker_ci.sh` / `functional/run_differential.sh`)中。
 5. live 用例必须留在 `live/` 且真模型模式默认 SKIP,不得把需外网/额度的用例混进离线套件。
 6. `live/cli_e2e.sh`(双轨场景化全链路套件):真模型轨(`ZHUYE_LIVE=1`)配置来自外部
    toml(`ZHUYE_E2E_TOML`,默认 `tests/live/cli_e2e.toml`,回退 `zhuye-agent/tests/live/cli_e2e.toml`),

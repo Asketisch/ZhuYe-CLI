@@ -1,6 +1,6 @@
 # ── ZhuYe-CLI Makefile ──────────────────────────────────────────
 # 终端 TUI 独立仓库 —— ZhuYe 核心 crate 通过 submodule 复用。
-.PHONY: build run run-fast test test-fast test-suite test-suite-fast test-e2e-gateway test-suite-live coverage-audit release-check check check-fast check-mirror watch clean gc gc-release gc-deep dist dist-dry install release help
+.PHONY: build run run-fast test test-fast test-suite test-suite-fast test-e2e-gateway test-suite-live coverage-audit release-check verify-all check check-fast check-mirror watch clean gc gc-release gc-deep dist dist-dry install release help
 
 BINARY_NAME := zhuye-cli
 
@@ -92,6 +92,11 @@ release-check:
 	ZHUYE_TEST_PROFILE=release ./tests/run_all.sh e2e-gateway
 	ZHUYE_TEST_PROFILE=release python3 tests/tools/coverage_audit.py --strict
 
+## verify-all: 本地全量顺序测试(除触发 GitHub Actions 之外的全链路:静态 → 宿主编译/功能/打包 → Docker → Nightly → 产物校验)
+## 不触发 Actions、不推 tag;参数经 ARGS 透传,如 make verify-all ARGS="--dry-run" / ARGS="--ci-only" / ARGS="--no-docker"
+verify-all:
+	./scripts/verify_all.sh $(ARGS)
+
 ## check: Compile check 全 workspace(类型检查,不链接)
 check:
 	cargo check --workspace
@@ -179,6 +184,7 @@ help:
 	@echo "  test-suite-live - live 端到端(需真实 LLM)"
 	@echo "  coverage-audit - 覆盖自审(slash 命令 × 测试矩阵的差集核对)"
 	@echo "  release-check  - 发布前全量审查(编译面 + 能力覆盖层 + 覆盖自审)"
+	@echo "  verify-all     - 本地全量顺序测试(不触发 GitHub Actions;参数经 ARGS 透传,如 ARGS=\"--dry-run\")"
 	@echo "  check         - cargo check 全 workspace"
 	@echo "  check-fast    - cargo check 单 crate:make check-fast C=<crate>"
 	@echo "  check-mirror  - 校验根 Cargo.toml 与 submodule 镜像一致性"

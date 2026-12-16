@@ -76,6 +76,7 @@ make gc-deep                    # 深清理:再清 incremental/build/deps/.finge
 | CLI 子命令参数面 | `./tests/run_all.sh rust` |
 | 仅文档 / 注释 | 无需跑测试,自查链接与命令是否仍有效 |
 | 发版前 | `make release-check`(见 [release.md](release.md)) |
+| 发版前全链路(CI 同口径编译面 + 打包审查 + Docker 跨平台 + Nightly 离线项;不触发 GitHub Actions) | `./scripts/verify_all.sh`(先 `--list` / `--dry-run` 预览;`--ci-only` 只对齐 CI,`--no-docker` 跳过容器阶段) |
 
 CI 的 `test` job 用 `cargo nextest --profile ci` 跑编译面(每用例独立进程,
 并对**纯时序敏感**的 flaky 用例做最多 2 次重试;重试仍失败即判红,不掩盖

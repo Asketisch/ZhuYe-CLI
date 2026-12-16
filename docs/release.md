@@ -25,6 +25,16 @@ make release-check
 三者任一失败即**不应发版**。审查与打包是两步:先 `make release-check`,
 再打包。
 
+需要连跨平台与 Nightly 一起过一遍时,用本地全量顺序测试
+`./scripts/verify_all.sh`(或 `make verify-all`):它按「从快到慢」依次跑静态门禁、
+CI 同口径的宿主编译面、真二进制功能覆盖与网关门禁、本机打包与产物审查、
+Docker Linux / Windows 交叉检验、离线 Nightly(性能 / 长稳 / 版本差分),最后
+校验归档摘要并确认工作区未被污染。任一阶段失败即停并给出 `--from` 续跑命令,
+日志写 `target/verify-all/`。它**不触发 GitHub Actions、不推 tag** —— 远端演练
+与打 tag 仍按下文第 3 节走两段式流程。`./scripts/verify_all.sh --list` 列出全部
+阶段与设计性排除项;`--dry-run` 只预览命令,`--ci-only` 只对齐 CI(跳过重打包与
+Nightly),`--no-docker` 跳过容器阶段。
+
 ## 2. CHANGELOG 约定(受脚本机械解析,格式勿改)
 
 `CHANGELOG.md` 采用 Keep a Changelog 框架,正文中文:

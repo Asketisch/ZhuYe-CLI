@@ -293,6 +293,15 @@ Chinese).
 > first `make release-check`, then `make dist`. See
 > [docs/release.md](docs/release.md) for the full pipeline.
 
+To also run the cross-platform checks and the offline nightly items in one
+pass, use the local full sequential run `./scripts/verify_all.sh` (or
+`make verify-all`): 10 stages gated fastest-to-slowest, per-stage logs under
+`target/verify-all/`, stopping at the first failure with a `--from <stage>`
+resume command. It **does not trigger GitHub Actions and does not push tags**.
+Start with `./scripts/verify_all.sh --list` for the stages, `--dry-run` to
+preview, `--ci-only` to mirror CI only, or `--no-docker` to skip the container
+stages.
+
 ## Reporting Issues
 
 - When opening an issue, include: OS, terminal (iTerm/tmux/...), repro

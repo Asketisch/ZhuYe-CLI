@@ -66,7 +66,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m unittest -v tests.test_runner tests.test_release_gate
+      - run: python -m unittest -v tests.test_runner tests.test_release_gate tests.test_verify_scripts
 
   fmt:
     name: fmt

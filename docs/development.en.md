@@ -84,6 +84,7 @@ in the `MATRIX` of `tests/functional/test_slash.py`, otherwise
 | CLI subcommand argument surface | `./tests/run_all.sh rust` |
 | Docs / comments only | No tests needed; self-check that links and commands still work |
 | Before a release | `make release-check` (see [release.md](release.en.md)) |
+| Before a release — full local chain (CI-equivalent compile surface + packaging review + Docker cross-platform + offline nightly items; does not trigger GitHub Actions) | `./scripts/verify_all.sh` (preview with `--list` / `--dry-run` first; `--ci-only` mirrors CI only, `--no-docker` skips the container stages) |
 
 The CI `test` job runs the compile surface with `cargo nextest --profile ci`
 (each test in its own process, plus up to 2 retries for **purely timing-sensitive**

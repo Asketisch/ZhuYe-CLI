@@ -30,6 +30,21 @@ It runs, in order:
 If any of these fails, you **should not release**. Review and packaging are
 two steps: `make release-check` first, then package.
 
+To also cover cross-platform checks and the nightly items in one go, use the
+local full sequential run `./scripts/verify_all.sh` (or `make verify-all`). In
+fastest-to-slowest order it runs the static gates, the CI-equivalent host
+compile surface, the real-binary functional suite + gateway gate, local
+packaging + artifact review, the Docker Linux / Windows cross checks, the
+offline nightly items (performance / soak / version differential), and finally
+verifies the archive checksums and that the worktree was left untouched. The
+first failing stage stops the run and prints a `--from <stage>` resume command;
+logs go to `target/verify-all/`. It **does not trigger GitHub Actions and does
+not push tags** — remote drills and tagging still follow the two-stage flow in
+section 3 below. `./scripts/verify_all.sh --list` prints every stage plus the
+deliberately excluded items; `--dry-run` only previews the commands,
+`--ci-only` mirrors CI alone (skips repackaging and Nightly), and
+`--no-docker` skips the container stages.
+
 ## 2. CHANGELOG Conventions (mechanically parsed — do not change the format)
 
 `CHANGELOG.md` follows the Keep a Changelog framework with a Chinese body:

@@ -272,6 +272,12 @@ make release-check
 > 发布用的是 `./scripts/build.sh --dist`，它只负责构建与打包，**不含**测试。
 > 审查与打包是两步：先 `make release-check`，再 `make dist`。
 
+想把跨平台检验与 Nightly 离线项也一次过完，用本地全量顺序测试
+`./scripts/verify_all.sh`（或 `make verify-all`）：10 个阶段按「从快到慢」依次
+门禁，逐阶段日志写 `target/verify-all/`，失败即停并给出 `--from` 续跑命令；
+它**不触发 GitHub Actions、不推 tag**。先 `./scripts/verify_all.sh --list` 看阶段，
+`--dry-run` 预览，`--ci-only` 只对齐 CI，`--no-docker` 跳过容器阶段。
+
 ## 报告问题
 
 - 开 issue 时附：操作系统、终端（iTerm/tmux/...）、复现步骤、
