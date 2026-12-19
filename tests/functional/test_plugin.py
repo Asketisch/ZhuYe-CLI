@@ -35,7 +35,7 @@ _CLI_CANDIDATES = [
     ROOT / "zhuye-agent" / "target" / "release" / "zhuye",
     ROOT / "zhuye-agent" / "target" / "debug" / "zhuye",
 ]
-_EXAMPLE_PLUGIN = ROOT / "zhuye-agent" / "plugins" / "plugin-demo"
+_EXAMPLE_PLUGIN = ROOT / "zhuye-agent" / "tests" / "fixtures" / "plugins" / "plugin-demo"
 
 
 def _find_cli() -> Path | None:

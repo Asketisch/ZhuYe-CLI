@@ -331,19 +331,28 @@ fn human_bytes(n: usize) -> String {
     }
 }
 
-/// 把连续空白折成单个空格(预览是单行,不能出现换行)。
+/// 先把换行/制表符规整为空格（保留 ANSI/OSC 序列完整），再经
+/// `crate::ansi_escape::ansi_escape_line` 剥离控制序列（防止工具参数流式预览向终端注入转义序列），
+/// 最后折叠连续空白为单个空格。
 fn collapse_ws(s: &str) -> String {
+    let normalized: String = s
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let clean = crate::ansi_escape::ansi_escape_line(&normalized);
     let mut out = String::with_capacity(s.len());
     let mut prev_space = false;
-    for c in s.chars() {
-        if c.is_whitespace() {
-            if !prev_space && !out.is_empty() {
-                out.push(' ');
+    for span in clean.spans {
+        for c in span.content.chars() {
+            if c.is_whitespace() {
+                if !prev_space && !out.is_empty() {
+                    out.push(' ');
+                }
+                prev_space = true;
+            } else {
+                out.push(c);
+                prev_space = false;
             }
-            prev_space = true;
-        } else {
-            out.push(c);
-            prev_space = false;
         }
     }
     out.trim().to_string()
@@ -455,5 +464,21 @@ mod tests {
         assert!(preview_from_complete_args(&serde_json::Value::Null).is_none());
         assert!(preview_from_complete_args(&serde_json::json!({})).is_none());
         assert!(preview_from_complete_args(&serde_json::json!([1, 2])).is_none());
+    }
+
+    #[test]
+    fn preview_strips_ansi_and_osc_sequences() {
+        let payload = "W15_BEFORE\x1b[2J\x1b]0;W15_ESCAPED_TITLE\x07\
+                       \x1b]8;;https://evil.invalid\x07W15_LINK\x1b]8;;\x07\
+                       \x1b[2K W15_AFTER";
+        let args = serde_json::json!({ "text": payload });
+        let preview = preview_from_complete_args(&args).expect("应有预览");
+        let rendered = format_body(preview.body_len, &preview.body_tail).expect("应渲染正文");
+        assert!(rendered.contains("W15_BEFORE"), "{rendered}");
+        assert!(rendered.contains("W15_LINK"), "{rendered}");
+        assert!(rendered.contains("W15_AFTER"), "{rendered}");
+        assert!(!rendered.contains("W15_ESCAPED_TITLE"), "{rendered}");
+        assert!(!rendered.contains("evil.invalid"), "{rendered}");
+        assert!(!rendered.contains('\x1b'), "{rendered}");
     }
 }

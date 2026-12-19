@@ -1,9 +1,10 @@
 # AGENTS.md — cli/(headless 子命令)
 
-> **何时读我**:改 headless 子命令(共 23 组:`exec` / `serve` / `login` / `init` / `mcp` /
-> `config` / `secrets` / `doctor` / `models` / `plugin` / `skill` / `lsp` / `hooks` / `task` /
-> `pipeline` / `session` / `traces` / `workspace` / `discussion` / `security` / `preference` /
-> `update` / `version`)或 `src/bin/main.rs` 的 clap 路由之前,先读本篇。
+> **何时读我**:改 headless 子命令(共 26 组:`exec` / `serve` / `mcp-serve` / `eval` /
+> `capabilities` / `login` / `init` / `mcp` / `config` / `secrets` / `doctor` / `models` /
+> `plugin` / `skill` / `lsp` / `hooks` / `task` / `pipeline` / `session` / `traces` /
+> `workspace` / `discussion` / `security` / `preference` / `update` / `version`)或
+> `src/bin/main.rs` 的 clap 路由之前,先读本篇。
 
 ## 模块概述
 
@@ -18,7 +19,10 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
 
 | 文件 | 职责 |
 |---|---|
-| `cli/mod.rs` | 子命令模块声明(18 个子模块)与公共约定 |
+| `cli/mod.rs` | 子命令模块声明(21 个子模块)与公共约定 |
+| `cli/capabilities.rs` | `capabilities [--json]`:输出编译期 `zhuye_protocol::wire` 协议变体清单 |
+| `cli/eval.rs` | `eval score|scenario|vcr-check`:离线确定性评分、场景回放与 VCR 磁带校验 |
+| `cli/mcp_serve.rs` | `mcp-serve` / `mcp serve`:自暴露只读工作区能力(AST/图谱/记忆/任务/LSP)stdio MCP Server |
 | `cli/util.rs` | 通用 CLI 辅助(`truncate_chars` 等) |
 | `cli/config.rs` | `config` 子命令:show / get / set / unset / edit / doctor(含 `plugins.profile`) |
 | `cli/doctor.rs` | `doctor` 环境诊断与 `--dump-config` 脱敏配置导出(含 `plugins.profile`) |
@@ -29,17 +33,17 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
 | `cli/mcp.rs` | `mcp` 子命令:add / remove / ls / status / registry / test / auth |
 | `cli/models.rs` | `models` 子命令:列出与检查可用模型目录 |
 | `cli/pipeline.rs` | `pipeline` 子命令:run / team(DAG 多阶段流水线) |
-| `cli/plugin/{mod,release,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(list/info/enable/disable 对齐 `@builtin` 与内置插件裸名、`load_bundled_with_profile`、`Pure` 预设白名单;install 自指针 62ddd352 起经引擎 `install_local` 支持 `.tar.gz`/`.tgz` 归档直装,`.zip` 显式拒绝;**裸名 = Release 平台下载** —— `release.rs` 内嵌 submodule `plugins/catalog.toml` SSOT,按本机 target triple 从 GitHub Release 下载对应 `.tar.gz`,sha256 fail-closed 校验后交给 `install_local`,`ZHUYE_PLUGIN_RELEASE_API` 可整体覆盖清单端点,行为锚点 C23)。**校验和载体随上游发布流水线而异**(指针 e10ad34e 对真实 Release 核对):主 `v*` Release(`release.yml`)把逐资产 `.sha256` 合并为一份 `SHA256SUMS.txt` 后删除,附件里**没有** sidecar;逐资产 sidecar 只见于 `plugin-<name>-v*` 独立 Release。`expected_checksum` 聚合清单优先(**存在即权威**,缺条目不降级去猜 sidecar)、sidecar 回退、皆无即 fail-closed,且先于归档下载解析(缺载体不浪费流量);上游改校验载体布局时同步这里与 C23 的三种 mock 布局(main / standalone / none)。**裸名只放行 `kind == "binary-release"`,判定只看 `kind`、不猜目录名** —— `binary-local`(`browser`,以及指针 `b8b12892` 起登记进 catalog 的 `code-search`)不产出 Release 资产,裸名必须在触网前本地拒绝并给目录安装指引(行为锚点 C24;误判成分发型会打到 `releases/latest` 找一个永不存在的资产,报成误导性的「平台缺失」)。这类插件只能按目录 / 归档安装(`install_local`,行为锚点 C25) |
+| `cli/plugin/{mod,release,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(list/info/enable/disable 对齐 `@builtin` 与内置插件裸名、`load_bundled_with_profile`、`Pure` 预设白名单;install 经引擎 `install_local` 支持 `.tar.gz`/`.tgz` 归档直装,`.zip` 显式拒绝;**自指针 `0193235b`(v0.1.28)起独立插件迁至 `Asketisch/ZhuYe-Plugins`**,`release.rs` 瘦身为 `zhuye_plugin::release::install_from_release` 薄封装,同时支撑裸名 `plugin install <name>` 与 `plugin install-release <name> [--repo] [--tag] [--triple] [--api-base] [--scope]`:默认走浮动 `catalog` Release(`plugins-index.json`)解析独立 tag 并校验 `hosts` 含 `"cli"`、强制校验 `SHA256SUMS.txt`(含重复摘要拒绝)、安装前交叉校验 manifest `name` 不一致即回滚、`ZHUYE_GITHUB_TOKEN` 鉴权;`ZHUYE_PLUGIN_REPO` / `ZHUYE_PLUGIN_API_BASE` 可覆写仓库与 API 根) |
 | `cli/secrets.rs` | `secrets` 子命令:set / list / delete(走 `zhuye_secrets`) |
 | `cli/task.rs` | `task` 与 `task team` CRUD(`TaskManager` + 团队同步) |
 | `cli/update.rs` | `update` 自更新检查与执行 |
 | `cli/session.rs`(约 1.1K 行) | `session` 子命令:ls / show / rm / fork / rename / export / stats / search(消费 zhuye-rollout 索引与统计) |
 | `cli/traces.rs` | `traces` 子命令:ls / show / spans(zhuye-telemetry 读取) |
 | `cli/discussion.rs` | `discussion` 子命令:run / ls(`zhuye_discussion`) |
-| `cli/security.rs` | `security audit`:转发 `zhuye_integration::security_scan` |
+| `cli/security.rs` | `security audit`(转发 `zhuye_integration::security_scan`)与 `security audit-verify`(校验 `audit.jsonl` SHA-256 防篡改哈希链) |
 | `cli/workspace.rs` | `workspace` 子命令:clone / ls |
 | `cli/preference.rs` | `preference` 子命令:ls / accept / reject / forget(zhuye-memory PreferenceStore,F19 审批门用户侧) |
-| `src/bin/main.rs` | clap 路由(全部 23 组子命令)、`exec`/`serve`/`skill`/`version` 直通与各入口 runtime 选择 |
+| `src/bin/main.rs` | clap 路由(全部 26 组子命令)、`exec`/`serve`/`skill`/`version` 直通与各入口 runtime 选择 |
 
 ## 本地契约 / 同步点
 

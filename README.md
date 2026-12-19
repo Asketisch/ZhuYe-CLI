@@ -29,7 +29,7 @@ ZhuYe 的终端交互式客户端,面向终端 AI Agent 工作流,基于 [ratatu
 |---|---|---|
 | **终端原生的交互界面** | 基于 ratatui 的 TUI:流式回复与工具调用实时上屏,CJK 宽字符折行、markdown 渲染、主题与按键方案、全屏备用屏;引擎事件经唯一转换边界归约为 UI 状态 | [架构详解](docs/architecture.md) |
 | **slash 命令与选择器** | `/` 唤起命令列表:模型与推理强度切换、Plan mode、目标与定时循环、会话 fork / rewind、上下文压缩、变更审查,以及 MCP / skills / plugins / hooks 管理面板 | [Slash 命令与按键](docs/slash-commands.md) |
-| **TUI 与 headless 双形态** | 无子命令进 TUI;`exec` / `serve` / `session` / `traces` / `plugin` / `mcp` 等 23 组子命令走 headless,执行完即退出,可直接进脚本与 CI | 见下文「CLI 子命令」 |
+| **TUI 与 headless 双形态** | 无子命令进 TUI;`exec` / `serve` / `mcp-serve` / `eval` / `capabilities` / `session` / `traces` / `plugin` / `mcp` 等 26 组子命令走 headless,执行完即退出,可直接进脚本与 CI | 见下文「CLI 子命令」 |
 | **会话可恢复、可追溯** | 会话全程以 JSONL 落盘;`-c` / `-r N` / `--resume` 续跑,`/fork` 与 `/rewind` 分叉回溯,`session` / `traces` 子命令离线检索、导出与审计 | [配置参考](docs/configuration.md) |
 | **扩展能力随引擎同步** | 插件(含预编译独立插件一键安装)、技能、MCP、LSP、Hooks 共用同一套配置与子命令;引擎新能力随 submodule 升级可用,experimental 特性全量开启 | 见下文「预编译插件」 |
 | **行为级测试门禁** | 真二进制 + pty 的能力覆盖层断言「用户看到了什么、落了什么盘」;slash 命令 × 测试矩阵机械差集,新增命令漏测即 CI 失败 | [覆盖矩阵](tests/COVERAGE.md) |
@@ -40,6 +40,7 @@ ZhuYe 的终端交互式客户端,面向终端 AI Agent 工作流,基于 [ratatu
 |---|---|---|
 | ZhuYe | AI agent 运行时框架 | https://github.com/Asketisch/ZhuYe |
 | ZhuYe-Desktop | 跨平台的桌面端 ZhuYe Harness | https://github.com/Asketisch/ZhuYe-Desktop |
+| ZhuYe-Plugins | 独立二进制插件与 WASM 示例仓库（浮动 `catalog` 索引发版） | https://github.com/Asketisch/ZhuYe-Plugins |
 
 ## 系统与架构支持
 
@@ -63,26 +64,26 @@ zhuye-cli --help
 
 ## 预编译插件
 
-ZhuYe 引擎随每次 GitHub Release 发布 5 个独立二进制插件的多平台归档。本 CLI 可按本机平台自动选包、校验并安装,无需手动挑下载链接:
+自 ZhuYe v0.1.28 起,所有独立二进制插件已统一迁移至 [ZhuYe-Plugins](https://github.com/Asketisch/ZhuYe-Plugins) 仓库,按 `<plugin>-v<version>` 独立发版并通过浮动 `catalog` Release(`plugins-index.json`)对外索引。本 CLI 可按本机平台自动查索引、选包、校验并安装:
 
 ```bash
-zhuye-cli plugin install kms          # 裸名 = 按本机平台从 ZhuYe Releases 下载、校验 sha256 后直装
-zhuye-cli plugin enable kms@inline    # 启用(写入 ~/.zhuye/config.toml),随 TUI 启动加载
+zhuye-cli plugin install kms             # 裸名 = 从 ZhuYe-Plugins catalog 索引定位、校验 SHA256SUMS.txt 后直装
+zhuye-cli plugin install-release shell   # 等价显式子命令;支持 --repo / --tag / --triple / --api-base / --scope
+zhuye-cli plugin enable kms@inline       # 启用(写入 ~/.zhuye/config.toml),随 TUI 启动加载
 ```
 
-| 插件 | 说明 | 发布平台 |
+| 插件 | 说明 | 发布方式 |
 |---|---|---|
-| **kms** | 本地 Markdown 知识库(多 wiki 分页、grep 检索、dream 洞见固化) | 6 平台 |
-| **shell** | 常驻交互式 shell 会话池(后台启动、增量读输出、stdin 写入、kill) | 6 平台 |
-| **git-tools** | git 工作流工具集(分支 / PR / diff 探测、checkpoint 快照与 Stop 自动存档) | 6 平台 |
-| **computer-use** | 屏幕截取与键鼠控制(xcap + enigo;macOS 需授予屏幕录制与辅助功能权限) | 6 平台 |
-| **memory-distill** | 端侧 GGUF 小模型记忆沉淀与两阶段语义整理(推荐 LFM2.5-350M-GGUF) | 5 平台(暂不含 Windows arm64) |
+| **kms** | 本地 Markdown 知识库(多 wiki 分页、grep 检索、dream 洞见固化) | ZhuYe-Plugins 独立 Release |
+| **shell** | 常驻交互式 shell 会话池(后台启动、增量读输出、stdin 写入、kill) | ZhuYe-Plugins 独立 Release |
+| **git-tools** | git 工作流工具集(分支 / PR / diff 探测、checkpoint 快照与 Stop 自动存档) | ZhuYe-Plugins 独立 Release |
+| **computer-use** | 屏幕截取与键鼠控制(xcap + enigo;macOS 需授予屏幕录制与辅助功能权限) | ZhuYe-Plugins 独立 Release |
+| **memory-distill** | 端侧 GGUF 小模型记忆沉淀与两阶段语义整理(推荐 LFM2.5-350M-GGUF) | ZhuYe-Plugins 独立 Release |
+| **code-search** / **browser** | 代码索引检索与浏览器控制扩展 | ZhuYe-Plugins(按索引 `hosts` / 平台矩阵) |
 
-6 平台 = macOS `arm64` / `x86_64`、Linux `x86_64` / `arm64`、Windows `x86_64` / `arm64`。
-
+- 安装前强制校验同批发布的 `SHA256SUMS.txt`(缺清单 / 重复摘要 / 不一致一律拒绝)并交叉核对归档内 manifest `name`(不符即回滚);可设 `ZHUYE_GITHUB_TOKEN` 缓解匿名限流,用 `ZHUYE_PLUGIN_REPO` 或 `--repo` 覆写仓库,用 `ZHUYE_PLUGIN_API_BASE` 或 `--api-base` 覆写 API 根。
 - 也可手动下载 `.tar.gz` 后执行 `zhuye-cli plugin install <archive>.tar.gz` 直装;Windows `.zip` 需先解压再安装目录。
-- **本地构建插件**(`browser`、`code-search`)不随 Release 发布资产,裸名安装会被明确拒绝并列出可用名单;它们需先在 ZhuYe 仓库用对应构建脚本产出二进制,再按目录安装:`zhuye-cli plugin install <ZhuYe>/plugins/code-search` → `zhuye-cli plugin enable code-search@inline`。
-- 插件清单与平台矩阵以 ZhuYe 仓库的 [`plugins/catalog.toml`](https://github.com/Asketisch/ZhuYe/blob/main/plugins/catalog.toml) 为准,全部平台下载直链见 ZhuYe README「预编译插件与扩展」。
+- 插件目录与发布矩阵以 [ZhuYe-Plugins](https://github.com/Asketisch/ZhuYe-Plugins) 为准。
 
 ## 仓库关系
 
@@ -195,11 +196,11 @@ zhuye-cli --cwd /path/to/project          # 指定工作目录
 
 ## CLI 子命令
 
-带子命令走 headless 路径,执行完即退出,不进 TUI。现已对齐引擎全部 23 组子命令:
+带子命令走 headless 路径,执行完即退出,不进 TUI。现已对齐引擎全部 26 组子命令:
 
-- **会话与自动化引擎**:`exec`(非交互单次/流式执行)、`serve`(HTTP API 服务)、`login`(API Key/端点配置与校验)、`init`(初始化工作区 `AGENTS.md`)、`update`(自更新)、`version`
-- **模型、配置与安全**:`models`、`config`(`show`/`get`/`set`/`unset`/`edit`/`doctor`)、`secrets`(`set`/`list`/`delete`)、`doctor`(含 `--dump-config`)、`security`(`audit`)、`preference`(`ls`/`accept`/`reject`/`forget`)
-- **扩展与集成**:`plugin`(含 `show` / `--scope project` / `marketplace`)、`skill`、`mcp`(含 `auth`)、`lsp`、`hooks`(`ls`/`disable`/`enable`)、`workspace`(`clone`/`ls`)
+- **会话与自动化引擎**:`exec`(非交互单次/流式执行)、`serve`(HTTP API 服务)、`mcp-serve`(stdio 自暴露只读 MCP Server)、`eval`(离线评测:`score`/`scenario`/`vcr-check`)、`capabilities`(协议线格式能力清单)、`login`(API Key/端点配置与校验)、`init`(初始化工作区 `AGENTS.md`)、`update`(自更新)、`version`
+- **模型、配置与安全**:`models`、`config`(`show`/`get`/`set`/`unset`/`edit`/`doctor`)、`secrets`(`set`/`list`/`delete`)、`doctor`(含 `--dump-config`)、`security`(`audit`/`audit-verify`)、`preference`(`ls`/`accept`/`reject`/`forget`)
+- **扩展与集成**:`plugin`(含 `install-release` / `show` / `--scope project` / `marketplace`)、`skill`(`install`/`lock`/`verify-lock`)、`mcp`(含 `auth`/`serve`)、`lsp`、`hooks`(`ls`/`disable`/`enable`)、`workspace`(`clone`/`ls`)
 - **编排与遥测**:`task`(含 `team`)、`pipeline`(`run`/`team`)、`discussion`(`run`/`ls`)、`session`、`traces`
 
 ### `session`(本地 session 管理)

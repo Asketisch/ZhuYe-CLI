@@ -452,3 +452,50 @@ fn zhuye_v025_wiring_and_ui_hints_are_reachable() {
     let pipe_tools = zhuye_exec::pipeline_default_tools(&zhuye_config::ZhuyeConfig::default());
     assert!(pipe_tools.get("read").is_some());
 }
+
+/// v0.1.28(`0193235b`)仓外插件迁移(`ZhuYe-Plugins`)、`notes-recall` 门控插件与
+/// 新稳定消费面可达性断言。
+#[test]
+fn zhuye_v028_new_surface_and_plugin_release_are_reachable() {
+    // 插件仓外迁移:Release 直装与 catalog 索引解析单一事实源。
+    assert_eq!(zhuye_plugin::DEFAULT_PLUGIN_REPO, "Asketisch/ZhuYe-Plugins");
+    assert_eq!(zhuye_plugin::CATALOG_RELEASE_TAG, "catalog");
+    assert_eq!(zhuye_plugin::PLUGIN_INDEX_FILE, "plugins-index.json");
+    assert_eq!(zhuye_plugin::CHECKSUM_FILE, "SHA256SUMS.txt");
+    let _ = type_name::<zhuye_plugin::ReleaseLocator>();
+    let _ = type_name::<zhuye_plugin::ReleaseInstall>();
+    let _ = zhuye_plugin::install_from_release;
+    let _ = zhuye_plugin::host_target_triple;
+
+    // 新增门控插件 notes-recall（默认开，Pure 档位默认关）。
+    assert!(zhuye_plugin::is_bundled_plugin("notes-recall"));
+    assert!(zhuye_plugin::bundled_plugin_default_on("notes-recall"));
+    assert!(!zhuye_plugin::bundled_plugin_enabled_with_profile(
+        "notes-recall",
+        zhuye_protocol::PluginProfile::Pure,
+        &[],
+        &[],
+    ));
+
+    // 新稳定能力面:无损 Rollout / 防篡改审计链 / 评测 / VCR / MCP 自暴露 / PolicyEngine / 协议 wire。
+    let _ = type_name::<zhuye_rollout::SqliteRolloutStore>();
+    let _ = type_name::<zhuye_rollout::HybridRolloutRecorder>();
+    let _ = type_name::<zhuye_rollout::BlobStore>();
+    let _ = zhuye_rollout::resolve_session_index_any;
+    let _ = |p: &std::path::Path| zhuye_audit::AuditLog::verify_chain(p);
+    let _ = type_name::<zhuye_audit::AuditChainReport>();
+    let _ = type_name::<zhuye_eval::EvalRunner>();
+    let _ = type_name::<zhuye_core::eval::EvalScenario>();
+    let _ = type_name::<zhuye_llm::VcrCassette>();
+    let _ = type_name::<zhuye_mcp::ZhuyeMcpServer>();
+    let _ = type_name::<zhuye_permissions::PolicyEngine>();
+    let _ = type_name::<zhuye_permissions::RiskAwareYoloClassifier>();
+    let _ = type_name::<zhuye_hooks::RemoteHookBridge>();
+    assert!(!zhuye_protocol::wire::OP_WIRE_NAMES.is_empty());
+    assert!(!zhuye_protocol::wire::EVENT_MSG_WIRE_NAMES.is_empty());
+    assert!(!zhuye_protocol::wire::ROLLOUT_RECORD_WIRE_NAMES.is_empty());
+    assert_eq!(zhuye_config::schema::diff::ConfigSection::ALL.len(), 41);
+    let _ = zhuye_session::bootstrap_mcp;
+    let _ = zhuye_session::bootstrap_lsp;
+    let _ = zhuye_session::spawn_memory_consolidation_task;
+}

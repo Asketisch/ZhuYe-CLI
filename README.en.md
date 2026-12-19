@@ -27,7 +27,7 @@ This repository contains **only the TUI presentation layer** (`zhuye-cli` crate)
 |---|---|---|
 | **Native Terminal UI** | A ratatui-based TUI: streaming replies and tool calls rendered live, CJK-aware line wrapping, markdown rendering, themes and key bindings, and an alternate-screen fullscreen mode; engine events are reduced to UI state through a single conversion boundary | [Architecture](docs/architecture.en.md) |
 | **Slash Commands & Pickers** | `/` opens the command list: model and reasoning-effort switching, Plan mode, goals and timed loops, session fork / rewind, context compaction, and change review, plus management panels for MCP / skills / plugins / hooks | [Slash Commands & Keys](docs/slash-commands.en.md) |
-| **TUI and Headless in One Binary** | No subcommand launches the TUI; 23 subcommand groups (`exec` / `serve` / `session` / `traces` / `plugin` / `mcp`, …) run headlessly and exit when done, ready for scripts and CI | See “CLI Subcommands” below |
+| **TUI and Headless in One Binary** | No subcommand launches the TUI; 26 subcommand groups (`exec` / `serve` / `mcp-serve` / `eval` / `capabilities` / `session` / `traces` / `plugin` / `mcp`, …) run headlessly and exit when done, ready for scripts and CI | See “CLI Subcommands” below |
 | **Resumable, Traceable Sessions** | Sessions are persisted as JSONL; resume with `-c` / `-r N` / `--resume`, branch and rewind with `/fork` and `/rewind`, and search, export, and audit offline via the `session` / `traces` subcommands | [Configuration](docs/configuration.en.md) |
 | **Extensions Track the Engine** | Plugins (including one-command install of prebuilt standalone plugins), skills, MCP, LSP, and hooks share one configuration surface and CLI; new engine capabilities arrive with each submodule bump, with experimental features fully enabled | See “Prebuilt Plugins” below |
 | **Behavior-Level Test Gates** | A capability coverage layer drives the real binary over a pty and asserts what the user actually sees and what lands on disk; a mechanical diff between declared and tested slash commands turns CI red when a command ships untested | [Coverage Matrix](tests/COVERAGE.md) |
@@ -38,6 +38,7 @@ This repository contains **only the TUI presentation layer** (`zhuye-cli` crate)
 |---|---|---|
 | ZhuYe | AI agent runtime framework | https://github.com/Asketisch/ZhuYe |
 | ZhuYe-Desktop | A cross-platform desktop ZhuYe harness | https://github.com/Asketisch/ZhuYe-Desktop |
+| ZhuYe-Plugins | Standalone binary plugins and WASM examples (published via floating `catalog` index) | https://github.com/Asketisch/ZhuYe-Plugins |
 
 ## Supported Platforms & Architectures
 
@@ -61,26 +62,26 @@ zhuye-cli --help
 
 ## Prebuilt Plugins
 
-The ZhuYe engine ships per-platform archives of 5 standalone binary plugins with every GitHub Release. This CLI picks the archive for the host platform, verifies it, and installs it — no need to choose a download link by hand:
+Since ZhuYe v0.1.28, all standalone binary plugins live in [ZhuYe-Plugins](https://github.com/Asketisch/ZhuYe-Plugins), released independently as `<plugin>-v<version>` and indexed by the floating `catalog` Release (`plugins-index.json`). This CLI resolves the host archive from the catalog index, verifies checksums, and installs it:
 
 ```bash
-zhuye-cli plugin install kms          # bare name = download from ZhuYe Releases for this platform, verify sha256, install
-zhuye-cli plugin enable kms@inline    # enable (writes ~/.zhuye/config.toml); loaded when the TUI starts
+zhuye-cli plugin install kms             # bare name = resolve from ZhuYe-Plugins catalog index, verify SHA256SUMS.txt, install
+zhuye-cli plugin install-release shell   # explicit subcommand; supports --repo / --tag / --triple / --api-base / --scope
+zhuye-cli plugin enable kms@inline       # enable (writes ~/.zhuye/config.toml); loaded when the TUI starts
 ```
 
-| Plugin | Description | Published Platforms |
+| Plugin | Description | Distribution |
 |---|---|---|
-| **kms** | Local Markdown knowledge base (multi-wiki pagination, grep search, dream) | 6 platforms |
-| **shell** | Resident shell session pool (background processes, incremental output, stdin, kill) | 6 platforms |
-| **git-tools** | Git workflow helpers (branch/PR/diff probing, checkpoint snapshots, auto-checkpoint) | 6 platforms |
-| **computer-use** | Screen capture, mouse, and keyboard control (xcap + enigo; on macOS grant Screen Recording and Accessibility permissions) | 6 platforms |
-| **memory-distill** | On-device GGUF memory distillation and two-stage semantic consolidation (recommended: LFM2.5-350M-GGUF) | 5 platforms (Windows arm64 not yet) |
+| **kms** | Local Markdown knowledge base (multi-wiki pagination, grep search, dream) | ZhuYe-Plugins standalone Release |
+| **shell** | Resident shell session pool (background processes, incremental output, stdin, kill) | ZhuYe-Plugins standalone Release |
+| **git-tools** | Git workflow helpers (branch/PR/diff probing, checkpoint snapshots, auto-checkpoint) | ZhuYe-Plugins standalone Release |
+| **computer-use** | Screen capture, mouse, and keyboard control (xcap + enigo; on macOS grant Screen Recording and Accessibility permissions) | ZhuYe-Plugins standalone Release |
+| **memory-distill** | On-device GGUF memory distillation and two-stage semantic consolidation (recommended: LFM2.5-350M-GGUF) | ZhuYe-Plugins standalone Release |
+| **code-search** / **browser** | Code index search and browser control extensions | ZhuYe-Plugins (per index `hosts` / platform matrix) |
 
-6 platforms = macOS `arm64` / `x86_64`, Linux `x86_64` / `arm64`, Windows `x86_64` / `arm64`.
-
+- Every remote install requires `SHA256SUMS.txt` (missing manifest, duplicate digests, or mismatches fail closed) and cross-checks the archive manifest `name` with automatic rollback on mismatch. Set `ZHUYE_GITHUB_TOKEN` to raise GitHub API limits, `ZHUYE_PLUGIN_REPO` / `--repo` to override the repo, and `ZHUYE_PLUGIN_API_BASE` / `--api-base` to override the API base.
 - You can also download the `.tar.gz` manually and install it with `zhuye-cli plugin install <archive>.tar.gz`; extract Windows `.zip` archives before installing the directory.
-- **Locally built plugins** (`browser`, `code-search`) ship no Release assets, so a bare name is rejected outright with the list of available names; build their binaries in the ZhuYe repo first, then install by directory: `zhuye-cli plugin install <ZhuYe>/plugins/code-search` → `zhuye-cli plugin enable code-search@inline`.
-- The plugin list and platform matrix follow ZhuYe's [`plugins/catalog.toml`](https://github.com/Asketisch/ZhuYe/blob/main/plugins/catalog.toml); direct download links for every platform are in the ZhuYe README under “Prebuilt Plugins & Extensions”.
+- See [ZhuYe-Plugins](https://github.com/Asketisch/ZhuYe-Plugins) for the authoritative plugin catalog and platform matrix.
 
 ## Repository Layout
 
@@ -194,11 +195,11 @@ Type `/` to open the command list. Frequently used commands:
 
 ## CLI Subcommands
 
-When invoked with a subcommand, the binary runs headlessly and exits without entering the TUI. All 23 engine command groups are wired:
+When invoked with a subcommand, the binary runs headlessly and exits without entering the TUI. All 26 engine command groups are wired:
 
-- **Execution & Lifecycle**: `exec` (non-interactive run), `serve` (HTTP API server), `login` (API key / provider setup & check), `init` (scaffold workspace `AGENTS.md`), `update`, `version`
-- **Models, Config & Security**: `models`, `config` (`show`/`get`/`set`/`unset`/`edit`/`doctor`), `secrets` (`set`/`list`/`delete`), `doctor` (incl. `--dump-config`), `security` (`audit`), `preference` (`ls`/`accept`/`reject`/`forget`)
-- **Extensions & Integrations**: `plugin` (incl. `show` / `--scope project` / `marketplace`), `skill`, `mcp` (incl. `auth`), `lsp`, `hooks` (`ls`/`disable`/`enable`), `workspace` (`clone`/`ls`)
+- **Execution & Lifecycle**: `exec` (non-interactive run), `serve` (HTTP API server), `mcp-serve` (stdio read-only MCP Server), `eval` (`score`/`scenario`/`vcr-check`), `capabilities` (protocol wire-name inventory), `login` (API key / provider setup & check), `init` (scaffold workspace `AGENTS.md`), `update`, `version`
+- **Models, Config & Security**: `models`, `config` (`show`/`get`/`set`/`unset`/`edit`/`doctor`), `secrets` (`set`/`list`/`delete`), `doctor` (incl. `--dump-config`), `security` (`audit`/`audit-verify`), `preference` (`ls`/`accept`/`reject`/`forget`)
+- **Extensions & Integrations**: `plugin` (incl. `install-release` / `show` / `--scope project` / `marketplace`), `skill` (`install`/`lock`/`verify-lock`), `mcp` (incl. `auth`/`serve`), `lsp`, `hooks` (`ls`/`disable`/`enable`), `workspace` (`clone`/`ls`)
 - **Orchestration & Telemetry**: `task` (incl. `team`), `pipeline` (`run`/`team`), `discussion` (`run`/`ls`), `session`, `traces`
 
 ### `session` — local session management

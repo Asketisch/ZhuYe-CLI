@@ -3,14 +3,17 @@
 //! zhuye-cli 顶层二进制（`src/bin/main.rs`）默认启动交互式 TUI；带子命令时走
 //! headless 路径（不初始化终端 / `tui_core`，执行完即退出）。
 
+pub mod capabilities;
 pub mod config;
 pub mod discussion;
 pub mod doctor;
+pub mod eval;
 pub mod hooks;
 pub mod init;
 pub mod login;
 pub mod lsp;
 pub mod mcp;
+pub mod mcp_serve;
 pub mod models;
 pub mod pipeline;
 pub mod plugin;

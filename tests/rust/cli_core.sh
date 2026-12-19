@@ -72,7 +72,7 @@ assert_exit_nonzero "未知参数非 0 退出" "$LAST_RC"
 
 # ── 3. 子命令层级 ─────────────────────────────────────────────────────────
 
-for sub in exec serve login init mcp config secrets doctor models plugin skill lsp hooks task pipeline session traces workspace discussion security preference update version; do
+for sub in exec serve mcp-serve eval capabilities login init mcp config secrets doctor models plugin skill lsp hooks task pipeline session traces workspace discussion security preference update version; do
     run_cli "$TMP/${sub}_help.txt" "$sub" --help
     assert_contains "$sub --help 含 usage" "Usage:" "$TMP/${sub}_help.txt"
 done
@@ -109,9 +109,32 @@ assert_contains "traces 列出 spans" "spans" "$TMP/traces_help.txt"
 run_cli "$TMP/workspace_help.txt" workspace --help
 assert_contains "workspace 列出 clone" "clone" "$TMP/workspace_help.txt"
 
-# C23:裸名 = 按平台从 GitHub Release 下载安装(cli/plugin/release.rs)。
+# C23:裸名 = 按平台从 Asketisch/ZhuYe-Plugins Release 下载安装(cli/plugin/release.rs)。
 run_cli "$TMP/plugin_install_help.txt" plugin install --help
-assert_contains "plugin install help 提及 GitHub Release 下载" "GitHub Release" "$TMP/plugin_install_help.txt"
+assert_contains "plugin install help 提及 ZhuYe-Plugins 下载" "ZhuYe-Plugins" "$TMP/plugin_install_help.txt"
+
+run_cli "$TMP/plugin_install_release_help.txt" plugin install-release --help
+assert_contains "plugin install-release 列出 --repo" "--repo" "$TMP/plugin_install_release_help.txt"
+assert_contains "plugin install-release 列出 --tag" "--tag" "$TMP/plugin_install_release_help.txt"
+assert_contains "plugin install-release 列出 --triple" "--triple" "$TMP/plugin_install_release_help.txt"
+assert_contains "plugin install-release 列出 --api-base" "--api-base" "$TMP/plugin_install_release_help.txt"
+
+run_cli "$TMP/mcp_serve_help.txt" mcp serve --help
+assert_contains "mcp serve 列出 --allow-write" "--allow-write" "$TMP/mcp_serve_help.txt"
+assert_contains "mcp serve 列出 --tool" "--tool" "$TMP/mcp_serve_help.txt"
+assert_contains "mcp serve 列出 --token" "--token" "$TMP/mcp_serve_help.txt"
+
+run_cli "$TMP/eval_help.txt" eval --help
+assert_contains "eval 列出 score" "score" "$TMP/eval_help.txt"
+assert_contains "eval 列出 scenario" "scenario" "$TMP/eval_help.txt"
+assert_contains "eval 列出 vcr-check" "vcr-check" "$TMP/eval_help.txt"
+
+run_cli "$TMP/capabilities_help.txt" capabilities --help
+assert_contains "capabilities 列出 --json" "--json" "$TMP/capabilities_help.txt"
+
+run_cli "$TMP/skill_help.txt" skill --help
+assert_contains "skill 列出 lock" "lock" "$TMP/skill_help.txt"
+assert_contains "skill 列出 verify-lock" "verify-lock" "$TMP/skill_help.txt"
 
 run_cli "$TMP/workspace_clone_help.txt" workspace clone --help
 assert_contains "workspace clone 列出 --dest" "--dest" "$TMP/workspace_clone_help.txt"
@@ -132,6 +155,7 @@ assert_contains "discussion run 列出 --config" "--config" "$TMP/discussion_run
 
 run_cli "$TMP/security_help.txt" security --help
 assert_contains "security 列出 audit" "audit" "$TMP/security_help.txt"
+assert_contains "security 列出 audit-verify" "audit-verify" "$TMP/security_help.txt"
 
 run_cli "$TMP/security_audit_help.txt" security audit --help
 assert_contains "security audit 列出 --workspace" "--workspace" "$TMP/security_audit_help.txt"

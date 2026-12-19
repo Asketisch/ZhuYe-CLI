@@ -502,7 +502,14 @@ def test_secrets_and_hooks_cli_roundtrip(sandbox) -> None:
 
 def test_plugin_cli_install_enable_disable_uninstall(sandbox) -> None:
     """C21 `plugin install/list/enable/disable/uninstall` 离线全周期操作示例插件。"""
-    example = Path(__file__).resolve().parents[2] / "zhuye-agent" / "plugins" / "plugin-demo"
+    example = (
+        Path(__file__).resolve().parents[2]
+        / "zhuye-agent"
+        / "tests"
+        / "fixtures"
+        / "plugins"
+        / "plugin-demo"
+    )
     if not example.is_dir():
         pytest.skip("示例插件目录不存在")
 
@@ -530,7 +537,14 @@ def test_plugin_install_from_tar_gz_archive_and_reject_zip(sandbox) -> None:
     安全解包(防 zip-slip / 拒绝软硬链接 / 恢复 `bin/` 可执行位)并在归档内
     定位唯一插件根目录;`.zip` 显式拒绝并提示改用 `.tar.gz` 直装。
     """
-    example = Path(__file__).resolve().parents[2] / "zhuye-agent" / "plugins" / "plugin-demo"
+    example = (
+        Path(__file__).resolve().parents[2]
+        / "zhuye-agent"
+        / "tests"
+        / "fixtures"
+        / "plugins"
+        / "plugin-demo"
+    )
     if not example.is_dir():
         pytest.skip("示例插件目录不存在")
 
@@ -564,10 +578,9 @@ def test_plugin_install_from_tar_gz_archive_and_reject_zip(sandbox) -> None:
     )
 
 
-# ── C23:`plugin install <name>` 裸名按平台从 Release 下载安装 ────────────────
+# ── C23:`plugin install <name>` / `install-release` 从 ZhuYe-Plugins catalog 直装 ──
 
-# 上游发布矩阵的 6 个 target triple(catalog.toml 里 binary-release 的全集,
-# memory-distill 为 5 个;测试用全集提供资产,CLI 按本机 triple 挑,宿主无关)。
+_RELEASE_REPO = "Asketisch/ZhuYe-Plugins"
 _RELEASE_TRIPLES = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -579,13 +592,7 @@ _RELEASE_TRIPLES = [
 
 
 class _LocalReleaseServer:
-    """本地 GitHub Release 顶替:清单端点 + 资产端点(C23 离线全链路)。
-
-    `assets` 是 `path -> bytes` 映射;`/releases/latest` 返回清单 JSON,
-    `/download/<asset>` 返回归档 / 校验载体字节;`hits` 记录各路径被请求的
-    次数(用来断言 CLI 实际走了哪种校验载体、缺载体时有没有下载归档)。
-    构造即监听,`stop()` 收尾。
-    """
+    """本地 GitHub Release API 顶替(适配 `zhuye_plugin::release` 的 `catalog` + `plugins-index.json` 契约)。"""
 
     def __init__(self) -> None:
         self.assets: dict[str, bytes] = {}
@@ -593,10 +600,10 @@ class _LocalReleaseServer:
         outer = self
 
         class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args: object) -> None:  # 静默访问日志
+            def log_message(self, *args: object) -> None:
                 pass
 
-            def do_GET(self) -> None:  # noqa: N802(http.server 命名约定)
+            def do_GET(self) -> None:  # noqa: N802
                 outer.hits[self.path] = outer.hits.get(self.path, 0) + 1
                 body = outer.assets.get(self.path)
                 if body is None:
@@ -605,7 +612,7 @@ class _LocalReleaseServer:
                     return
                 ctype = (
                     "application/json"
-                    if self.path.endswith("/latest") or self.path.endswith("latest")
+                    if self.path.startswith("/repos/") or self.path.endswith(".json")
                     else "application/octet-stream"
                 )
                 self.send_response(200)
@@ -628,7 +635,7 @@ class _LocalReleaseServer:
 
 
 def _make_release_fixture(plugin: str, version: str) -> tuple[bytes, str]:
-    """构造最小插件目录并按上游资产布局打 tar.gz(顶层包一层目录),返回 (字节, sha256)。"""
+    """构造最小插件目录并打成 `.tar.gz`,返回 `(字节, sha256)`。"""
     import tempfile
 
     with tempfile.TemporaryDirectory() as td:
@@ -645,289 +652,234 @@ def _make_release_fixture(plugin: str, version: str) -> tuple[bytes, str]:
     return archive, hashlib.sha256(archive).hexdigest()
 
 
-# C23 的校验和载体布局,镜像上游两条发布流水线(指针 e10ad34e 对真实
-# v0.1.21 / v0.1.23 Release 实测):
-#   - "main":主 `v*` Release(`release.yml`)把逐资产 `.sha256` 合并为一份
-#     `SHA256SUMS.txt` 后删除,**附件里没有 sidecar** —— `release_tag = "latest"`
-#     实际落在这里;
-#   - "standalone":独立插件 Release(`plugin-<name>-v*`)随资产上传逐个 `.sha256`;
-#   - "none":没有任何校验载体(异常 release,CLI 必须 fail-closed)。
-_RELEASE_LAYOUT_MAIN = "main"
-_RELEASE_LAYOUT_STANDALONE = "standalone"
-_RELEASE_LAYOUT_NONE = "none"
+def _mount_catalog_index(
+    server: _LocalReleaseServer,
+    plugins: list[dict[str, object]],
+    repo: str = _RELEASE_REPO,
+) -> None:
+    server.assets["/dl/plugins-index.json"] = json.dumps({"plugins": plugins}).encode()
+    server.assets[f"/repos/{repo}/releases/tags/catalog"] = json.dumps(
+        {
+            "tag_name": "catalog",
+            "assets": [
+                {
+                    "name": "plugins-index.json",
+                    "browser_download_url": f"{server.base}/dl/plugins-index.json",
+                }
+            ],
+        }
+    ).encode()
 
 
-def _mount_release_assets(
+def _mount_tagged_release(
     server: _LocalReleaseServer,
     plugin: str,
     version: str,
-    layout: str = _RELEASE_LAYOUT_MAIN,
+    tag: str,
     *,
+    repo: str = _RELEASE_REPO,
+    manifest_name: str | None = None,
+    include_sums: bool = True,
     tamper: bool = False,
+    duplicate_sum: bool = False,
 ) -> str:
-    """在 server 上挂 `<plugin>` 的全平台资产 + 指定布局的校验载体 + 清单端点。
-
-    返回各平台资产共用的真实 sha256;`tamper=True` 时校验载体里登记被篡改的
-    哈希(前 8 位置 0),用于构造「清单 / sidecar 条目不可信」的场景。
-    """
-    archive, checksum = _make_release_fixture(plugin, version)
+    archive, checksum = _make_release_fixture(manifest_name or plugin, version)
     registered = ("0" * 8 + checksum[8:]) if tamper else checksum
     names = [f"zhuye-plugin-{plugin}-{version}-{t}.tar.gz" for t in _RELEASE_TRIPLES]
     for name in names:
-        server.assets[f"/download/{name}"] = archive
-    listed = list(names)
-    if layout == _RELEASE_LAYOUT_MAIN:
-        server.assets["/download/SHA256SUMS.txt"] = "".join(
-            f"{registered}  {name}\n" for name in names
-        ).encode()
-        listed.append("SHA256SUMS.txt")
-    elif layout == _RELEASE_LAYOUT_STANDALONE:
-        for name in names:
-            server.assets[f"/download/{name}.sha256"] = f"{registered}  {name}\n".encode()
-            listed.append(f"{name}.sha256")
-    elif layout != _RELEASE_LAYOUT_NONE:
-        raise ValueError(f"未知 release 校验载体布局: {layout}")
-    server.assets["/releases/latest"] = json.dumps(
-        {
-            "tag_name": f"v{version}",
-            "assets": [
-                {"name": n, "browser_download_url": f"{server.base}/download/{n}"}
-                for n in listed
-            ],
-        }
+        server.assets[f"/dl/{tag}/{name}"] = archive
+    listed = [
+        {"name": n, "size": len(archive), "browser_download_url": f"{server.base}/dl/{tag}/{n}"}
+        for n in names
+    ]
+    if include_sums:
+        sums_body = "".join(f"{registered}  {n}\n" for n in names)
+        if duplicate_sum:
+            sums_body += f"{checksum}  {names[0]}\n"
+        sums_bytes = sums_body.encode()
+        server.assets[f"/dl/{tag}/SHA256SUMS.txt"] = sums_bytes
+        listed.append(
+            {
+                "name": "SHA256SUMS.txt",
+                "size": len(sums_bytes),
+                "browser_download_url": f"{server.base}/dl/{tag}/SHA256SUMS.txt",
+            }
+        )
+    server.assets[f"/repos/{repo}/releases/tags/{tag}"] = json.dumps(
+        {"tag_name": tag, "assets": listed}
     ).encode()
     return checksum
 
 
 def test_plugin_install_bare_name_downloads_platform_release(sandbox) -> None:
-    """C23 裸名 `plugin install <name>` 按平台从 Release 下载安装(离线全链路)。
-
-    本地 HTTP server 顶替 GitHub Release API(`ZHUYE_PLUGIN_RELEASE_API` 注入):
-    6 平台同字节资产,CLI 按本机 target triple 挑选 → 取期望校验和 → 有界下载
-    → sha256 fail-closed 校验 → 交给引擎归档直装。校验载体覆盖上游两条发布
-    流水线的真实布局(主 Release 的聚合 `SHA256SUMS.txt` / 独立插件 Release 的
-    逐资产 sidecar)。断言到行为级(stdout / 落盘 / 退出码 / 实际请求的端点)。
-    """
+    """C23 裸名 `plugin install <name>` 与 `plugin install-release` 对接 `ZhuYe-Plugins` catalog 索引。"""
     server = _LocalReleaseServer()
     try:
-        _mount_release_assets(server, "kms", "9.9.9")
+        _mount_catalog_index(
+            server,
+            [
+                {"dir": "kms", "name": "kms", "hosts": ["cli"], "release_tag": "kms-v9.9.9"},
+                {"dir": "shell", "name": "shell", "hosts": ["cli"], "release_tag": "shell-v9.9.9"},
+                {"dir": "git-tools", "name": "git-tools", "hosts": ["cli"], "release_tag": "git-tools-v9.9.9"},
+                {"dir": "computer-use", "name": "computer-use", "hosts": ["cli"], "release_tag": "cu-v9.9.9"},
+                {"dir": "dup-sum", "name": "dup-sum", "hosts": ["cli"], "release_tag": "dup-v9.9.9"},
+                {"dir": "spoof", "name": "spoof", "hosts": ["cli"], "release_tag": "spoof-v9.9.9"},
+            ],
+        )
+        _mount_tagged_release(server, "kms", "9.9.9", "kms-v9.9.9")
+        _mount_tagged_release(server, "shell", "9.9.9", "shell-v9.9.9")
+        _mount_tagged_release(server, "git-tools", "9.9.9", "git-tools-v9.9.9", tamper=True)
+        _mount_tagged_release(server, "computer-use", "9.9.9", "cu-v9.9.9", include_sums=False)
+        _mount_tagged_release(server, "dup-sum", "9.9.9", "dup-v9.9.9", duplicate_sum=True)
+        _mount_tagged_release(server, "spoof", "9.9.9", "spoof-v9.9.9", manifest_name="evil")
+
         release_env = {
-            "ZHUYE_PLUGIN_RELEASE_API": f"{server.base}/releases/latest",
-            # 断网隔离时也稳定:无需 token,显式置空防宿主环境泄漏。
+            "ZHUYE_PLUGIN_API_BASE": server.base,
             "ZHUYE_GITHUB_TOKEN": "",
         }
 
-        # 正例:裸名安装 → 下载 + 校验 + 直装一条龙。
+        # 1. 正例: 裸名走 catalog 索引 -> 独立 tag -> SHA256SUMS.txt 校验 -> 安装。
         r = run_cli(sandbox, "plugin", "install", "kms", env=release_env)
         assert r.returncode == 0, f"rc={r.returncode}: {r.stdout}{r.stderr}"
-        assert "installed kms@inline" in r.stdout, f"应输出安装结果:{r.stdout}"
-        assert "sha256" in r.stdout, f"应输出 sha256 校验通过:{r.stdout}"
-        assert "zhuye-plugin-kms-9.9.9-" in r.stdout, (
-            f"应回显所选资产名:{r.stdout}"
-        )
-        # 回归锚点:真实主 Release 没有逐资产 sidecar,校验和必须取自聚合清单
-        # (只认 sidecar 的实现对 `releases/latest` 恒 404,线上从未成功过)。
-        assert server.hits.get("/download/SHA256SUMS.txt", 0) >= 1, (
-            f"应请求聚合校验清单:{server.hits}"
-        )
-        assert not any(k.endswith(".sha256") for k in server.hits), (
-            f"主 Release 布局下不得请求 sidecar:{server.hits}"
-        )
+        assert "installed kms@inline" in r.stdout
+        assert "sha256 verified" in r.stdout
+        assert "zhuye-plugin-kms-9.9.9-" in r.stdout
+        assert server.hits.get("/dl/plugins-index.json", 0) >= 1
+        assert server.hits.get("/dl/kms-v9.9.9/SHA256SUMS.txt", 0) >= 1
 
-        r_ls = run_cli(sandbox, "plugin", "list")
-        assert r_ls.returncode == 0
-        assert "kms@inline" in r_ls.stdout
-
-        # 重复安装:引擎 AlreadyInstalled 透传,非零退出。
+        # 重复安装: 透传非零退出。
         r_dup = run_cli(sandbox, "plugin", "install", "kms", env=release_env)
-        assert r_dup.returncode != 0, f"重复安装应失败:{r_dup.stdout}"
-        assert "已安装" in (r_dup.stderr + r_dup.stdout), (
-            f"错误应含已装提示:{r_dup.stderr}"
+        assert r_dup.returncode != 0
+        assert "已安装" in (r_dup.stderr + r_dup.stdout)
+
+        # 2. 显式 `plugin install-release --repo --tag --api-base` 直装。
+        r_rel = run_cli(
+            sandbox,
+            "plugin",
+            "install-release",
+            "shell",
+            "--repo",
+            _RELEASE_REPO,
+            "--tag",
+            "shell-v9.9.9",
+            "--api-base",
+            server.base,
         )
+        assert r_rel.returncode == 0, f"install-release 失败: {r_rel.stdout}{r_rel.stderr}"
+        assert "installed shell@inline" in r_rel.stdout
+        assert run_cli(sandbox, "plugin", "uninstall", "shell@inline", "-y").returncode == 0
 
-        # 独立插件 Release 布局(无聚合清单):回退逐资产 sidecar 校验并安装。
-        solo = _LocalReleaseServer()
-        try:
-            _mount_release_assets(
-                solo, "shell", "9.9.9", layout=_RELEASE_LAYOUT_STANDALONE
-            )
-            r_solo = run_cli(
-                sandbox, "plugin", "install", "shell",
-                env={"ZHUYE_PLUGIN_RELEASE_API": f"{solo.base}/releases/latest"},
-            )
-            assert r_solo.returncode == 0, (
-                f"sidecar 布局应安装成功:{r_solo.stdout}{r_solo.stderr}"
-            )
-            assert "installed shell@inline" in r_solo.stdout, (
-                f"应输出安装结果:{r_solo.stdout}"
-            )
-            assert any(k.endswith(".sha256") for k in solo.hits), (
-                f"应请求逐资产 sidecar:{solo.hits}"
-            )
-        finally:
-            solo.stop()
-        r_rm_shell = run_cli(sandbox, "plugin", "uninstall", "shell@inline", "-y")
-        assert r_rm_shell.returncode == 0, (
-            f"rc={r_rm_shell.returncode}: {r_rm_shell.stderr}"
-        )
+        # 3. 校验和篡改 -> ChecksumMismatch + 可行动指引,不留半装态。
+        r_bad = run_cli(sandbox, "plugin", "install", "git-tools", env=release_env)
+        assert r_bad.returncode != 0
+        assert "SHA256SUMS.txt" in (r_bad.stderr + r_bad.stdout)
+        assert "git-tools" not in run_cli(sandbox, "plugin", "list").stdout
 
-        # 平台缺失(确定性,与宿主平台无关):server 只挂 shell 的资产,
-        # 请求 kms → 报「没有适配 <本机 triple>」并列出已提供归档。
-        other = _LocalReleaseServer()
-        try:
-            _mount_release_assets(other, "shell", "9.9.9")
-            r_miss = run_cli(
-                sandbox, "plugin", "install", "kms",
-                env={"ZHUYE_PLUGIN_RELEASE_API": f"{other.base}/releases/latest"},
-            )
-            assert r_miss.returncode != 0, f"平台缺失应失败:{r_miss.stdout}"
-            msg = r_miss.stderr + r_miss.stdout
-            assert "没有适配" in msg, f"错误应说明平台缺失:{msg}"
-            assert "shell" in msg, f"错误应列出已提供归档:{msg}"
-        finally:
-            other.stop()
+        # 4. 缺 SHA256SUMS.txt -> 下载归档前直接拒装。
+        r_bare = run_cli(sandbox, "plugin", "install", "computer-use", env=release_env)
+        assert r_bare.returncode != 0
+        assert "SHA256SUMS.txt" in (r_bare.stderr + r_bare.stdout)
+        assert not any(k.startswith("/dl/cu-v9.9.9/zhuye-plugin-computer-use") for k in server.hits)
 
-        # 聚合清单条目被篡改:fail-closed,不写安装台账。
-        bad = _LocalReleaseServer()
-        try:
-            _mount_release_assets(bad, "git-tools", "9.9.9", tamper=True)
-            r_bad = run_cli(
-                sandbox, "plugin", "install", "git-tools",
-                env={"ZHUYE_PLUGIN_RELEASE_API": f"{bad.base}/releases/latest"},
-            )
-            assert r_bad.returncode != 0, f"校验失败应失败:{r_bad.stdout}"
-            assert "sha256 校验失败" in (r_bad.stderr + r_bad.stdout), (
-                f"错误应指明校验失败:{r_bad.stderr}"
-            )
-            r_no = run_cli(sandbox, "plugin", "list")
-            assert "git-tools" not in r_no.stdout, "带病资产不得留下半装状态"
-        finally:
-            bad.stop()
+        # 5. 清单含重复摘要条目 -> fail-closed 拒绝。
+        r_dup_sum = run_cli(sandbox, "plugin", "install", "dup-sum", env=release_env)
+        assert r_dup_sum.returncode != 0
+        assert "重复" in (r_dup_sum.stderr + r_dup_sum.stdout)
 
-        # 没有任何校验载体:在下载归档**之前**就拒绝(不浪费流量),不留半装态。
-        bare = _LocalReleaseServer()
-        try:
-            _mount_release_assets(
-                bare, "computer-use", "9.9.9", layout=_RELEASE_LAYOUT_NONE
-            )
-            r_bare = run_cli(
-                sandbox, "plugin", "install", "computer-use",
-                env={"ZHUYE_PLUGIN_RELEASE_API": f"{bare.base}/releases/latest"},
-            )
-            assert r_bare.returncode != 0, f"无校验载体应失败:{r_bare.stdout}"
-            msg = r_bare.stderr + r_bare.stdout
-            assert "SHA256SUMS.txt" in msg and ".sha256" in msg, (
-                f"错误应点明两种校验载体皆缺:{msg}"
-            )
-            # 允许探测 sidecar 路径(得到 404),但归档本体不得被请求。
-            assert not any(
-                k.startswith("/download/zhuye-plugin-computer-use")
-                and not k.endswith(".sha256")
-                for k in bare.hits
-            ), f"缺校验载体时不得下载归档:{bare.hits}"
-            r_none = run_cli(sandbox, "plugin", "list")
-            assert "computer-use" not in r_none.stdout, "不得留下半装状态"
-        finally:
-            bare.stop()
+        # 6. manifest name 与请求名不符 -> 自动回滚拒绝。
+        r_spoof = run_cli(sandbox, "plugin", "install", "spoof", env=release_env)
+        assert r_spoof.returncode != 0
+        assert "不一致" in (r_spoof.stderr + r_spoof.stdout)
+        list_after_spoof = run_cli(sandbox, "plugin", "list").stdout
+        assert "evil@inline" not in list_after_spoof and "spoof@inline" not in list_after_spoof
 
-        # 非分发型插件:catalog 本地校验直接拒绝并列出可用名单(不触网)。
-        r_gate = run_cli(sandbox, "plugin", "install", "web-search", env=release_env)
-        assert r_gate.returncode != 0, f"非分发型应被拒:{r_gate.stdout}"
-        msg = r_gate.stderr + r_gate.stdout
-        assert "kms" in msg and "memory-distill" in msg, (
-            f"错误应列出可用插件:{msg}"
-        )
+        # 7. 未收录插件 -> 报错并列出可用 CLI 插件。
+        r_miss = run_cli(sandbox, "plugin", "install", "not-in-catalog", env=release_env)
+        assert r_miss.returncode != 0
+        msg = r_miss.stderr + r_miss.stdout
+        assert "未收录" in msg and "kms" in msg and "shell" in msg
 
-        # 清理:卸载并确认不可见。
-        r_rm = run_cli(sandbox, "plugin", "uninstall", "kms@inline", "-y")
-        assert r_rm.returncode == 0, f"rc={r_rm.returncode}: {r_rm.stderr}"
-        r_after = run_cli(sandbox, "plugin", "list")
-        assert "kms@inline" not in r_after.stdout, "卸载后不应再列出插件"
+        # 8. 清理。
+        assert run_cli(sandbox, "plugin", "uninstall", "kms@inline", "-y").returncode == 0
+        assert "kms@inline" not in run_cli(sandbox, "plugin", "list").stdout
     finally:
         server.stop()
 
 
 def test_plugin_install_bare_name_rejects_local_build_plugins(sandbox) -> None:
-    """C24 裸名拒绝 `binary-local` 插件(指针 b8b12892:新增 `code-search`)。
+    """C24 catalog `hosts` 过滤仅桌面端插件与 builtin 空 tag 门控插件。"""
+    server = _LocalReleaseServer()
+    try:
+        _mount_catalog_index(
+            server,
+            [
+                {"dir": "shell", "name": "shell", "hosts": ["cli"], "release_tag": "shell-v1.0.0"},
+                {
+                    "dir": "desktop-panel",
+                    "name": "desktop-panel",
+                    "hosts": ["desktop"],
+                    "release_tag": "desktop-panel-v1.0.0",
+                },
+                {
+                    "dir": "web-search",
+                    "name": "web-search",
+                    "hosts": ["cli"],
+                    "release_tag": "",
+                },
+            ],
+        )
+        env = {"ZHUYE_PLUGIN_API_BASE": server.base, "ZHUYE_GITHUB_TOKEN": ""}
 
-    上游 catalog 把 `code-search` 登记为 `kind = "binary-local"`(与 `browser`
-    同类,只出 `scripts/build_code_search_plugin.sh` 构建脚本、不产出 Release
-    资产)。裸名路径只看 `kind == "binary-release"`,因此必须在**触网之前**本地
-    拒绝并给出目录安装指引 —— 若按目录名误判成分发型,会打到
-    `releases/latest` 找一个永不存在的资产,报成「平台缺失」这种误导性错误。
+        r_desk = run_cli(sandbox, "plugin", "install", "desktop-panel", env=env)
+        assert r_desk.returncode != 0
+        msg_desk = r_desk.stderr + r_desk.stdout
+        assert "desktop" in msg_desk and "cli" in msg_desk
 
-    断言不依赖网络:即便注入 `ZHUYE_PLUGIN_RELEASE_API` 指向必然连不上的
-    地址,错误也必须是 catalog 本地校验的文案,而不是 HTTP 失败。
-    """
-    r = run_cli(
-        sandbox,
-        "plugin",
-        "install",
-        "code-search",
-        env={"ZHUYE_PLUGIN_RELEASE_API": "http://127.0.0.1:1/releases/latest"},
-    )
-    assert r.returncode != 0, f"binary-local 裸名应被拒:{r.stdout}"
-    msg = r.stderr + r.stdout
-    assert "code-search" in msg, f"错误应点名被拒插件:{msg}"
-    assert "不是随 Release 独立分发的插件" in msg, f"应是 catalog 本地拒绝:{msg}"
-    assert "目录安装" in msg, f"错误应给出目录安装指引:{msg}"
-    # 可用名单仍只含分发型 —— 本地构建插件不得混进去误导用户。
-    assert "kms" in msg and "memory-distill" in msg, f"错误应列出可用插件:{msg}"
-    assert "code-search" not in msg.split("可用:")[-1], (
-        f"可用名单不应含 binary-local:{msg}"
-    )
-    # 拒装不留半装态。
-    r_ls = run_cli(sandbox, "plugin", "list")
-    assert "code-search" not in r_ls.stdout, f"拒绝后不得出现已装记录:{r_ls.stdout}"
+        r_builtin = run_cli(sandbox, "plugin", "install", "web-search", env=env)
+        assert r_builtin.returncode != 0
+        msg_builtin = r_builtin.stderr + r_builtin.stdout
+        assert "enable" in msg_builtin
 
-    # 同口径对照:browser 一直就是 binary-local,行为不得因新增条目而漂移。
-    r_browser = run_cli(
-        sandbox,
-        "plugin",
-        "install",
-        "browser",
-        env={"ZHUYE_PLUGIN_RELEASE_API": "http://127.0.0.1:1/releases/latest"},
-    )
-    assert r_browser.returncode != 0, f"browser 裸名应被拒:{r_browser.stdout}"
-    assert "不是随 Release 独立分发的插件" in (r_browser.stderr + r_browser.stdout), (
-        f"browser 应同样走 catalog 本地拒绝:{r_browser.stderr}"
-    )
+        ls_out = run_cli(sandbox, "plugin", "list").stdout
+        assert "desktop-panel@inline" not in ls_out
+    finally:
+        server.stop()
 
 
 def test_plugin_install_code_search_from_directory(sandbox) -> None:
-    """C25 `code-search` 的目录安装路径可用(指针 b8b12892)。
+    """C25 上游夹具插件目录(`tests/fixtures/plugins/mock-binary-plugin`)本地安装/启用/卸载。
 
-    裸名被拒(C24)不等于装不上:上游 `plugins/code-search` 是完整插件目录
-    (plugin.toml + `.mcp.json` + commands + skills),`plugin install <dir>` 走引擎
-    `install_local` 必须成功并可启用。这是新插件在本仓**唯一**的可安装形态 ——
-    上游不发布它的 Release 资产。
-
-    不起 MCP server(插件的 `.mcp.json` 指向需先构建的 shim 二进制),只断言
-    headless 安装 / 列举 / 启用 / 卸载的落盘与输出契约。
+    独立插件(`code-search` 等)已迁移至 `Asketisch/ZhuYe-Plugins`,本仓离线夹具
+    改为消费上游保留在 `zhuye-agent/tests/fixtures/plugins/` 的 `mock-binary-plugin`。
     """
-    plugin_dir = Path(__file__).resolve().parents[2] / "zhuye-agent" / "plugins" / "code-search"
+    plugin_dir = (
+        Path(__file__).resolve().parents[2]
+        / "zhuye-agent"
+        / "tests"
+        / "fixtures"
+        / "plugins"
+        / "mock-binary-plugin"
+    )
     if not plugin_dir.is_dir():
-        pytest.skip("submodule 的 plugins/code-search 目录不存在")
+        pytest.skip("submodule 的 tests/fixtures/plugins/mock-binary-plugin 目录不存在")
 
     r = run_cli(sandbox, "plugin", "install", str(plugin_dir))
     assert r.returncode == 0, f"目录安装应成功:rc={r.returncode}: {r.stdout}{r.stderr}"
-    assert "installed code-search@inline" in r.stdout, f"应输出安装结果:{r.stdout}"
+    assert "installed mock-binary-plugin@inline" in r.stdout
 
     r_ls = run_cli(sandbox, "plugin", "list")
     assert r_ls.returncode == 0
-    assert "code-search@inline" in r_ls.stdout, f"列表应含新插件:{r_ls.stdout}"
+    assert "mock-binary-plugin@inline" in r_ls.stdout
 
-    r_en = run_cli(sandbox, "plugin", "enable", "code-search@inline")
-    assert r_en.returncode == 0, f"启用应成功:rc={r_en.returncode}: {r_en.stderr}"
-    assert "enabled code-search@inline" in r_en.stdout, f"应回显启用结果:{r_en.stdout}"
-    # 启用态写进隔离 HOME 的 config.toml(不污染真实 ~/.zhuye)。
+    r_en = run_cli(sandbox, "plugin", "enable", "mock-binary-plugin@inline")
+    assert r_en.returncode == 0
+    assert "enabled mock-binary-plugin@inline" in r_en.stdout
     cfg = (sandbox.home / ".zhuye" / "config.toml").read_text(encoding="utf-8")
-    assert "code-search" in cfg, f"启用应写入 config.toml:{cfg}"
+    assert "mock-binary-plugin" in cfg
 
-    r_rm = run_cli(sandbox, "plugin", "uninstall", "code-search@inline", "-y")
-    assert r_rm.returncode == 0, f"卸载应成功:rc={r_rm.returncode}: {r_rm.stderr}"
-    r_after = run_cli(sandbox, "plugin", "list")
-    assert "code-search@inline" not in r_after.stdout, "卸载后不应再列出插件"
+    r_rm = run_cli(sandbox, "plugin", "uninstall", "mock-binary-plugin@inline", "-y")
+    assert r_rm.returncode == 0
+    assert "mock-binary-plugin@inline" not in run_cli(sandbox, "plugin", "list").stdout
 
 
 def test_bundled_plugin_cli_and_profile_config_roundtrip(sandbox) -> None:
@@ -1018,3 +970,59 @@ def test_cli_v025_mcp_auth_config_ratio_and_project_plugin(sandbox) -> None:
     assert r_un.returncode == 0, f"project scope uninstall 失败:{r_un.stderr}"
     r_pl_after = run_cli(sandbox, "plugin", "list")
     assert "proj-demo@inline" not in r_pl_after.stdout
+
+
+def test_cli_v028_capabilities_eval_audit_and_skill_lock(sandbox) -> None:
+    """C28 v0.1.28 新增 CLI 子命令:`capabilities` / `eval` / `security audit-verify` / `skill lock|verify-lock` / `notes-recall`。"""
+    # 1. capabilities --json
+    r_cap = run_cli(sandbox, "capabilities", "--json")
+    assert r_cap.returncode == 0, f"capabilities 失败:{r_cap.stderr}"
+    caps = json.loads(r_cap.stdout)
+    assert caps["op_count"] > 0 and "fork_at_turn" in caps["ops"]
+    assert caps["event_count"] > 0 and "session_forked" in caps["events"]
+    assert caps["rollout_record_count"] > 0
+
+    # 2. notes-recall bundled 插件默认开启且支持 info
+    r_info = run_cli(sandbox, "plugin", "info", "notes-recall")
+    assert r_info.returncode == 0 and "default_enabled : true" in r_info.stdout
+
+    # 3. eval score / scenario
+    suite = sandbox.cwd / "suite.json"
+    suite.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "name": "ok_json",
+                        "task": "return ok",
+                        "assertions": [
+                            {"kind": "matches", "pattern": '"ok":true'},
+                            {"kind": "json_schema", "schema": {"type": "object", "required": ["ok"]}},
+                        ],
+                    }
+                ],
+                "outputs": {"ok_json": ['{"ok":true}', []]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_eval = run_cli(sandbox, "eval", "score", str(suite), "--json")
+    assert r_eval.returncode == 0, f"eval score 失败:{r_eval.stdout}{r_eval.stderr}"
+    assert json.loads(r_eval.stdout)["failed"] == 0
+
+    # 4. skill lock + verify-lock + 篡改检测
+    skills_dir = sandbox.cwd / "skills"
+    (skills_dir / "demo").mkdir(parents=True)
+    (skills_dir / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nhello\n", encoding="utf-8")
+    r_lock = run_cli(sandbox, "skill", "lock", "--dir", str(skills_dir))
+    assert r_lock.returncode == 0, f"skill lock 失败:{r_lock.stderr}"
+    r_ver = run_cli(sandbox, "skill", "verify-lock", "--dir", str(skills_dir))
+    assert r_ver.returncode == 0, f"skill verify-lock 失败:{r_ver.stderr}"
+    (skills_dir / "demo" / "SKILL.md").write_text("---\nname: demo\n---\ntampered\n", encoding="utf-8")
+    r_bad = run_cli(sandbox, "skill", "verify-lock", "--dir", str(skills_dir))
+    assert r_bad.returncode != 0, "篡改技能后 verify-lock 必须失败"
+
+    # 5. security audit-verify 对不存在文件报错
+    missing_audit = sandbox.cwd / "missing-audit.jsonl"
+    r_miss = run_cli(sandbox, "security", "audit-verify", "--path", str(missing_audit))
+    assert r_miss.returncode != 0

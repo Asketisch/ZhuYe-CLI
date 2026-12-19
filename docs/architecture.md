@@ -35,13 +35,13 @@ ZhuYe-CLI (本仓库)  ──submodule──► zhuye-agent
 
 | 模块 | 职责 |
 |------|------|
-| `src/bin/main.rs` | 薄二进制:clap 路由。无子命令 → TUI;`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 23 个子命令 → headless 执行完退出 |
+| `src/bin/main.rs` | 薄二进制:clap 路由。无子命令 → TUI;`exec`/`serve`/`mcp-serve`/`eval`/`capabilities`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 26 个子命令 → headless 执行完退出 |
 | `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread(共享装配委托 `zhuye-session`),进入 TUI |
 | `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界与 `execute_slash` 分发 |
 | `slash/` | Slash 命令单一事实源注册表(`SLASH_REGISTRY`)、唯一解析边界 `parse_slash` 与 `--dump-slash-registry` |
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
 | `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、文本安全清理 |
-| `cli/`(session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / models / pipeline / plugin / secrets / task / update + exec/serve/skill/version 路由) | headless 子命令实现(直连 zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
+| `cli/`(session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / mcp_serve / models / eval / capabilities / pipeline / plugin / secrets / task / update + exec/serve/skill/version 路由) | headless 子命令实现(直连 zhuye-exec / zhuye-session / zhuye-eval / zhuye-audit / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
 | `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根按功能归组:人读渲染/交互/overlay 视图、终端基础设施、辅助函数、`zhuye_*` 引擎桩、兼容垫片 |
 
 依赖方向严格单向:`tui` → `tui_core` / `adapter` / `events` /

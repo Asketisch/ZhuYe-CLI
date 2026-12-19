@@ -57,7 +57,7 @@ zhuye-cli --fullscreen                     # 全屏模式(备用屏;也可用 ZH
 zhuye-cli --cwd /path/to/project           # 指定工作目录
 ```
 
-带子命令(`exec` / `serve` / `session` / `traces` / `plugin` / `task` 等 23 组)走 headless 路径,
+带子命令(`exec` / `serve` / `mcp-serve` / `eval` / `capabilities` / `session` / `traces` / `plugin` / `task` 等 26 组)走 headless 路径,
 执行完即退出,用法见 README 的「CLI 子命令」一节或 `zhuye-cli <subcommand> --help`。
 
 ## 3. 环境变量
@@ -69,7 +69,8 @@ zhuye-cli --cwd /path/to/project           # 指定工作目录
 | `ZHUYE_HOME` | 数据目录,默认 `~/.zhuye` |
 | `ZHUYE_CLI_FULLSCREEN` | `=1` 时启用全屏备用屏模式(等价 `--fullscreen`) |
 | `ZHUYE_SANDBOX_OS_LEVEL` | OS 级沙箱开关(macOS Seatbelt / Linux Landlock)。优先级:本变量 > `[sandbox].os_level` > 基线;**默认开启**,只有显式设为 `0` / `false` / `no` / `off`(含空串)才关闭,其余取值一律开启 |
-| `ZHUYE_PLUGIN_RELEASE_API` | `plugin install <插件名>`(按平台从 Release 下载)所查询的 release 清单端点;设为非空值即整体覆盖默认的 GitHub Releases API 地址(离线测试 / 镜像用) |
+| `ZHUYE_PLUGIN_REPO` | 覆写独立插件 Release 仓库(`owner/repo`),默认 `Asketisch/ZhuYe-Plugins`(配合裸名 `plugin install` 与 `plugin install-release`) |
+| `ZHUYE_PLUGIN_API_BASE` | 覆写插件直装所用的 GitHub API 根地址(离线测试 / GitHub Enterprise 用;`plugin install-release` 也可传 `--api-base`) |
 | `ZHUYE_GITHUB_TOKEN` | 可选 Bearer,提升 GitHub API 匿名配额;用于裸名安装插件时的 release 查询,以及插件市场 / skills 市场的 GitHub 清单请求 |
 | `ZHUYE_MCP_ELICITATION_TTL_SECS` | MCP elicitation 交互挂起超时阈值(秒,默认 `300`,超时自动 `cancel` 回执) |
 | `RUST_LOG` | 日志过滤,默认 `warn,zhuye=info` |

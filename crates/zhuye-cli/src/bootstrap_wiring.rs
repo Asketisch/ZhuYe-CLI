@@ -16,13 +16,11 @@ use tokio_util::sync::CancellationToken;
 use zhuye_agent_def::AgentDefinition;
 use zhuye_compact::{Compactor, LlmSummarizer, Summarizer, SummarizerError};
 use zhuye_llm::{ChatMessage, SharedModelRegistry};
-use zhuye_lsp::{LspConnectionManager, LspLifecycleEvent, LspTool};
-use zhuye_mcp::{
-    McpConnectionManager, McpRuntimeSyncOptions, McpServerConfig, OnToolsSyncedCallback,
-};
+use zhuye_lsp::LspConnectionManager;
+use zhuye_mcp::{McpConnectionManager, OnToolsSyncedCallback};
 use zhuye_memory::MemoryStore;
 use zhuye_prompt::PromptBuilder;
-use zhuye_protocol::{EVENT_ID_NONE, Event, ThreadId};
+use zhuye_protocol::{Event, ThreadId};
 use zhuye_skills::SkillsCatalog;
 use zhuye_subagent::SubAgentFactory;
 use zhuye_task::coordinator::{CoordinatorConfig, build_scratchpad_path, ensure_scratchpad};
@@ -694,130 +692,27 @@ pub(crate) async fn bootstrap_mcp(
     elicitation_waiters: zhuye_tools::McpElicitationWaiters,
     on_tools_synced: Option<OnToolsSyncedCallback>,
 ) -> Arc<McpConnectionManager> {
-    let manager = McpConnectionManager::with_runtime_sync(McpRuntimeSyncOptions {
+    zhuye_session::bootstrap_mcp(
+        initial_cfg,
+        event_tx,
         tools,
-        elicitation_waiters: Some(elicitation_waiters),
-        host_event_tx: Some(event_tx),
+        elicitation_waiters,
         on_tools_synced,
-    });
-    let configs = match initial_cfg.mcp_server_configs() {
-        Ok(c) if c.is_empty() => return manager,
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "MCP config invalid; skipping initial MCP servers");
-            return manager;
-        }
-    };
-
-    // 并发启动每个 server —— stdio spawn + initialize 网络 I/O 受限于 server 数通常 <10。
-    for cfg_shape in &configs {
-        let cfg: McpServerConfig = McpServerConfig::from(cfg_shape.clone());
-        let manager_clone = manager.clone();
-        tokio::spawn(async move {
-            if let Err(e) = manager_clone.start_server(cfg.clone()).await {
-                tracing::warn!(server = %cfg.name, error = %e, "MCP server failed to start");
-            }
-        });
-    }
-    tracing::info!(
-        mcp_servers = configs.len(),
-        "MCP bootstrap: spawning start tasks"
-    );
-    manager
+    )
+    .await
 }
 
 // ── LSP ────────────────────────────────────────────────────────────────
 
 /// 启动 `[lsp_servers]` 配置的 LSP server 集合并注册单例 `lsp` 工具
-/// (与 exec 的 `bootstrap_lsp` 同逻辑)。单 server 失败仅 warn。
-///
-/// `lsp_plugin_disabled`(上游 8da90e5):lsp 门控插件的粗粒度开关 ——
-/// `[plugins].disabled_plugins` 含 "lsp" 时即使有配置也整体关闭(lsp 工具
-/// 不注册、server 不启动);激活仍始终需要 `[lsp_servers]` 定义,config
-/// 激活语义不变,插件启用无独立效果。
+/// （委托 `zhuye_session::bootstrap_lsp` 单源）。
 pub(crate) async fn bootstrap_lsp(
     initial_cfg: &zhuye_config::ZhuyeConfig,
     event_tx: tokio::sync::mpsc::Sender<Event>,
     tools: Arc<ToolRegistry>,
     lsp_plugin_disabled: bool,
 ) -> Option<Arc<LspConnectionManager>> {
-    if lsp_plugin_disabled {
-        tracing::info!("lsp plugin explicitly disabled; skipping LSP bootstrap");
-        return None;
-    }
-    let configs = match initial_cfg.lsp_server_configs() {
-        Ok(c) if c.is_empty() => return None,
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "LSP config invalid; skipping all LSP servers");
-            return None;
-        }
-    };
-    let (internal_tx, mut internal_rx) = tokio::sync::mpsc::channel::<LspLifecycleEvent>(32);
-    let manager = Arc::new(LspConnectionManager::new(internal_tx));
-
-    let event_tx_clone = event_tx.clone();
-    tokio::spawn(async move {
-        while let Some(evt) = internal_rx.recv().await {
-            let msg = match evt {
-                LspLifecycleEvent::Started {
-                    server,
-                    methods,
-                    language_ids,
-                } => zhuye_protocol::event_msg::EventMsg::LspServerStarted(
-                    zhuye_protocol::LspServerStartedEvent {
-                        server,
-                        methods,
-                        language_ids,
-                    },
-                ),
-                LspLifecycleEvent::Failed {
-                    server,
-                    error,
-                    will_retry,
-                } => zhuye_protocol::event_msg::EventMsg::LspServerFailed(
-                    zhuye_protocol::LspServerFailedEvent {
-                        server,
-                        error,
-                        will_retry,
-                    },
-                ),
-                LspLifecycleEvent::Stopped { server: _ } => continue,
-            };
-            if event_tx_clone
-                .send(Event::new(EVENT_ID_NONE, msg))
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    // 单例 LspTool(action enum 分派,不需要 per-method 注册)。
-    let tool = Arc::new(LspTool::new(manager.clone()));
-    tools.register_runtime_tool(tool);
-
-    for cfg_shape in &configs {
-        let cfg: zhuye_lsp::LspServerConfig = match cfg_shape.clone().try_into() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(error = %e, "LSP config shape→strong-type conversion failed");
-                continue;
-            }
-        };
-        let mgr = manager.clone();
-        tokio::spawn(async move {
-            if let Err(e) = mgr.start_server(cfg).await {
-                tracing::warn!(error = %e, "LSP server failed to start");
-            }
-        });
-    }
-    tracing::info!(
-        lsp_servers = configs.len(),
-        "LSP bootstrap: spawning start tasks"
-    );
-    Some(manager)
+    zhuye_session::bootstrap_lsp(initial_cfg, event_tx, tools, lsp_plugin_disabled).await
 }
 
 // ── coordinator 启停 ───────────────────────────────────────────────────
@@ -951,6 +846,7 @@ pub(crate) fn apply_feature_sections(
 pub(crate) struct SideChannelSecurity {
     pub permission_resolver: Option<Arc<dyn zhuye_permissions::PermissionResolver>>,
     pub yolo_classifier: Option<Arc<dyn zhuye_permissions::YoloClassifier>>,
+    pub async_yolo_classifier: Option<Arc<dyn zhuye_permissions::AsyncYoloClassifier>>,
     pub yolo_threshold: f32,
     pub parent_mode: Arc<parking_lot::RwLock<zhuye_protocol::PermissionMode>>,
     pub approvals: bool,
@@ -1019,6 +915,7 @@ pub(crate) fn build_side_channel_factory(
         zhuye_session::SideChannelSecurity {
             permission_resolver: security.permission_resolver,
             yolo_classifier: security.yolo_classifier,
+            async_yolo_classifier: security.async_yolo_classifier,
             yolo_threshold: security.yolo_threshold,
             parent_mode: security.parent_mode,
             approvals: security.approvals,
@@ -1134,49 +1031,13 @@ pub(crate) fn wire_goal_queue_plugin(
     );
 }
 
-/// 后台定期记忆整理任务(Markdown 后端启用;Sqlite 或 interval=0 时跳过)。
+/// 后台定期记忆整理任务（委托 `zhuye_session::spawn_memory_consolidation_task` 单源）。
 pub(crate) fn spawn_memory_consolidation_task(
     workspace: &Path,
     agent_name: &str,
     cancel: CancellationToken,
 ) {
-    if zhuye_memory::backend_from_env() == zhuye_memory::MemoryBackend::Sqlite {
-        tracing::info!("sqlite 记忆后端:后台文件整理任务禁用");
-        return;
-    }
-    let secs = match std::env::var("ZHUYE_MEMORY_CONSOLIDATE_SECS") {
-        Ok(v) => v.trim().parse::<u64>().unwrap_or(300).min(86_400),
-        Err(_) => 300,
-    };
-    if secs == 0 {
-        return;
-    }
-    let user_data_dir = zhuye_config::data_path_or_relative(&[]);
-    let consolidator = Arc::new(zhuye_memory::Consolidator::new(
-        Arc::new(zhuye_memory::FileMemoryStore::with_user_data_dir(
-            workspace,
-            &user_data_dir,
-        )),
-        agent_name,
-    ));
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(secs));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tokio::select! {
-            _ = cancel.cancelled() => return,
-            _ = interval.tick() => {}
-        }
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    let c = consolidator.clone();
-                    let _ = tokio::task::spawn_blocking(move || c.run()).await;
-                }
-            }
-        }
-    });
-    tracing::info!(secs, agent = %agent_name, "memory consolidation task spawned");
+    let _ = zhuye_session::spawn_memory_consolidation_task(workspace, agent_name, cancel);
 }
 
 #[derive(Default)]
@@ -1726,6 +1587,7 @@ mod tests {
             SideChannelSecurity {
                 permission_resolver: None,
                 yolo_classifier: None,
+                async_yolo_classifier: None,
                 yolo_threshold: 0.7,
                 parent_mode,
                 approvals: true,

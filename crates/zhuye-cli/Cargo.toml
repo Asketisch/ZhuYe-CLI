@@ -152,6 +152,8 @@ zhuye-session  = { workspace = true }
 # headless 全量 CLI 子命令对等（secrets / pipeline / hooks / config / mcp 等）。
 zhuye-secrets  = { workspace = true }
 zhuye-pipeline = { workspace = true }
+zhuye-eval     = { workspace = true }
+zhuye-audit    = { workspace = true }
 toml_edit      = "0.22"
 fs2            = "0.4"
 syntect             = { version = "5", default-features = false, features = ["default-fancy"] }

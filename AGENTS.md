@@ -25,7 +25,7 @@ ZhuYe-CLI — ZhuYe 的终端交互式客户端(ratatui + crossterm),面向终�
 | 历史行渲染 / statusline / cells / marker / notify | [crates/zhuye-cli/src/history_render/](crates/zhuye-cli/src/history_render/AGENTS.md) |
 | 事件循环 / 按键路由 / UiState / 协议投影 / slash 执行分发 | [crates/zhuye-cli/src/tui/](crates/zhuye-cli/src/tui/AGENTS.md) |
 | 呈现原语(vendored 上游 / 换行 / composer / 快照) | [crates/zhuye-cli/src/tui_core/](crates/zhuye-cli/src/tui_core/AGENTS.md) |
-| headless 子命令(exec / serve / plugin / skill / mcp / config / hooks / task / pipeline / session 等 23 组 / clap 路由) | [crates/zhuye-cli/src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
+| headless 子命令(exec / serve / mcp-serve / eval / capabilities / plugin / skill / mcp / config / hooks / task / pipeline / session 等 26 组 / clap 路由) | [crates/zhuye-cli/src/cli/](crates/zhuye-cli/src/cli/AGENTS.md) |
 | 构建面 / 依赖 / feature / bootstrap / 桩层 / picker | [crates/zhuye-cli/](crates/zhuye-cli/AGENTS.md) |
 | 测试分层 / 组字母 / coverage-audit / CI 门禁 | [tests/](tests/AGENTS.md) |
 | 构建 / 发版 / 安装脚本 / 本地全量顺序测试(`verify_all`) | [scripts/](scripts/AGENTS.md) |
@@ -98,7 +98,7 @@ ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional
 
 | 模块 | 职责 |
 |------|------|
-| `crates/zhuye-cli/src/bin/main.rs` | thin binary:clap 路由。无子命令 → TUI;`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 23 个子命令 → headless 执行完退出 |
+| `crates/zhuye-cli/src/bin/main.rs` | thin binary:clap 路由。无子命令 → TUI;`exec`/`serve`/`mcp-serve`/`eval`/`capabilities`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version` 等 26 个子命令 → headless 执行完退出 |
 | `bootstrap.rs` | 加载 config、构建 ModelRegistry / provider / ToolRegistry / AgentThread,进入 TUI |
 | `tui/` + `events.rs` + `adapter.rs` | **本地**事件循环、布局、`UiEvent`/`UiState` 状态机、协议事件适配边界 |
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |

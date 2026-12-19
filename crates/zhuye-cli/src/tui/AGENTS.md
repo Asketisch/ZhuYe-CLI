@@ -99,7 +99,8 @@
    工作区变更 + 显式交付物聚合)→ 「📦 回合交付物」Notice(文件 > 8 个折叠计数、
    `★` 标注 `presented_files`、空摘要丢弃),T 组 T21 以真实 git 工作区锚定上屏;
    `PluginsConfigured`(2b723bc2 起)静默更新 `state.plugin_capabilities`(不制造启动噪音;自 `09f58993` 起附带 `ui_hints` 结构快照)、
-   `PluginState` 更新状态并发出 `🔌 插件状态` Notice。
+   `PluginState` 更新状态并发出 `🔌 插件状态` Notice;
+   **指针 `0193235b`(v0.1.28)新增 10 臂**:`HookStarted` 与 `HookFinished(outcome == "allow")` 静默(其余 `HookFinished` 留痕 Notice)、`SteerQueued`/`SteerDrained`、`SessionTitleUpdated`、`SessionForked`、`Custom` → Notice,`PendingInteractions`/`ToolExecutionCancel`/`HookInvocationRequest` 有意忽略。
    各臂均有 conversion / routing_status / adapter 单测锚定(Notice 臂锚文案关键字,丢弃臂断言 None)。
 8. **插件控制面与热重载隔离**(2b723bc2 起、`09f58993` 扩齐):`open_prompt_picker` 通过
    `thread.plugin_snapshot_provider("smart-prompt")` 消费 `ActivePromptPolicySnapshot`

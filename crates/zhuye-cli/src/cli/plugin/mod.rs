@@ -59,9 +59,10 @@ fn marketplaces_path() -> anyhow::Result<std::path::PathBuf> {
 /// `.zip` 显式拒绝并提示改用 `.tar.gz` 直装。归档直装行为锚点见 C22。
 ///
 /// **裸名 = Release 平台下载**(`cli/plugin/release.rs`):不含路径分隔符、
-/// 不含 `@`、非归档后缀且本地不存在同名路径的输入,按本机 target triple 从
-/// GitHub Release 下载对应 `.tar.gz`(sha256 fail-closed 校验)后交给
-/// `install_local` 直装,行为锚点见 C23。
+/// 不含 `@`、非归档后缀且本地不存在同名路径的输入,委托引擎
+/// `zhuye_plugin::install_from_release` 从 `Asketisch/ZhuYe-Plugins` 浮动
+/// `catalog` Release(`plugins-index.json`)解析独立 tag 并下载 `.tar.gz`,
+/// 强制对照 `SHA256SUMS.txt` 校验后直装(行为锚点见 C23/C24)。
 pub async fn install(path: &Path, scope: PluginScope) -> anyhow::Result<()> {
     let root = plugins_root_for_scope(scope)?;
     let mut mgr = PluginManager::load(&root)?;

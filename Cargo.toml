@@ -54,6 +54,7 @@ compact   = { path = "zhuye-agent/crates/abilities/compact", features = ["experi
 recovery  = { path = "zhuye-agent/crates/abilities/recovery" }
 notes     = { path = "zhuye-agent/crates/abilities/notes" }
 sanitize  = { path = "zhuye-agent/crates/abilities/sanitize" }
+eval      = { path = "zhuye-agent/crates/abilities/eval" }
 
 # resources 层
 config      = { path = "zhuye-agent/crates/resources/config", features = ["experimental"] }
@@ -106,7 +107,7 @@ zhuye-compact     = { package = "compact", path = "zhuye-agent/crates/abilities/
 zhuye-recovery    = { package = "recovery", path = "zhuye-agent/crates/abilities/recovery" }
 zhuye-notes       = { package = "notes", path = "zhuye-agent/crates/abilities/notes" }
 zhuye-sanitize    = { package = "sanitize", path = "zhuye-agent/crates/abilities/sanitize" }
-zhuye-kms         = { package = "kms", path = "zhuye-agent/crates/integrations/kms" }
+zhuye-eval        = { package = "eval", path = "zhuye-agent/crates/abilities/eval" }
 zhuye-fs          = { package = "fs", path = "zhuye-agent/crates/resources/fs" }
 zhuye-git         = { package = "git", path = "zhuye-agent/crates/resources/git" }
 zhuye-config      = { package = "config", path = "zhuye-agent/crates/resources/config", features = ["experimental"] }
@@ -162,6 +163,7 @@ globset           = "0.4"
 # 清单,必须在此镜像声明(见 AGENTS.md 关键约束 1)。
 tar         = "0.4"
 flate2      = "1"
+quick-xml   = "0.41"
 url               = "2"
 uuid     = { version = "1", features = ["v4", "v7", "serde"] }
 eventsource-stream = "0.2"

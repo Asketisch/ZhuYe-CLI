@@ -2,10 +2,10 @@
 //!
 //! 无子命令（默认）启动交互式 TUI；带子命令则走对应的 headless / 运行时控制路径
 //! 并执行完即退出，使核心引擎 `zhuye-agent` 子模块暴露的全部能力均可在当前项目内
-//! 直接通过 `zhuye-cli` 使用（含 `exec` / `serve` / `login` / `init` / `config` /
-//! `mcp` / `models` / `plugin` / `skill` / `lsp` / `hooks` / `task` / `pipeline` /
-//! `secrets` / `doctor` / `session` / `traces` / `discussion` / `preference` /
-//! `security` / `workspace` / `update` / `version`）。
+//! 直接通过 `zhuye-cli` 使用（含 `exec` / `serve` / `mcp-serve` / `eval` / `capabilities` /
+//! `login` / `init` / `config` / `mcp` / `models` / `plugin` / `skill` / `lsp` / `hooks` /
+//! `task` / `pipeline` / `secrets` / `doctor` / `session` / `traces` / `discussion` /
+//! `preference` / `security` / `workspace` / `update` / `version`）。
 
 use std::path::PathBuf;
 
@@ -55,6 +55,19 @@ enum Command {
         #[command(flatten)]
         args: Box<ServeArgs>,
     },
+    /// 将工作区只读检索/图谱/记忆/任务/LSP 能力作为标准 MCP Server 通过 stdio 暴露。
+    #[command(name = "mcp-serve")]
+    McpServe {
+        /// 允许暴露写类 MCP 工具（必须同时通过 `--token` 提供非空鉴权令牌）。
+        #[arg(long)]
+        allow_write: bool,
+        /// 自暴露 MCP 工具白名单（可重复；缺省暴露全部只读工具）。
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
+        /// 写模式鉴权令牌（开启 `--allow-write` 时必填）。
+        #[arg(long)]
+        token: Option<String>,
+    },
     /// 配置 provider 凭据（Anthropic / OpenAI / Ollama / Google）。
     Login {
         /// Provider 名，默认 `anthropic`。
@@ -101,6 +114,11 @@ enum Command {
     Models {
         #[command(subcommand)]
         action: ModelsAction,
+    },
+    /// 离线评测（断言/Schema/pass@k 打分、场景脚本回放与 VCR 磁带检查）。
+    Eval {
+        #[command(subcommand)]
+        action: EvalAction,
     },
     /// 安装 / 列出 / 启用 / 禁用 / 卸载插件与 marketplace。
     Plugin {
@@ -170,6 +188,12 @@ enum Command {
     },
     /// 打印当前版本号。
     Version,
+    /// 打印本二进制的协议能力清单（`Op` / `EventMsg` / `RolloutRecord` 线格式变体全集）。
+    Capabilities {
+        /// 以 JSON 输出机器可读清单。
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -181,6 +205,24 @@ enum SkillAction {
         /// 目标安装目录（缺省 `~/.zhuye/skills`）。
         #[arg(long)]
         dir: Option<String>,
+    },
+    /// 为已安装技能目录生成 `skills.lock.json` 完整性锁文件。
+    Lock {
+        /// 技能根目录（默认 `$ZHUYE_HOME/skills`）。
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 锁文件输出路径（默认 `<dir>/skills.lock.json`）。
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// 依据 `skills.lock.json` 执行 frozen 完整性校验。
+    VerifyLock {
+        /// 技能根目录（默认 `$ZHUYE_HOME/skills`）。
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// 锁文件路径（默认 `<dir>/skills.lock.json`）。
+        #[arg(long)]
+        lock_file: Option<PathBuf>,
     },
 }
 
@@ -231,6 +273,18 @@ enum McpAction {
     Show { name: String },
     /// 为远程 HTTP/SSE MCP server 执行 OAuth PKCE 登录并保存令牌至 secrets。
     Auth { name: String },
+    /// 作为标准 MCP Server (stdio) 暴露工作区只读检索/图谱/记忆/任务/LSP 能力。
+    Serve {
+        /// 允许暴露写类 MCP 工具（必须同时通过 `--token` 提供非空鉴权令牌）。
+        #[arg(long)]
+        allow_write: bool,
+        /// 自暴露 MCP 工具白名单（可重复；缺省暴露全部只读工具）。
+        #[arg(long = "tool", value_name = "NAME")]
+        tools: Vec<String>,
+        /// 写模式鉴权令牌（开启 `--allow-write` 时必填）。
+        #[arg(long)]
+        token: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -305,9 +359,29 @@ impl From<CliPluginScope> for PluginScope {
 
 #[derive(Debug, Subcommand)]
 enum PluginAction {
-    /// 从本地目录、.tar.gz 归档、`<plugin>@<marketplace>` 或插件名（按平台自动从 GitHub Release 下载安装）安装插件。
+    /// 从本地目录、.tar.gz 归档、`<plugin>@<marketplace>` 或插件名（按平台自动从 `Asketisch/ZhuYe-Plugins` Release 下载安装）安装插件。
     Install {
         path: PathBuf,
+        #[arg(long, value_enum, default_value_t = CliPluginScope::User)]
+        scope: CliPluginScope,
+    },
+    /// 从 GitHub Release 直装平台匹配的插件包（默认 `Asketisch/ZhuYe-Plugins`，按浮动 `catalog` 索引解析并强制校验 `SHA256SUMS.txt`）。
+    InstallRelease {
+        /// 插件名（kebab-case），如 `shell` / `kms` / `git-tools`。
+        name: String,
+        /// Release 所在仓库 `owner/repo`（缺省取 `$ZHUYE_PLUGIN_REPO` 或 `Asketisch/ZhuYe-Plugins`）。
+        #[arg(long)]
+        repo: Option<String>,
+        /// Release tag；缺省优先从浮动 `catalog` 索引解析插件独立 tag，否则回退 latest。
+        #[arg(long)]
+        tag: Option<String>,
+        /// 目标 triple；缺省为当前宿主。
+        #[arg(long)]
+        triple: Option<String>,
+        /// GitHub API 根（GitHub Enterprise 或测试桩）；缺省 `https://api.github.com`。
+        #[arg(long)]
+        api_base: Option<String>,
+        /// 安装作用域（默认：user）。
         #[arg(long, value_enum, default_value_t = CliPluginScope::User)]
         scope: CliPluginScope,
     },
@@ -540,6 +614,41 @@ enum DiscussionAction {
     },
 }
 
+/// `eval` 二级子命令。
+#[derive(Debug, Subcommand)]
+enum EvalAction {
+    /// 对评测用例集 JSON（或分离的 `--outputs` 文件）执行确定性评分与 pass@k 汇总。
+    Score {
+        /// 评测集 JSON 文件路径（支持 `{cases, outputs}` / `{cases, trials}` 或 `Vec<EvalCase>`）。
+        suite: PathBuf,
+        /// 可选的独立输出 JSON 文件（与 `Vec<EvalCase>` 配对）。
+        #[arg(long)]
+        outputs: Option<PathBuf>,
+        /// 指定试验采样 k，启用 `pass@k` / `pass^k` 统计输出。
+        #[arg(long)]
+        k: Option<usize>,
+        /// 以结构化 JSON 输出报告。
+        #[arg(long)]
+        json: bool,
+    },
+    /// 在临时隔离工作区运行 `EvalScenario` 端到端离线回放。
+    Scenario {
+        /// 场景 JSON 文件路径。
+        scenario: PathBuf,
+        /// 以结构化 JSON 输出报告。
+        #[arg(long)]
+        json: bool,
+    },
+    /// 检查 VCR 离线磁带文件格式与录制条目摘要。
+    VcrCheck {
+        /// VCR 磁带 JSON 文件路径。
+        cassette: PathBuf,
+        /// 以结构化 JSON 输出磁带内容。
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 /// `security` 二级子命令。
 #[derive(Debug, Subcommand)]
 enum SecurityAction {
@@ -548,6 +657,15 @@ enum SecurityAction {
         /// 扫描目录（缺省 → 当前目录）。
         #[arg(long, value_name = "PATH")]
         workspace: Option<PathBuf>,
+    },
+    /// 校验审计日志（`audit.jsonl`）的 SHA-256 防篡改哈希链。
+    AuditVerify {
+        /// `audit.jsonl` 文件或目录路径（默认 `$ZHUYE_HOME/audit.jsonl`）。
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// 以 JSON 格式输出验证报告。
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -664,6 +782,11 @@ fn main() -> anyhow::Result<()> {
         None => zhuye_cli::run(cli.tui_args),
         Some(Command::Exec { args }) => zhuye_exec::run(*args),
         Some(Command::Serve { args }) => zhuye_exec::serve::run_serve(*args),
+        Some(Command::McpServe {
+            allow_write,
+            tools,
+            token,
+        }) => block_on_cli(zhuye_cli::cli::mcp_serve::run(allow_write, token, tools))?,
         Some(Command::Login {
             provider,
             api_key,
@@ -699,6 +822,11 @@ fn main() -> anyhow::Result<()> {
             McpAction::Test { name } => block_on_cli(zhuye_cli::cli::mcp::test(&name))?,
             McpAction::Show { name } => zhuye_cli::cli::mcp::show(&name),
             McpAction::Auth { name } => block_on_cli(zhuye_cli::cli::mcp::auth(&name))?,
+            McpAction::Serve {
+                allow_write,
+                tools,
+                token,
+            } => block_on_cli(zhuye_cli::cli::mcp_serve::run(allow_write, token, tools))?,
         },
         Some(Command::Config { action }) => match action {
             ConfigAction::Show { reveal } => zhuye_cli::cli::config::show(reveal),
@@ -755,6 +883,21 @@ fn main() -> anyhow::Result<()> {
             PluginAction::Install { path, scope } => {
                 block_on_cli(zhuye_cli::cli::plugin::install(&path, scope.into()))?
             }
+            PluginAction::InstallRelease {
+                name,
+                repo,
+                tag,
+                triple,
+                api_base,
+                scope,
+            } => block_on_cli(zhuye_cli::cli::plugin::release::install_release(
+                &name,
+                repo.as_deref(),
+                tag.as_deref(),
+                triple.as_deref(),
+                api_base.as_deref(),
+                scope.into(),
+            ))?,
             PluginAction::List => zhuye_cli::cli::plugin::list(),
             PluginAction::Info { id } => zhuye_cli::cli::plugin::info(&id),
             PluginAction::Enable { id } => zhuye_cli::cli::plugin::enable(&id),
@@ -791,6 +934,57 @@ fn main() -> anyhow::Result<()> {
             SkillAction::Install { repo, dir } => block_on_cli(
                 zhuye_cli::cli::plugin::marketplace::skill_install(&repo, dir.as_deref()),
             )?,
+            SkillAction::Lock { dir, out } => {
+                let skills_dir = match dir {
+                    Some(d) => d,
+                    None => zhuye_fs::data_dir()
+                        .ok_or_else(|| anyhow::anyhow!("无法解析用户数据目录，请传入 --dir"))?
+                        .join("skills"),
+                };
+                let lock_path = out.unwrap_or_else(|| skills_dir.join("skills.lock.json"));
+                let lock =
+                    zhuye_skills::market::supply_chain::generate_lock_for_directory(&skills_dir)
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                lock.save_to_file(&lock_path)?;
+                println!(
+                    "已写入技能锁文件：{}（共 {} 项）",
+                    lock_path.display(),
+                    lock.len()
+                );
+                Ok(())
+            }
+            SkillAction::VerifyLock { dir, lock_file } => {
+                let skills_dir = match dir {
+                    Some(d) => d,
+                    None => zhuye_fs::data_dir()
+                        .ok_or_else(|| anyhow::anyhow!("无法解析用户数据目录，请传入 --dir"))?
+                        .join("skills"),
+                };
+                let lock_path = lock_file.unwrap_or_else(|| skills_dir.join("skills.lock.json"));
+                let lock =
+                    zhuye_skills::market::supply_chain::SkillsLock::load_from_file(&lock_path)
+                        .map_err(|e| anyhow::anyhow!(e))?
+                        .ok_or_else(|| anyhow::anyhow!("锁文件不存在：{}", lock_path.display()))?;
+                let mismatches = lock
+                    .verify_directory(&skills_dir)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                if mismatches.is_empty() {
+                    println!(
+                        "技能完整性校验通过：{}（共 {} 项）",
+                        lock_path.display(),
+                        lock.len()
+                    );
+                    Ok(())
+                } else {
+                    for m in &mismatches {
+                        eprintln!(
+                            "锁不一致 {}: expected={}, actual={:?}",
+                            m.name, m.expected, m.actual
+                        );
+                    }
+                    anyhow::bail!("技能完整性校验失败（{} 项不一致）", mismatches.len());
+                }
+            }
         },
         Some(Command::Lsp { action }) => match action {
             LspAction::List => zhuye_cli::cli::lsp::list(),
@@ -915,8 +1109,25 @@ fn main() -> anyhow::Result<()> {
                 zhuye_cli::cli::discussion::ls(discussion_id.as_deref())
             }
         },
+        Some(Command::Eval { action }) => match action {
+            EvalAction::Score {
+                suite,
+                outputs,
+                k,
+                json,
+            } => zhuye_cli::cli::eval::run_score(&suite, outputs.as_deref(), k, json),
+            EvalAction::Scenario { scenario, json } => {
+                block_on_cli(zhuye_cli::cli::eval::run_scenario(&scenario, json))?
+            }
+            EvalAction::VcrCheck { cassette, json } => {
+                zhuye_cli::cli::eval::check_vcr_cassette(&cassette, json)
+            }
+        },
         Some(Command::Security { action }) => match action {
             SecurityAction::Audit { workspace } => zhuye_cli::cli::security::audit(workspace),
+            SecurityAction::AuditVerify { path, json } => {
+                zhuye_cli::cli::security::audit_verify(path, json)
+            }
         },
         Some(Command::Preference { action }) => match action {
             PreferenceAction::Ls => zhuye_cli::cli::preference::ls(),
@@ -934,6 +1145,7 @@ fn main() -> anyhow::Result<()> {
             println!("zhuye-cli {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Some(Command::Capabilities { json }) => zhuye_cli::cli::capabilities::run(json),
     }
 }
 

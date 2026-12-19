@@ -99,6 +99,8 @@ pub fn diff_sections(old: &ZhuyeConfig, new: &ZhuyeConfig) -> Vec<String> {
     cmp_section!(voice, "voice");
     cmp_section!(dap, "dap");
     cmp_section!(acp, "acp");
+    cmp_section!(secrets, "secrets");
+    cmp_section!(rollout, "rollout");
     out
 }
 
@@ -411,6 +413,8 @@ mod tests {
         b.tool_journal = Some(zhuye_config::schema::ToolJournalSection::default());
         b.turn_scheduling = Some(zhuye_config::schema::TurnSchedulingSection::default());
         b.tool_results = Some(zhuye_config::schema::ToolResultsSection::default());
+        b.secrets = Some(zhuye_config::SecretsSection::default());
+        b.rollout = Some(zhuye_config::RolloutSection::default());
         let d = diff_sections(&a, &b);
         for name in [
             "task_budget",
@@ -419,6 +423,8 @@ mod tests {
             "tool_journal",
             "turn_scheduling",
             "tool_results",
+            "secrets",
+            "rollout",
         ] {
             assert!(d.iter().any(|s| s == name), "缺 {name}:{d:?}");
         }

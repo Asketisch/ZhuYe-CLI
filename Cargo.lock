@@ -916,6 +916,7 @@ dependencies = [
  "prompt",
  "protocol",
  "recovery",
+ "rollout",
  "sandbox",
  "sanitize",
  "serde",
@@ -1527,6 +1528,16 @@ name = "error-code"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea2df4cf52843e0452895c455a1a2cfbb842a1e7329671acf418fdc53ed4c59"
+
+[[package]]
+name = "eval"
+version = "0.1.5"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "eventsource-stream"
@@ -3543,6 +3554,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "skills",
  "subagent",
  "tar",
@@ -4025,10 +4037,12 @@ name = "recovery"
 version = "0.1.5"
 dependencies = [
  "chrono",
+ "git",
  "llm",
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",
@@ -4243,10 +4257,12 @@ dependencies = [
  "fs",
  "parking_lot",
  "protocol",
+ "rusqlite",
  "rustix 1.1.6",
  "sanitize",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4678,6 +4694,7 @@ dependencies = [
  "goal",
  "hooks",
  "llm",
+ "lsp",
  "mcp",
  "memory",
  "model-routing",
@@ -5528,6 +5545,7 @@ dependencies = [
  "bm25",
  "chrono",
  "filetime",
+ "flate2",
  "fs",
  "futures",
  "git",
@@ -5540,6 +5558,7 @@ dependencies = [
  "prompt",
  "proptest",
  "protocol",
+ "quick-xml",
  "regex",
  "reqwest",
  "rollout",
@@ -6209,9 +6228,16 @@ name = "wasm"
 version = "0.1.5"
 dependencies = [
  "async-trait",
+ "fs",
  "hooks",
  "protocol",
+ "reqwest",
+ "ring",
+ "sandbox",
+ "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tools",
@@ -7296,6 +7322,7 @@ dependencies = [
  "arboard",
  "ast",
  "async-trait",
+ "audit",
  "base64 0.22.1",
  "chrono",
  "clap",
@@ -7309,6 +7336,7 @@ dependencies = [
  "dirs 7.0.0",
  "discussion",
  "dunce",
+ "eval",
  "exec",
  "flate2",
  "fs",

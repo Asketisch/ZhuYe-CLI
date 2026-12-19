@@ -40,13 +40,13 @@ Launching without a subcommand enters the TUI; subcommands such as `session`
 
 | Module | Responsibility |
 |------|------|
-| `src/bin/main.rs` | Thin binary: clap routing. No subcommand → TUI; 23 subcommands (`exec`/`serve`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version`) → headless, exit when done |
+| `src/bin/main.rs` | Thin binary: clap routing. No subcommand → TUI; 26 subcommands (`exec`/`serve`/`mcp-serve`/`eval`/`capabilities`/`login`/`init`/`mcp`/`config`/`secrets`/`doctor`/`models`/`plugin`/`skill`/`lsp`/`hooks`/`task`/`pipeline`/`session`/`traces`/`workspace`/`discussion`/`security`/`preference`/`update`/`version`) → headless, exit when done |
 | `bootstrap.rs` | Loads config, builds the ModelRegistry / provider / ToolRegistry / AgentThread (delegating shared wiring to `zhuye-session`), enters the TUI |
 | `tui/` + `events.rs` + `adapter.rs` | The **local** event loop, layout, the `UiEvent`/`UiState` state machine, protocol-event adaptation boundary, and `execute_slash` dispatch |
 | `slash/` | Single source of truth for slash commands (`SLASH_REGISTRY`), unique parser `parse_slash`, and `--dump-slash-registry` |
 | `tui_core/` | Self-contained presentation primitives (custom terminal backend, streaming history insertion, CJK wrapping, composer, etc.) |
 | `history_render/` (root `history_render.rs` + directory) | History line rendering, statusline, text sanitization |
-| `cli/` (session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / models / pipeline / plugin / secrets / task / update + exec/serve/skill/version routes) | Headless subcommand implementations (calling zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
+| `cli/` (session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / mcp_serve / models / eval / capabilities / pipeline / plugin / secrets / task / update + exec/serve/skill/version routes) | Headless subcommand implementations (calling zhuye-exec / zhuye-session / zhuye-eval / zhuye-audit / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
 | `views/`, `term/`, `utils/`, `crate_stubs/`, `compat/` | Grouped src modules: human-readable/interaction/overlay views, terminal infrastructure, helpers, `zhuye_*` engine stubs, compatibility shims |
 
 Dependencies are strictly one-way: `tui` → `tui_core` / `adapter` / `events`

@@ -266,4 +266,10 @@ assert_contains "exec --help 含 prompt-profile" "prompt-profile" "$TMP/exec_hel
 run_cli "$TMP/serve_help.txt" serve --help
 assert_contains "serve --help 含 plugin" "plugin" "$TMP/serve_help.txt"
 
+run_cli "$TMP/caps_json.txt" capabilities --json
+assert_exit "capabilities --json 退出码为 0" 0 "$LAST_RC"
+assert_contains "capabilities --json 含 op_count" "\"op_count\"" "$TMP/caps_json.txt"
+assert_contains "capabilities --json 含 event_count" "\"event_count\"" "$TMP/caps_json.txt"
+assert_contains "capabilities --json 含 rollout_record_count" "\"rollout_record_count\"" "$TMP/caps_json.txt"
+
 tfinish "cli_modules"

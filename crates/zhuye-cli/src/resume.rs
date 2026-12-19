@@ -30,6 +30,14 @@ use zhuye_protocol::{RolloutRecord, ThreadId};
 /// - 文件首行的 `SessionMeta.session_id` == `tid`(**内部 id**,UI 与索引
 ///   展示的就是它,来自其它客户端写入的会话两者可能不同)。
 pub async fn replay_all(base: &Path, tid: &ThreadId) -> Result<Vec<RolloutRecord>> {
+    // 若存在 SQLite 无损库（Hybrid / Sqlite 后端），优先从中读取完整记录避免 16 KiB 截断。
+    if base.join("rollout.db").exists()
+        && let Ok(store) = zhuye_rollout::SqliteRolloutStore::open(base)
+        && let Ok(records) = store.replay_sync(*tid)
+        && !records.is_empty()
+    {
+        return Ok(records);
+    }
     let records = zhuye_rollout::reader::replay(base, *tid)
         .await
         .with_context(|| format!("回放 session {tid} 失败"))?;

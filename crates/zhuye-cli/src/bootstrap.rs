@@ -594,7 +594,7 @@ pub(crate) async fn assemble_runtime(
     );
     zhuye_task::register_task_tools(&tools, task_manager.clone());
 
-    // 4. Permissions 链。
+    // 4. Permissions 链（接入 [permissions] PolicyEngine，与 zhuye_session::apply_permission_layers 同口径）。
     let (persistent_permissions, permission_resolver) = {
         let cfg_store: Arc<dyn zhuye_permissions::PermissionStore> =
             Arc::new(zhuye_permissions::InMemoryPermissionStore::new());
@@ -605,6 +605,12 @@ pub(crate) async fn assemble_runtime(
                 }
             }
         }
+        let policy_cfg = zhuye_cfg
+            .permissions
+            .as_ref()
+            .map_or_else(zhuye_permissions::PolicyConfig::default, |p| {
+                p.policy_config()
+            });
         let project_path = workspace.join(".zhuye").join("permissions.toml");
         let project_store: Arc<dyn zhuye_permissions::PermissionStore> = Arc::new(
             zhuye_permissions::FilePermissionStore::with_path(project_path.clone()),
@@ -627,8 +633,9 @@ pub(crate) async fn assemble_runtime(
                         project_store,
                         Arc::clone(&file_store),
                     ]));
+                let engine = zhuye_permissions::PolicyEngine::new(policy_cfg);
                 let resolver: Arc<dyn zhuye_permissions::PermissionResolver> =
-                    Arc::new(StorePermissionResolver::new(chained));
+                    Arc::new(StorePermissionResolver::with_engine(chained, engine));
                 (Some(file_store), Some(resolver))
             }
             Err(e) => {
@@ -638,8 +645,9 @@ pub(crate) async fn assemble_runtime(
                         cfg_store,
                         project_store,
                     ]));
+                let engine = zhuye_permissions::PolicyEngine::new(policy_cfg);
                 let resolver: Arc<dyn zhuye_permissions::PermissionResolver> =
-                    Arc::new(StorePermissionResolver::new(chained));
+                    Arc::new(StorePermissionResolver::with_engine(chained, engine));
                 (None, Some(resolver))
             }
         }
@@ -667,14 +675,14 @@ pub(crate) async fn assemble_runtime(
         None => (Vec::new(), None, Vec::new(), Vec::new()),
     };
     let session_id = resume_target.unwrap_or_else(zhuye_protocol::ThreadId::new);
-    let recorder: Arc<dyn zhuye_protocol::RolloutRecorder> = Arc::new(
-        zhuye_rollout::JsonlRolloutWriter::new(zhuye_rollout::path::default_base(), session_id),
-    );
+    let rollout_base = zhuye_rollout::path::default_base();
 
     let telemetry = zhuye_session::build_telemetry_sink(&zhuye_cfg, None);
+    let audit_dir = zhuye_config::data_path_or_relative(&[]);
+    let audit_log = zhuye_session::open_session_audit_log(Some(&audit_dir));
     let compact_prefix_slot: zhuye_core::config::CompactPrefixSlot =
         Arc::new(parking_lot::RwLock::new(None));
-    let mut m4_out = zhuye_session::bootstrap_m4(zhuye_session::M4BootstrapOptions {
+    let m4_out = zhuye_session::bootstrap_m4(zhuye_session::M4BootstrapOptions {
         workspace: &workspace,
         agent_name: &agent_name,
         model: &model,
@@ -683,14 +691,21 @@ pub(crate) async fn assemble_runtime(
         cfg: &zhuye_cfg,
         extra_prompt_dirs: &[],
         extra_skill_dirs: &[],
-        rollout_base: None,
-        rollout_enabled: false,
+        // 委托 bootstrap_m4 按 [rollout] 段装配 recorder（默认 Hybrid 无损 SQLite+BlobStore + JSONL 镜像）。
+        rollout_base: Some(&rollout_base),
+        rollout_enabled: true,
         toml_trigger_tokens: zhuye_cfg.compact.trigger_tokens,
         telemetry: telemetry.clone(),
         compact_prefix_slot: Some(compact_prefix_slot.clone()),
         tools: Some(&tools),
     });
-    m4_out.deps.recorder = Some(recorder.clone());
+    let recorder: Arc<dyn zhuye_protocol::RolloutRecorder> =
+        m4_out.deps.recorder.clone().unwrap_or_else(|| {
+            Arc::new(zhuye_rollout::JsonlRolloutWriter::new(
+                rollout_base,
+                session_id,
+            ))
+        });
     register_tui_m4_tools(&tools, &m4_out, &agent_name, session_id);
     let skills_catalog = m4_out.deps.skills.clone();
     let memory_store = m4_out.deps.memory.clone();
@@ -762,7 +777,8 @@ pub(crate) async fn assemble_runtime(
             ))
         })
     });
-    let tool_env = build_tool_env(&zhuye_cfg);
+    // `[web_search]`（多后端故障切换 / Tavily / SearXNG / proxy / secret:// 引用）由
+    // `zhuye_session::apply_zhuye_config` 统一解析并写入 `tool_env`，不再用局部字段覆写。
     let (sandbox_default, sandbox_writable, sandbox_network, sandbox_protect_git) =
         resolve_sandbox_baseline(&zhuye_cfg.sandbox);
     if sandbox_default.is_some() || sandbox_protect_git.is_some() {
@@ -787,6 +803,7 @@ pub(crate) async fn assemble_runtime(
                 cancel: Some(cancel.clone()),
                 session_id: Some(session_id),
                 telemetry: telemetry.clone(),
+                audit_log: Some(audit_log),
                 quota_tracker: quota_tracker.clone(),
                 token_budget,
                 max_iterations: Some(max_iterations),
@@ -804,8 +821,7 @@ pub(crate) async fn assemble_runtime(
         .with_sandbox_default(sandbox_default)
         .with_sandbox_writable(sandbox_writable.clone())
         .with_sandbox_network(sandbox_network)
-        .with_sandbox_protect_git(sandbox_protect_git)
-        .with_tool_env(tool_env);
+        .with_sandbox_protect_git(sandbox_protect_git);
         if !prior_messages.is_empty() {
             c = c.with_preload_messages(prior_messages.clone());
         }
@@ -814,7 +830,9 @@ pub(crate) async fn assemble_runtime(
         if let Some(resolver) = permission_resolver {
             c = c.with_permission_resolver(resolver);
         }
-        c.yolo_classifier = Some(Arc::new(zhuye_permissions::HeuristicYoloClassifier));
+        c.yolo_classifier = Some(Arc::new(
+            zhuye_permissions::RiskAwareYoloClassifier::default(),
+        ));
         let side_channel_driver = zhuye_core::side_channel::SideChannelDriver::new_with_context(
             zhuye_core::side_channel::SideChannelRegistry::new(),
             c.workspace.clone(),
@@ -827,6 +845,7 @@ pub(crate) async fn assemble_runtime(
                 SideChannelSecurity {
                     permission_resolver: c.permission_resolver.clone(),
                     yolo_classifier: c.yolo_classifier.clone(),
+                    async_yolo_classifier: c.async_yolo_classifier.clone(),
                     yolo_threshold: c.yolo_threshold,
                     parent_mode: c.permission_mode.clone(),
                     approvals: c.approvals,
@@ -856,9 +875,17 @@ pub(crate) async fn assemble_runtime(
     spawn_cron_driver(&tools, &thread, session_id);
     spawn_autopilot_driver(&thread, cancel.clone());
 
-    // 7. 内置 hooks（Plan / ReadBeforeEdit / 上下文注入委托 zhuye_session 共享装配）。
+    // 7. 内置 hooks（Plan / ReadBeforeEdit / 上下文注入委托 zhuye_session 共享装配；
+    // 跨会话召回受门控插件 `notes-recall` 管控）。
     zhuye_session::register_plan_and_edit_hooks(&thread, &zhuye_cfg);
-    zhuye_session::register_context_injection_hooks(&thread, &zhuye_cfg, &workspace, session_id);
+    zhuye_session::register_context_injection_hooks(
+        &thread,
+        &zhuye_cfg,
+        &workspace,
+        session_id,
+        &plugin_enabled_ids,
+        &plugin_disabled_ids,
+    );
 
     // 8. CLI 启动模式日志。
     if args.plan_mode {
@@ -1005,7 +1032,7 @@ fn resolve_resume_target(args: &TuiArgs) -> Result<Option<zhuye_protocol::Thread
     if args.continue_last || args.resume_by.is_some() {
         let base = zhuye_rollout::path::default_base();
         let tid =
-            zhuye_rollout::index::resolve_session_index(&base, args.continue_last, args.resume_by)?;
+            zhuye_rollout::resolve_session_index_any(&base, args.continue_last, args.resume_by)?;
         return Ok(Some(tid));
     }
     Ok(None)
@@ -1069,11 +1096,13 @@ mod tests {
 
         cfg.web_search = Some(zhuye_config::schema::WebSearchSection {
             api_key: Some(String::new()),
+            ..Default::default()
         });
         assert!(build_tool_env(&cfg).is_empty());
 
         cfg.web_search = Some(zhuye_config::schema::WebSearchSection {
             api_key: Some("brave-secret".into()),
+            ..Default::default()
         });
         assert_eq!(
             build_tool_env(&cfg)
@@ -1226,6 +1255,11 @@ mod tests {
         };
         cfg.active.group = Some("mock".into());
         cfg.plugins.disabled_plugins = vec!["web-search".into()];
+        // 单测不隔离 HOME，显式用 Jsonl（惰性落盘）避免创建真实 ~/.zhuye/sessions/rollout.db。
+        cfg.rollout = Some(zhuye_config::RolloutSection {
+            backend: zhuye_config::RolloutBackendKind::Jsonl,
+            blob_threshold_bytes: None,
+        });
         let args = TuiArgs {
             plan_mode: true,
             ephemeral_tasks: true,
@@ -1309,6 +1343,10 @@ mod tests {
             ..Default::default()
         };
         cfg.active.group = Some("mock".into());
+        cfg.rollout = Some(zhuye_config::RolloutSection {
+            backend: zhuye_config::RolloutBackendKind::Jsonl,
+            blob_threshold_bytes: None,
+        });
         let args = TuiArgs {
             agent: Some("reviewer".into()),
             prompt_profile: Some("auto".into()),
@@ -1342,6 +1380,11 @@ mod tests {
             ..Default::default()
         };
         cfg.active.group = Some("mock".into());
+        // 单测不隔离 HOME，显式用 Jsonl（惰性落盘）避免污染真实 ~/.zhuye/sessions/rollout.db。
+        cfg.rollout = Some(zhuye_config::RolloutSection {
+            backend: zhuye_config::RolloutBackendKind::Jsonl,
+            blob_threshold_bytes: None,
+        });
         cfg
     }
 

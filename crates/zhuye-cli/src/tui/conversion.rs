@@ -596,6 +596,60 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
         }
         PluginsConfigured(pc) => UiEventKind::PluginsConfigured(pc),
         PluginState(ps) => UiEventKind::PluginState(ps),
+        // Hook 生命周期事件:高频触发(每次工具调用都会跑),成功/放行不刷屏;
+        // 仅在拒绝 / 询问 / 错误等非放行结果时留一行 Notice,便于排障。
+        HookStarted(_) => return None,
+        HookFinished(hf) => match hf.outcome.as_str() {
+            "allow" => return None,
+            outcome => UiEventKind::Notice(match hf.reason {
+                Some(reason) if !reason.is_empty() => {
+                    format!(
+                        "🪝 Hook '{}' ({}) → {} ({reason})",
+                        hf.hook_name, hf.event_kind, outcome
+                    )
+                }
+                _ => format!(
+                    "🪝 Hook '{}' ({}) → {}",
+                    hf.hook_name, hf.event_kind, outcome
+                ),
+            }),
+        },
+        // 引导队列事件(Pillar 1-B):入队与排空反馈给用户确认注入状态。
+        SteerQueued(sq) => UiEventKind::Notice(format!(
+            "🧭 引导已入队({:?} · {} 项 · 队列深度 {})",
+            sq.priority, sq.item_count, sq.queue_depth
+        )),
+        SteerDrained(sd) => {
+            if sd.dropped_count > 0 {
+                UiEventKind::Notice(format!(
+                    "🧭 已注入 {} 条引导消息({}, 丢弃 {} 条)",
+                    sd.drained_count, sd.boundary, sd.dropped_count
+                ))
+            } else {
+                UiEventKind::Notice(format!(
+                    "🧭 已注入 {} 条引导消息({})",
+                    sd.drained_count, sd.boundary
+                ))
+            }
+        }
+        // 会话标题更新与时间线分叉回执。
+        SessionTitleUpdated(st) => UiEventKind::Notice(format!("🏷 会话标题已更新: {}", st.title)),
+        SessionForked(sf) => UiEventKind::Notice(match sf.branch_name {
+            Some(ref branch) if !branch.is_empty() => format!(
+                "🌿 会话已分叉 → {} (分支 {branch}, 还原 {} 个文件)",
+                sf.child_session_id, sf.restored_files
+            ),
+            _ => format!(
+                "🌿 会话已分叉 → {} (还原 {} 个文件)",
+                sf.child_session_id, sf.restored_files
+            ),
+        }),
+        // 查询应答与 serve 远程控制面事件:TUI 内嵌运行暂不发起对应 Op,有意忽略。
+        PendingInteractions(_) | ToolExecutionCancel(_) | HookInvocationRequest(_) => {
+            return None;
+        }
+        // 开放定制控制面事件:未认领的自定义事件以简洁 Notice 透出可见性。
+        Custom(c) => UiEventKind::Notice(format!("🧩 Custom event: {}", c.kind)),
     };
     Some(UiEvent { kind })
 }
@@ -1871,5 +1925,150 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(state.kind, UiEventKind::PluginState(payload));
+    }
+
+    #[test]
+    fn v028_protocol_events_convert_cleanly() {
+        use zhuye_protocol::{
+            CustomEvent, HookFinishedEvent, HookInvocationRequestEvent, HookStartedEvent,
+            PendingInteractionsEvent, SessionForkedEvent, SessionTitleSource,
+            SessionTitleUpdatedEvent, SteerDrainedEvent, SteerQueuedEvent, SteeringPriorityMirror,
+            ThreadId, ToolExecutionCancelEvent, TurnId, event_msg::EventMsg,
+        };
+        // HookStarted 静默;HookFinished 仅 allow 静默,deny 输出 Notice。
+        assert!(
+            convert_event(zhuye_protocol::Event::new(
+                "h-1",
+                EventMsg::HookStarted(HookStartedEvent {
+                    call_id: "c1".into(),
+                    hook_name: "guard".into(),
+                    event_kind: "PreToolUse".into(),
+                    at_ms: 1,
+                }),
+            ))
+            .is_none()
+        );
+        assert!(
+            convert_event(zhuye_protocol::Event::new(
+                "h-2",
+                EventMsg::HookFinished(HookFinishedEvent {
+                    call_id: "c1".into(),
+                    hook_name: "guard".into(),
+                    event_kind: "PreToolUse".into(),
+                    elapsed_ms: 2,
+                    outcome: "allow".into(),
+                    reason: None,
+                }),
+            ))
+            .is_none()
+        );
+        let denied = convert_event(zhuye_protocol::Event::new(
+            "h-3",
+            EventMsg::HookFinished(HookFinishedEvent {
+                call_id: "c2".into(),
+                hook_name: "guard".into(),
+                event_kind: "PreToolUse".into(),
+                elapsed_ms: 3,
+                outcome: "deny".into(),
+                reason: Some("blocked".into()),
+            }),
+        ))
+        .unwrap();
+        assert!(matches!(denied.kind, UiEventKind::Notice(msg) if msg.contains("blocked")));
+
+        let queued = convert_event(zhuye_protocol::Event::new(
+            "s-1",
+            EventMsg::SteerQueued(SteerQueuedEvent {
+                priority: SteeringPriorityMirror::Step,
+                item_count: 1,
+                queue_depth: 2,
+            }),
+        ))
+        .unwrap();
+        assert!(matches!(queued.kind, UiEventKind::Notice(msg) if msg.contains("队列深度 2")));
+
+        let drained = convert_event(zhuye_protocol::Event::new(
+            "s-2",
+            EventMsg::SteerDrained(SteerDrainedEvent {
+                turn_id: TurnId::new(),
+                boundary: "step_boundary".into(),
+                drained_count: 2,
+                dropped_count: 1,
+            }),
+        ))
+        .unwrap();
+        assert!(
+            matches!(drained.kind, UiEventKind::Notice(msg) if msg.contains("2 条") && msg.contains("丢弃 1"))
+        );
+
+        let title = convert_event(zhuye_protocol::Event::new(
+            "t-1",
+            EventMsg::SessionTitleUpdated(SessionTitleUpdatedEvent {
+                session_id: ThreadId::new(),
+                title: "重构插件安装".into(),
+                source: SessionTitleSource::User,
+            }),
+        ))
+        .unwrap();
+        assert!(matches!(title.kind, UiEventKind::Notice(msg) if msg.contains("重构插件安装")));
+
+        let forked = convert_event(zhuye_protocol::Event::new(
+            "f-1",
+            EventMsg::SessionForked(SessionForkedEvent {
+                parent_session_id: ThreadId::new(),
+                child_session_id: ThreadId::new(),
+                fork_turn_id: None,
+                branch_name: Some("exp".into()),
+                git_commit_sha: None,
+                restored_files: 3,
+            }),
+        ))
+        .unwrap();
+        assert!(
+            matches!(forked.kind, UiEventKind::Notice(msg) if msg.contains("分支 exp") && msg.contains("3 个文件"))
+        );
+
+        assert!(
+            convert_event(zhuye_protocol::Event::new(
+                "p-1",
+                EventMsg::PendingInteractions(PendingInteractionsEvent {
+                    session_id: ThreadId::new(),
+                    interactions: vec![],
+                }),
+            ))
+            .is_none()
+        );
+        assert!(
+            convert_event(zhuye_protocol::Event::new(
+                "r-1",
+                EventMsg::ToolExecutionCancel(ToolExecutionCancelEvent {
+                    call_id: "c1".into(),
+                    reason: Some("timeout".into()),
+                }),
+            ))
+            .is_none()
+        );
+        assert!(
+            convert_event(zhuye_protocol::Event::new(
+                "r-2",
+                EventMsg::HookInvocationRequest(HookInvocationRequestEvent {
+                    invocation_id: "inv-1".into(),
+                    hook_name: "remote".into(),
+                    event_kind: "PreToolUse".into(),
+                    payload: serde_json::json!({}),
+                }),
+            ))
+            .is_none()
+        );
+
+        let custom = convert_event(zhuye_protocol::Event::new(
+            "c-1",
+            EventMsg::Custom(CustomEvent {
+                kind: "acme.ping".into(),
+                payload: serde_json::json!({}),
+            }),
+        ))
+        .unwrap();
+        assert!(matches!(custom.kind, UiEventKind::Notice(msg) if msg.contains("acme.ping")));
     }
 }

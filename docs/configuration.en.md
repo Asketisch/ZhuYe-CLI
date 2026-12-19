@@ -60,7 +60,7 @@ zhuye-cli --fullscreen                                      # alternate-screen f
 zhuye-cli --cwd /path/to/project                            # set the working directory
 ```
 
-With a subcommand (23 headless groups including `exec` / `serve` / `session` / `traces` /
+With a subcommand (26 headless groups including `exec` / `serve` / `mcp-serve` / `eval` / `capabilities` / `session` / `traces` /
 `plugin` / `task`, etc.) the binary runs headlessly and exits when done; see the "CLI Subcommands"
 section of the README or `zhuye-cli <subcommand> --help`.
 
@@ -73,7 +73,8 @@ section of the README or `zhuye-cli <subcommand> --help`.
 | `ZHUYE_HOME` | Data directory, defaults to `~/.zhuye` |
 | `ZHUYE_CLI_FULLSCREEN` | `=1` enables alternate-screen fullscreen mode (equivalent to `--fullscreen`) |
 | `ZHUYE_SANDBOX_OS_LEVEL` | OS-level sandbox switch (macOS Seatbelt / Linux Landlock). Precedence: this variable > `[sandbox].os_level` > baseline; **on by default** — only an explicit `0` / `false` / `no` / `off` (or an empty value) disables it, any other value enables it |
-| `ZHUYE_PLUGIN_RELEASE_API` | Release-manifest endpoint queried by `plugin install <name>` (platform download); any non-empty value replaces the default GitHub Releases API URL entirely (for offline tests / mirrors) |
+| `ZHUYE_PLUGIN_REPO` | Override the standalone plugin Release repository (`owner/repo`), defaulting to `Asketisch/ZhuYe-Plugins` (used by bare-name `plugin install` and `plugin install-release`) |
+| `ZHUYE_PLUGIN_API_BASE` | Override the GitHub API root for direct plugin installs (for offline tests / GitHub Enterprise; `plugin install-release` also accepts `--api-base`) |
 | `ZHUYE_GITHUB_TOKEN` | Optional bearer token that raises the anonymous GitHub API quota; used for the release lookup behind bare-name plugin installs and for GitHub catalog requests from the plugin and skills marketplaces |
 | `ZHUYE_MCP_ELICITATION_TTL_SECS` | Pending MCP elicitation timeout in seconds (default `300`, fail-closed `cancel` on expiry) |
 | `RUST_LOG` | Log filtering, defaults to `warn,zhuye=info` |
