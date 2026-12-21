@@ -159,7 +159,7 @@ fs2            = "0.4"
 syntect             = { version = "5", default-features = false, features = ["default-fancy"] }
 # v0.4.x markdown 渲染:把 Agent/User 文本的 CommonMark 结构(标题/强调/
 # 列表/引用/表格/代码块)渲染成带样式的 ratatui `Line`。代码块仍走 syntect。
-pulldown-cmark      = { version = "0.10", default-features = false }
+pulldown-cmark      = { version = "0.13", default-features = false }
 toml                = { workspace = true }
 # v1.x #2:`@` 文件选择器枚举 workspace(尊重 .gitignore,与 zhuye-tools 同款)。
 ignore              = { workspace = true }
