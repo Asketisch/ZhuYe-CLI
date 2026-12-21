@@ -634,7 +634,8 @@
   (见 §6 D20),本仓只覆盖套件收尾兜底;引擎自身 `ensure_scratchpad`
   的对称清理面留待上游实现后随升级补断言。
 
-- **插件 `ui_hints`（`ExtensionCenter` / `ComposerMenu` / `TelemetryTab` 三槽）**：指针 `b8b12892` 的 `plugins/code-search` 带 `extension_center` 条目，指针 `09f58993` 在协议 `PluginsConfiguredEvent.ui_hints` 新增 `PluginUiSlot::{ExtensionCenter, ComposerMenu, TelemetryTab}` 结构化快照（`conversion.rs` / `adapter.rs` 已透传进 `state.plugin_capabilities`）。目前 TUI 尚未落地扩展中心面板、Composer 动态插件菜单或独立遥测插件子页签，属**留观不接**（应在对应视图落地时同批接线）。`commands` / `skills` / `mcp_servers` 三槽继续走 `bootstrap_plugins_v2` 通道，不受影响。
+- **插件 `ui_hints`（`ExtensionCenter` / `ComposerMenu` / `TelemetryTab` / `SidebarPanel` / `StatusBar` / `CommandPalette` / `ToolResultCard` / `SettingsPanel` 八槽）**：指针 `b8b12892` 的 `plugins/code-search` 带 `extension_center` 条目，指针 `09f58993` 新增前 3 槽，指针 `a4fee05c`（v0.1.29）再增后 5 槽（`conversion.rs` / `adapter.rs` 已透传进 `state.plugin_capabilities`）。目前 TUI 尚未落地对应扩展面板/菜单/卡片，属**留观不接**（应在对应视图落地时同批接线）。`commands` / `skills` / `mcp_servers` 三槽继续走 `bootstrap_plugins_v2` 通道，不受影响。
+- **`v0.1.29` 新增可选控制面与脚手架子命令**：`Op` 新增 7 个 `serve-local` 控制面变体 + `RemoteCommandSpec`（TUI 不发送，`capabilities` 经 `OP_WIRE_NAMES` 自动导出）；上游 `runtime/cli` 新增 `plugin validate` / `plugin new`（尚未镜像至 `zhuye-cli`）。
 
 > 已从本清单移出(2026-10 离线实证可测,已纳入 W 组):审批链路
 > `⚠ APPROVAL NEEDED`(W1/W2)、`AskUserQuestion` / `ask_user` 面板
