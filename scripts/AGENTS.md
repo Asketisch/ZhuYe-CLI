@@ -7,7 +7,7 @@
 | 脚本 | 用途 | 关键行为 |
 |---|---|---|
 | `build.sh` | 跨平台构建 | `--fast`(release-fast)/ `--install` / `--dist`(打包 tar.gz / zip 到 `dist/`)/ `--target=<triple>` 交叉编译 / `--dry-run`;**打包前校验 submodule 已初始化** |
-| `check_workspace_mirror.py` | 镜像校验 | 校验根 `Cargo.toml` 与 `zhuye-agent/Cargo.toml` 的 `[workspace.dependencies]` 及 `[workspace.lints]` 一致性;另核对 `zhuye-*` 别名条目的路径存在性、`package` 字段与裸名条目一致性(2026-12-11 起);由 `make check-mirror` 与 CI `fmt` job 调用 |
+| `check_workspace_mirror.py` | 镜像校验 | 校验根 `Cargo.toml` 与 `zhuye-agent/Cargo.toml` 的 `[workspace.dependencies]` 及 `[workspace.lints]` 一致性;另核对 `zhuye-*` 别名条目的路径存在性、`package` 字段与裸名条目一致性(2026-12-11 起);支持精确字段锁定的 `TEMPORARY_SECURITY_OVERRIDES` 临时安全补丁豁免(当前为 `wasmtime`/`wasmtime-wasi` `=36.0.24 → =36.0.25`,待上游同步后移除);由 `make check-mirror` 与 CI `fmt` job 调用 |
 | `create_tag.sh` | 两段式严谨发版 | `--prepare`(本地终检 + bump/支持 `--allow-current` + CHANGELOG 转正 + `Cargo.lock` 校验 + 推 `main` 可选 `--dispatch` / `--watch`) / `--status`(支持 `--watch`) / `--tag`(校验上游 `zhuye-agent` + 本仓 `ci`/`release` 全绿后原地打 `v*` tag 推送);`--skip-release-drill` / `--dry-run` / `--no-push` / `--yes` / `--full` |
 | `workflow.sh` | 零参数交互总控 | 直接运行无参数按编号选日常轻检 / 本地全链路 / Docker 跨平台 / 远端 CI 演练 / 打 Tag / 清缓存并调用以下各脚本(`--once` 执行一次退出;`--all [参数...]` 直接透传给 `verify_all.sh`) |
 | `verify_all.sh` | 本地全量顺序测试 | 10 阶段 `static` / `host-rust` / `host-e2e` / `host-pkg` / `linux-x64` / `windows-xwin` / `linux-arm64` / `deps-audit` / `nightly` / `artifacts-verify`,按「从快到慢」逐阶段门禁(子 shell 隔离 + tee 落盘到 `target/verify-all/`,末尾汇总表 + `--from` 续跑命令);flag:`--from` / `--only` / `--skip` / `--ci-only` / `--no-docker` / `--with-linux-arm64` / `--with-audit` / `--clean-after` / `--keep-going` / `--list` / `--dry-run`;自身零 `gh`、零推送、零 tag |

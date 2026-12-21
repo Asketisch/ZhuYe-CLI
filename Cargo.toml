@@ -183,18 +183,18 @@ filetime    = "0.2"
 sha2     = "0.11"
 aes-gcm  = "0.11"
 hkdf     = "0.13"
-# 36.0.24:RUSTSEC-2026-0569/0566/0571/0587(36.0.22 批次:Caller panic /
-# wasi 内存增长 / http h2 堆用量 / Windows 沙箱逃逸)+ RUSTSEC-2026-0633/0634/
-# 0637/0638/0639/0640/0642/0646/0648(Cranelift spillslot 溢出与跳转偏移溢出、
-# bulk memory 缺 Spectre 护栏、组件自实例化 panic、非导出模块实例化内存破坏、
-# 跨线程重入栈限失效等)的修复版本。
-wasmtime     = { version = "=36.0.24", default-features = false, features = [
+# 36.0.25:在 36.0.24（RUSTSEC-2026-0569/0566/0571/0587/0633/0634/0637/0638/
+# 0639/0640/0642/0646/0648）基础上修复 RUSTSEC-2026-0691（async fiber 嵌套入口
+# 栈限逃逸）与 RUSTSEC-2026-0693（跨线程 GC 遗漏栈根）。
+# 注：上游 zhuye-agent（含 v0.1.29）仍锁 =36.0.24，暂经 check_workspace_mirror.py
+# 的 TEMPORARY_SECURITY_OVERRIDES 精确豁免，待上游同步后移除豁免。
+wasmtime     = { version = "=36.0.25", default-features = false, features = [
     "async",
     "cranelift",
     "component-model",
     "runtime",
 ] }
-wasmtime-wasi = { version = "=36.0.24", default-features = false }
+wasmtime-wasi = { version = "=36.0.25", default-features = false }
 proptest = "1"
 opentelemetry         = "0.27"
 opentelemetry_sdk     = { version = "0.27", features = ["rt-tokio"] }

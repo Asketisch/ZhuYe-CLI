@@ -22,6 +22,17 @@ UPSTREAM_EXEMPT = {"pyo3"}
 ROOT_ONLY_DEPS = {"ratatui", "crossterm", "color-eyre"}
 
 
+# 临时安全补丁豁免：上游 zhuye-agent（含最新 v0.1.29）仍精确锁死 =36.0.24，
+# 而 36.0.24 命中 RUSTSEC-2026-0691 / RUSTSEC-2026-0693（修复版 36.0.25）。
+# 仅放行「上游版本 == expected_upstream 且根清单版本 == expected_root，且除 version 外
+# 所有字段（features / default-features 等）完全一致」这一精确组合；
+# 上游一旦同步至 >=36.0.25 或任意字段出现额外漂移，立即提示移除或判失败。
+TEMPORARY_SECURITY_OVERRIDES: dict[str, tuple[str, str]] = {
+    "wasmtime": ("=36.0.24", "=36.0.25"),
+    "wasmtime-wasi": ("=36.0.24", "=36.0.25"),
+}
+
+
 def normalize_dep(spec: object) -> object:
     """规范化依赖声明以便对比版本、features 与 default-features。"""
     if isinstance(spec, str):
@@ -29,6 +40,25 @@ def normalize_dep(spec: object) -> object:
     if isinstance(spec, dict):
         return {k: v for k, v in spec.items() if k != "path"}
     return spec
+
+
+def _matches_temporary_security_override(
+    name: str, r_spec: object, u_spec: object
+) -> bool:
+    """校验依赖差异是否严格落在临时安全补丁豁免范围内。"""
+    pair = TEMPORARY_SECURITY_OVERRIDES.get(name)
+    if pair is None:
+        return False
+    expected_upstream, expected_root = pair
+    r_norm = normalize_dep(r_spec)
+    u_norm = normalize_dep(u_spec)
+    if not isinstance(r_norm, dict) or not isinstance(u_norm, dict):
+        return False
+    if u_norm.get("version") != expected_upstream or r_norm.get("version") != expected_root:
+        return False
+    r_rest = {k: v for k, v in r_norm.items() if k != "version"}
+    u_rest = {k: v for k, v in u_norm.items() if k != "version"}
+    return r_rest == u_rest
 
 
 def main() -> int:
@@ -76,8 +106,20 @@ def main() -> int:
                     f"路径依赖镜像不一致 ({name}): root={r_spec!r}, expected path={expected_path!r}"
                 )
         elif normalize_dep(r_spec) != normalize_dep(u_spec):
+            if _matches_temporary_security_override(name, r_spec, u_spec):
+                print(
+                    f"⚠️ 临时安全补丁豁免生效 ({name}): "
+                    f"root={r_spec!r}, upstream={u_spec!r}"
+                    "（待 zhuye-agent 同步后移除 TEMPORARY_SECURITY_OVERRIDES）"
+                )
+                continue
             errors.append(
                 f"外部依赖版本/特性漂移 ({name}): root={r_spec!r}, upstream={u_spec!r}"
+            )
+        elif name in TEMPORARY_SECURITY_OVERRIDES:
+            print(
+                f"⚠️ 上游已同步 ({name})，请清理 check_workspace_mirror.py 中的 "
+                "TEMPORARY_SECURITY_OVERRIDES 对应条目"
             )
 
     for name, r_spec in sorted(root_deps.items()):
