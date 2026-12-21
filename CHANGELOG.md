@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+(无)
+
+## [0.1.5] — 2026-12-21
+
 ### submodule 接线（v0.1.20 → v0.1.29）
 
 - `zhuye-agent` 指针从 `df4081d` 推进至 `a4fee05c`（`v0.1.29`）：完成 `ZhuYe-Plugins` 仓外迁移适配（`cli/plugin/release.rs` 委托 `zhuye_plugin::release::install_from_release` 与浮动 `catalog` 索引直装）、`PluginProfile::{Standard, Pure}` 与内建插件门控、`PluginsConfiguredEvent.ui_hints` 结构化快照、MCP 断连/资源变更生命周期同步、SQLite/Hybrid 无损会话回放（`rollout.db`）、`PolicyEngine` / `RiskAwareYoloClassifier`、10 个新 `EventMsg` 变体、`experimental` 全能力面与 `v0.1.29` 插件开放 API / WASM `@0.3.0` / `plan-mode` 重复审批竞态修复接线。
