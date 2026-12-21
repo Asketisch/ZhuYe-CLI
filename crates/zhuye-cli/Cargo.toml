@@ -108,7 +108,7 @@ zhuye-integration = { workspace = true }
 zhuye-goal = { workspace = true }
 # Inline visualization requires base64 encoding and random ID generation.
 base64     = "0.22"
-rand       = "0.8"
+rand       = "0.10"
 # Upstream TUI full port: additional rendering / path / image dependencies.
 dunce         = "1"
 image         = { version = "0.25", default-features = false, features = ["png", "webp"] }
