@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+### submodule 接线（v0.1.20 → v0.1.29）
+
+- `zhuye-agent` 指针从 `df4081d` 推进至 `a4fee05c`（`v0.1.29`）：完成 `ZhuYe-Plugins` 仓外迁移适配（`cli/plugin/release.rs` 委托 `zhuye_plugin::release::install_from_release` 与浮动 `catalog` 索引直装）、`PluginProfile::{Standard, Pure}` 与内建插件门控、`PluginsConfiguredEvent.ui_hints` 结构化快照、MCP 断连/资源变更生命周期同步、SQLite/Hybrid 无损会话回放（`rollout.db`）、`PolicyEngine` / `RiskAwareYoloClassifier`、10 个新 `EventMsg` 变体、`experimental` 全能力面与 `v0.1.29` 插件开放 API / WASM `@0.3.0` / `plan-mode` 重复审批竞态修复接线。
+- headless CLI 扩至 26 组：补齐 `mcp-serve` / `mcp serve` / `mcp auth`、`eval`、`capabilities`、`plugin install-release`、`skill lock|verify-lock`、`security audit-verify` 等子命令，并落地 slash 命令单一事实源（`SLASH_REGISTRY` + `--dump-slash-registry`）。
+- 依赖镜像同步：根 `Cargo.toml` 完成无前缀包名镜像 + `zhuye-*` 兼容别名双层声明及 `scripts/check_workspace_mirror.py` 双向校验（同步 `eval` / `quick-xml` / `zeroize` / `reqwest 0.13` / `thiserror 2` 等，移除 `zhuye-kms` / `once_cell` / `schemars`）。
+
+### 性能与安全
+
+- 全链路渲染与运行时性能优化：切换纯 Rust 正则引擎并启用 Release Fat LTO；新增 64KiB 同步帧缓冲、原子读屏缓存与手写 ANSI panic 恢复钩子；实施脏标记事件循环、16ms 合批、多级渲染缓存、流式工具参数解码与分页增量缓存、配置合并读取与分词器并发预热。
+- 安全加固：修复 `wasmtime` / `wasmtime-wasi` 至 `=36.0.25`（修复 `RUSTSEC-2026-0691` / `0693`，暂经 `check_workspace_mirror.py` `TEMPORARY_SECURITY_OVERRIDES` 精确豁免，待上游同步后移除）；修复 `serde_json 1.0.157`、`serde 1.0.230`、`pin-project-lite 0.2.19` 等漏洞/yanked 告警；加固插件下载、IPC 边界、有界 I/O 与 Git 参数注入防护，以及 `tool_args.rs::collapse_ws` ANSI/OSC 序列剥离。
+
+### 依赖与 CI
+
+- 合并 Dependabot 依赖更新：`globset 0.4.22`（含 `regex-automata 0.4.18`）、`rankfns 0.1.7`、`futures 0.3.34`、`ignore 0.4.32`、`webbrowser 1.2.8`；`.github/dependabot.yml` 豁免镜像族 `opentelemetry-otlp`。
+- 落地两段式严谨发版门禁（`create_tag.sh --prepare` / `--status` / `--tag` + `check_release_ready.py` + `git_pre_push_tag_gate.sh`）、跨平台 Docker 检验（`docker_ci.sh`）、远端演练派发（`ci_dispatch.sh`）与零参数工作台（`workflow.sh`）。
+- CI 稳定性修复：macOS runner 钉到 `macos-15-intel`；`test` job 切换 `cargo nextest --profile ci` 并预构建 `mock_mcp_server`；沙箱工具链 hermetic（防 rustup 自动安装挂起）；修复 Windows ConPTY 非阻塞读屏、平台中立 `screen_lines.py` 与 `pyte` 宽字符补位格覆写崩溃；修复 `ESC ESC` 批次合并、T17/T19 落屏顺序竞态与 T3 `plan_completion` 视口溢出。
+
 ### 构建
 
 - 新增 `./scripts/verify_all.sh`(`make verify-all`):本地全量顺序测试,把
