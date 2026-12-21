@@ -65,8 +65,16 @@ def test_user_message_uses_marker_prefix(tui, mock_script) -> None:
         )
 
 
-def test_streamed_reply_lands_in_scrollback(tui, mock_script) -> None:
+def test_streamed_reply_lands_in_scrollback(tui, mock_script, sandbox) -> None:
     """T3 流式回复逐行落进 scrollback(不是只留一行)。"""
+    # 隔离掉内置 plan_completion Stop hook:6b3decd 起 HookFinished 非 allow
+    # 结果会渲染为 Notice 行,默认每轮被否 3 次额外产生 9+ 行警告与耗尽兜底
+    # 回复,把 T3_LINE_ONE 挤出 34 行 pyte 可见视口。产品侧默认开启契约不变
+    # (见 COVERAGE D21/D31),此处仅保证 T3 三轮三回复一一对应并全部可见。
+    (sandbox.home / ".zhuye" / "config.toml").write_text(
+        '[hooks]\ndisabled = ["plan_completion"]\n',
+        encoding="utf-8",
+    )
     script = mock_script(
         [
             text_reply("T3_LINE_ONE"),
