@@ -163,7 +163,7 @@ globset           = "0.4"
 # 清单,必须在此镜像声明(见 AGENTS.md 关键约束 1)。
 tar         = "0.4"
 flate2      = "1"
-quick-xml   = "0.41"
+quick-xml   = "0.42"
 url               = "2"
 uuid     = { version = "1", features = ["v4", "v7", "serde"] }
 eventsource-stream = "0.2"
