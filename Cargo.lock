@@ -1939,7 +1939,7 @@ version = "0.1.5"
 dependencies = [
  "libc",
  "pretty_assertions",
- "pulldown-cmark 0.13.6",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tempfile",
@@ -3748,17 +3748,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "pulldown-cmark"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76979bea66e7875e7509c4ec5300112b316af87fa7a252ca91c448b32dfe3993"
-dependencies = [
- "bitflags 2.13.1",
- "memchr",
- "unicase",
 ]
 
 [[package]]
@@ -7367,7 +7356,7 @@ dependencies = [
  "prompt",
  "proptest",
  "protocol",
- "pulldown-cmark 0.10.3",
+ "pulldown-cmark",
  "rand 0.8.7",
  "ratatui",
  "ratatui-macros",
