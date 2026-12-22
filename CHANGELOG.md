@@ -5,7 +5,10 @@
 
 ## [Unreleased]
 
-(无)
+### 依赖与 CI
+
+- 适配并合并 Dependabot 依赖升级：`pulldown-cmark 0.13.6`（PR #25，适配 `writer.rs` 事件/标签模式匹配，与 `zhuye-agent` 统一版本）、`rand 0.10.2`（PR #23，适配 `rng()` / `RngExt` 并退休 `compat/random_range_compat` 垫片）。
+- `.github/dependabot.yml` 补充忽略受只读子模块镜像约束的 `opentelemetry` 与 `quick-xml`（对应关闭 PR #24 / #26，随 `zhuye-agent` 指针升级一并同步）。
 
 ## [0.1.5] — 2026-12-21
 

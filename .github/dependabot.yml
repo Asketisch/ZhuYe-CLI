@@ -27,10 +27,13 @@ updates:
       # zhuye-agent 的强制镜像:其版本只能随 submodule 指针升级同步
       # (scripts/check_workspace_mirror.py 在 CI fmt job 双向校验)。
       # Dependabot 单独抬其中一项只会制造镜像漂移红(见 COVERAGE D28:
-      # PR #16 把 opentelemetry-otlp 0.27→0.33,fmt job 判漂移失败),
+      # PR #16 opentelemetry-otlp 0.27→0.33、PR #24 opentelemetry 0.27→0.33、
+      # PR #26 quick-xml 0.41→0.42 均在 fmt job 判漂移失败),
       # 且跨大版本(如 OTel 0.27→0.33)须在 submodule 侧适配 API 后
-      # 才能在本仓可选,故整族忽略,随指针升级一并吸收。
+      # 才能在本仓可选,故忽略上述子模块绑定镜像项,随指针升级一并吸收。
       - dependency-name: "opentelemetry-otlp"
+      - dependency-name: "opentelemetry"
+      - dependency-name: "quick-xml"
     commit-message:
       prefix: "chore(deps)"
       prefix-development: "chore(deps-dev)"
