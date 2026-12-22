@@ -1,7 +1,7 @@
 # AGENTS.md — zhuye-cli crate
 
 > **何时读我**:改本 crate 的构建面(Cargo / feature / patch)、src 根文件群(bootstrap /
-> adapter / events 等)、`utils/`、`term/`、`views/`、`compat/`、`crate_stubs/`、桩层或
+> adapter / events 等)、`utils/`、`term/`、`views/`、`crate_stubs/`、桩层或
 > `picker/`,或新增 / 移除 src 模块目录前,先读本篇。
 
 ## 模块概述
@@ -23,7 +23,7 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 | `src/history_render.rs` + `src/history_render/` | 历史行渲染、statusline、文本安全清理 | [src/history_render/AGENTS.md](src/history_render/AGENTS.md) |
 | `src/cli/` + `src/bin/main.rs` | headless 子命令与 clap 路由 | [src/cli/AGENTS.md](src/cli/AGENTS.md) |
 | `src/picker/` | overlay 选择器(checkpoint / copy-history / fork-rewind / image / keymap / mcp / plugin / skills-hub / statusline / theme / traces,共 11 个) | 本篇 §picker |
-| 桩层:`protocol_compat/`、`app_server_protocol/`、`config_compat/`、`app_server_client.rs`、`crate_stubs/`、`compat/` | 上游 crate 类型与本地桩的声明面,供 tui_core 消费 | 本篇 §桩层 |
+| 桩层:`protocol_compat/`、`app_server_protocol/`、`config_compat/`、`app_server_client.rs`、`crate_stubs/` | 上游 crate 类型与本地桩的声明面,供 tui_core 消费 | 本篇 §桩层 |
 | `src/utils/` | 通用辅助函数族(原 src 根 `utils_*.rs` 12 个) | 本篇 |
 | `src/term/` | 终端基础设施(terminal / terminal_probe / viewport / keymap / theme) | 本篇 |
 | `src/views/` | 人读渲染与交互/overlay 视图(todo_view / goal_state_view / split_view / routing_status / model_list / tasks_pager / transcript_pager / tool_args / approval_scope / interaction_widgets) | 本篇 |
@@ -290,8 +290,8 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 **覆盖范围由 tui_core 内的 `crate::<桩层>` 引用驱动**(`protocol_compat/mod.rs`)。
 restructure 批 2/3 起,现保留活跃的 `zhuye_*` 引擎桩 11 个归入 `crate_stubs/`
 (connectors / core_plugins / features / feedback / file_search / git_utils /
-login / message_history / models_manager / otel / plugin),兜上游 API
-的兼容垫片 1 个归入 `compat/`(random_range_compat):
+login / message_history / models_manager / otel / plugin);原 `compat/`
+(`random_range_compat`) 垫片已随 `rand` 升至 `0.10`（原生 `RngExt`）退休清理:
 
 - tui_core 引用为大头(抽样约:protocol_compat 280 处 / app_server_protocol 189 /
   config_compat 72),增删引用时桩层类型随之增删,桩层不追求与上游一一对应;
@@ -299,7 +299,7 @@ login / message_history / models_manager / otel / plugin),兜上游 API
 - 桩层类型改动只影响 tui_core 编译面,跑 `make check` 即可暴露;
 - **旧路径垫片清零(W6 已完成)**:`utils_*`、`crate_stubs`、`random_range_compat`
   与早先的 `views/` / `term/` 等全部遗留 `lib.rs` 再导出垫片均已迁移至规范路径
-  (`crate::utils::*` / `crate::crate_stubs::*` / `crate::compat::*`)并从 `lib.rs` 移除,
+  (`crate::utils::*` / `crate::crate_stubs::*`)并从 `lib.rs` 移除,
   crate 根不再保留临时垫片再导出。
 
 ## picker/

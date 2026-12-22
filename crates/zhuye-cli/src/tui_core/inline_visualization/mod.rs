@@ -11,7 +11,7 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 use pulldown_cmark::TagEnd;
-use rand::RngCore as _;
+use rand::Rng as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
@@ -229,7 +229,7 @@ fn escape_markdown_label(label: &str) -> String {
 
 fn link_placeholder() -> String {
     let mut bytes = [0_u8; 24];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     let token = URL_SAFE_NO_PAD.encode(bytes);
     format!("https://zhuye.invalid/inline-visualization/{token}")
 }

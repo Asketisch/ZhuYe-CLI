@@ -39,8 +39,6 @@ pub mod app_server_client;
 pub mod app_server_protocol;
 /// Headless 子命令(fork / rename / export / traces),由顶层二进制 dispatch。
 pub mod cli;
-/// 为 vendored tui_core 兜上游 API 的兼容垫片族(原 src 根平铺,restructure 批 3)。
-pub mod compat;
 pub mod config_compat;
 /// `zhuye_*` 引擎 crate 的本地桩实现族(原 src 根平铺,restructure 批 2)。
 pub mod crate_stubs;

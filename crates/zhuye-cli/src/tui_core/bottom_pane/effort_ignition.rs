@@ -7,7 +7,7 @@
 //! 时钟从首个渲染帧开始计时。浏览器后端以及不支持可靠 ANSI-256/truecolor
 //! 的原生终端、以及关闭了动画的会话，都会保持静态。
 
-use crate::compat::random_range_compat::*;
+use rand::RngExt as _;
 use std::cell::Cell;
 use std::time::Duration;
 use std::time::Instant;
@@ -68,7 +68,7 @@ impl IgnitionStyle {
     const ALL: [Self; 3] = [Self::Wave, Self::Aurora, Self::Pulse];
 
     pub(crate) fn random(previous: Option<Self>) -> Self {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         loop {
             let style = Self::ALL[rng.random_range(0..Self::ALL.len())];
             if Some(style) != previous {

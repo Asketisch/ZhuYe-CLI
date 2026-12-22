@@ -1,7 +1,6 @@
-use crate::compat::random_range_compat::*;
 use crate::crate_stubs::features::FEATURES;
 use crate::protocol_compat::account::PlanType;
-use rand::Rng;
+use rand::{Rng, RngExt as _};
 use std::sync::LazyLock;
 
 const IS_MACOS: bool = cfg!(target_os = "macos");
@@ -49,7 +48,7 @@ fn experimental_tooltips() -> Vec<&'static str> {
 
 /// 在启动 ZhuYe 时随机挑选一条提示展示给用户。
 pub(crate) fn get_tooltip(plan: Option<PlanType>, fast_mode_enabled: bool) -> Option<String> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     if let Some(announcement) = announcement::fetch_announcement_tip(plan) {
         return Some(announcement);
@@ -98,7 +97,7 @@ fn paid_app_tooltip() -> Option<&'static str> {
 /// 将这段业务逻辑显式化：目前该推广位在应用推广与 Fast 模式之间分配，
 /// 但当用户已启用 Fast 模式时，会抑制 Fast 推广。
 fn pick_paid_tooltip<R: Rng + ?Sized>(
-    mut rng: &mut R,
+    rng: &mut R,
     fast_mode_enabled: bool,
 ) -> Option<&'static str> {
     if fast_mode_enabled || rng.random_bool(0.5) {
@@ -108,7 +107,7 @@ fn pick_paid_tooltip<R: Rng + ?Sized>(
     }
 }
 
-fn pick_tooltip<R: Rng + ?Sized>(mut rng: &mut R) -> Option<&'static str> {
+fn pick_tooltip<R: Rng + ?Sized>(rng: &mut R) -> Option<&'static str> {
     if ALL_TOOLTIPS.is_empty() {
         None
     } else {

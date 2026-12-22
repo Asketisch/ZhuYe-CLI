@@ -47,7 +47,7 @@ Launching without a subcommand enters the TUI; subcommands such as `session`
 | `tui_core/` | Self-contained presentation primitives (custom terminal backend, streaming history insertion, CJK wrapping, composer, etc.) |
 | `history_render/` (root `history_render.rs` + directory) | History line rendering, statusline, text sanitization |
 | `cli/` (session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / mcp_serve / models / eval / capabilities / pipeline / plugin / secrets / task / update + exec/serve/skill/version routes) | Headless subcommand implementations (calling zhuye-exec / zhuye-session / zhuye-eval / zhuye-audit / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
-| `views/`, `term/`, `utils/`, `crate_stubs/`, `compat/` | Grouped src modules: human-readable/interaction/overlay views, terminal infrastructure, helpers, `zhuye_*` engine stubs, compatibility shims |
+| `views/`, `term/`, `utils/`, `crate_stubs/` | Grouped src modules: human-readable/interaction/overlay views, terminal infrastructure, helpers, `zhuye_*` engine stubs |
 
 Dependencies are strictly one-way: `tui` → `tui_core` / `adapter` / `events`
 / `history_render` / `terminal`; no module may reference `crate::tui` back.

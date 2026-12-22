@@ -42,7 +42,7 @@ ZhuYe-CLI (本仓库)  ──submodule──► zhuye-agent
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
 | `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、文本安全清理 |
 | `cli/`(session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / mcp_serve / models / eval / capabilities / pipeline / plugin / secrets / task / update + exec/serve/skill/version 路由) | headless 子命令实现(直连 zhuye-exec / zhuye-session / zhuye-eval / zhuye-audit / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-discussion / zhuye-integration / zhuye-memory) |
-| `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根按功能归组:人读渲染/交互/overlay 视图、终端基础设施、辅助函数、`zhuye_*` 引擎桩、兼容垫片 |
+| `views/`、`term/`、`utils/`、`crate_stubs/` | src 根按功能归组:人读渲染/交互/overlay 视图、终端基础设施、辅助函数、`zhuye_*` 引擎桩 |
 
 依赖方向严格单向:`tui` → `tui_core` / `adapter` / `events` /
 `history_render` / `terminal`,任何模块不得反向引用 `crate::tui`。

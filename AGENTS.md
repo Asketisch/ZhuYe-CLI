@@ -104,7 +104,7 @@ ZHUYE_TEST_PROFILE=release-fast ./tests/run_all.sh functional
 | `tui_core/` | 自包含呈现原语(自定义终端后端、流式历史插入、CJK 换行、composer 等) |
 | `slash/` | Slash 命令单一事实源(`SLASH_REGISTRY` / `parse_slash` / 动态 `/help` / `--dump-slash-registry`) |
 | `history_render/`(根 `history_render.rs` + 目录) | 历史行渲染、statusline、文本安全清理 |
-| `views/`、`term/`、`utils/`、`crate_stubs/`、`compat/` | src 根平铺按功能归组:人读渲染/overlay 视图、终端基础设施、辅助函数、引擎桩、兼容垫片(旧路径经 lib.rs 垫片兼容;归组细节见 crate 篇) |
+| `views/`、`term/`、`utils/`、`crate_stubs/` | src 根平铺按功能归组:人读渲染/overlay 视图、终端基础设施、辅助函数、引擎桩(归组细节见 crate 篇) |
 | `cli/`(session / traces / discussion / security / workspace / preference / config / doctor / hooks / init / login / lsp / mcp / models / pipeline / plugin / secrets / task / update + exec/serve/skill/version 入口路由) | headless 子命令实现(直连 zhuye-exec / zhuye-session / zhuye-plugin / zhuye-hooks / zhuye-task / zhuye-pipeline / zhuye-secrets / zhuye-mcp / zhuye-lsp / zhuye-skills / zhuye-rollout / zhuye-telemetry / zhuye-stream / zhuye-discussion / zhuye-integration / zhuye-memory) |
 
 ### 核心引擎(submodule,只读消费,勿改)

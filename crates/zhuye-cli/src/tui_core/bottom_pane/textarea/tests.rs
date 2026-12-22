@@ -4,7 +4,6 @@
 //! 仅做结构性拆分以收敛单文件行数（遵循 CLAUDE.md 文件行数规范）。
 
 use super::*;
-use crate::compat::random_range_compat::*;
 use crate::tui_core::key_hint;
 // 为避免未使用警告，crossterm 类型在此处不导入
 use pretty_assertions::assert_eq;
