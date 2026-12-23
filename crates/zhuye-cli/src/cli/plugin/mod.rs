@@ -540,6 +540,8 @@ mod tests {
                 last_updated: zhuye_plugin::state_now(),
                 git_commit_sha: None,
                 checksum_sha256: None,
+                // 本地安装(非 Release 下载)无目录摘要,与引擎侧语义一致(None 跳过启用时核对)。
+                dir_checksum_sha256: None,
             },
         );
         std::fs::write(
