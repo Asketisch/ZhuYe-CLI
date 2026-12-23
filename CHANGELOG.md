@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+(无)
+
+## [0.1.6] — 2026-12-24
+
 ### submodule 接线（v0.1.29 → v0.1.30+）
 
 - `zhuye-agent` 指针从 `a4fee05c` 推进至 `9b4379ba`（上游 `main` HEAD，`v0.1.30` 后 7 个提交；升级分支原锁定的 `7fac8566` 因上游历史重整已不被任何远端分支包含，按发版门禁改指主线等价提交）：吸收 `fix(routing)`（误判钱包耗尽、重复轮询 `GroupDrained`、钉住凭据覆写与钱包级冷却粒度）等 v0.1.30 段提交，并顺带新增吸收 `91574866`（Stop 否决归属日志、`hooks ls` 事件描述）与 `9b4379ba`（zhuye-review 安全审查修复与回归守卫：hooks 引擎决策链、MCP 传输、插件完整性/运行时、URL 安全、权限 `command_semantics` 等）；`permissions` 与引擎 `cli` 新增 workspace 内 `sandbox` 依赖（根清单已声明），`EventMsg` 与 `[features] experimental` 零变更；唯一必需接线为本仓 `cli/plugin` 测试夹具 `InstallationEntry` 初始化补 `dir_checksum_sha256: None`（引擎插件完整性新字段的本地安装语义）；上游仍锁 `wasmtime` / `wasmtime-wasi =36.0.24`，继续保留 `TEMPORARY_SECURITY_OVERRIDES`。
