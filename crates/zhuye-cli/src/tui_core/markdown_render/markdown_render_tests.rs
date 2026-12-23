@@ -1823,3 +1823,29 @@ fn table_key_value_fallback_preserves_rich_values_and_themed_labels() {
             .any(|span| span.style.add_modifier.contains(Modifier::UNDERLINED))
     }));
 }
+
+#[test]
+fn markdown_strips_terminal_control_sequences_everywhere() {
+    let md = concat!(
+        "正文\x1b[2J\x1b]0;MD_TITLE\x07继续 ",
+        "`代码\x1b]8;;https://evil.invalid\x07X\x1b]8;;\x07` ",
+        "<span>html\x1b[2K内</span>\n\n",
+        "```rust\nlet a = \"\x1b]0;CODE_TITLE\x07ok\";\n```\n\n",
+        "| 列 |\n|---|\n| 单元\x1b]0;TBL_TITLE\x07值 |\n"
+    );
+    let text = render_markdown_text(md);
+    let joined: String = text
+        .lines
+        .iter()
+        .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+        .collect();
+    assert!(joined.contains("正文继续"), "实际: {joined:?}");
+    assert!(joined.contains("代码X"), "实际: {joined:?}");
+    assert!(joined.contains("<span>html内</span>"), "实际: {joined:?}");
+    assert!(joined.contains("单元值"), "实际: {joined:?}");
+    assert!(!joined.contains('\x1b'), "泄漏 ESC: {joined:?}");
+    assert!(!joined.contains("MD_TITLE"), "泄漏标题: {joined:?}");
+    assert!(!joined.contains("CODE_TITLE"), "泄漏代码标题: {joined:?}");
+    assert!(!joined.contains("TBL_TITLE"), "泄漏表格标题: {joined:?}");
+    assert!(!joined.contains("evil.invalid"), "泄漏 URL: {joined:?}");
+}

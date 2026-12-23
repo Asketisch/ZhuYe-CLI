@@ -217,7 +217,7 @@ where
 /// 计算 live 区所需行数：按 markdown 渲染结果与可用宽度折行估算。
 ///
 /// 输入应已做过 `sanitize_agent_display_text`（由调用方保证），避免把
-/// `FINAL ANSWER:` 行算进高度。
+/// `FINAL ANSWER:` 行或终端控制序列算进高度。
 pub fn live_region_height(live: &str, width: u16) -> u16 {
     if live.is_empty() {
         return 0;

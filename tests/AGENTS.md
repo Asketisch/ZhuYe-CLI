@@ -105,7 +105,7 @@ CI 的 `test` job 用 `cargo nextest run --profile ci --workspace --locked --all
 | — | `live/cli_e2e.sh` + `live/cli_e2e_scenarios/` + `e2e_gateway/run.sh` | 双轨全链路端到端演练(8 组 21 场景:网关轨 `ZHUYE_E2E_GATEWAY=1` 经 `e2e-gateway` 进 CI 门禁;真模型轨 `ZHUYE_LIVE=1` 本地/夜间演练) |
 
 公共设施:`tui_pty.py`(pty 会话)、`conftest.py`、`mock_anthropic_server.py`、
-`assert_differential_report.py`。根级还有统一调度器 `runner.py`(三仓接口,
+`assert_differential_report.py`。根级还有测试调度器 `runner.py`(本仓 PLAN 注册表接口,
 `list` / `run --suite pr/smoke`,注册表 `test_registry.py`)与专项
 `performance.py` / `soak.py` / `release.py` / `conpty.py` / `verification/`,以及调度器与
 发版脚本的守卫单测 `test_runner.py` / `test_release_gate.py` / `test_verify_scripts.py`

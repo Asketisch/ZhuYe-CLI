@@ -39,6 +39,8 @@ limitations under the License.
   zhuye-mcp, zhuye-lsp, zhuye-stream, zhuye-integration,
   zhuye-task, zhuye-subagent, zhuye-goal,
   zhuye-core
+  (注:上游自 v0.1.24 起目录与包名去掉 `zhuye-` 前缀,lib 名仍为 `zhuye_*`,
+   此处保留本仓兼容别名/历史名便于对照)
 
   - 来源仓库:https://github.com/Asketisch/ZhuYe
   - 许可证:Apache-2.0

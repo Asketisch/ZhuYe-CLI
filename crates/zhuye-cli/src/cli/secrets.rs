@@ -69,8 +69,9 @@ pub fn delete(name: &str, yes: bool) -> anyhow::Result<()> {
     if !yes {
         eprint!("Delete secret '{name}'? [y/N] ");
         std::io::Write::flush(&mut std::io::stderr()).ok();
+        use std::io::BufRead;
         let mut line = String::new();
-        std::io::stdin().read_line(&mut line).ok();
+        std::io::stdin().lock().take(1024).read_line(&mut line).ok();
         if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
             println!("aborted");
             return Ok(());

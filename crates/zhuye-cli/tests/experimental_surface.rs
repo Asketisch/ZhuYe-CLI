@@ -363,7 +363,7 @@ fn zhuye_stage2_default_plugin_suite_is_reachable() {
     let _ = type_name::<zhuye_plugin::HarnessProfilePlugin>();
     let _ = type_name::<zhuye_plugin::CodeModePlugin>();
     // S3 溢出定位:结果预算超限落盘的线程隔离句柄(本仓 [tool_results]
-    // 段 `emit_locator` 透传,见 bootstrap_wiring::apply_feature_sections)。
+    // 段 `emit_locator` 透传,见 zhuye_session::apply_zhuye_config)。
     let _ = type_name::<zhuye_tools::SpillLocator>();
     // pipeline `flow_runner`:DAG 统一执行 + JSON checkpoint 断点恢复。
     let _ = type_name::<zhuye_pipeline::FlowCheckpointState>();

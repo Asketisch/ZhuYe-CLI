@@ -21,6 +21,14 @@ use tokio::sync::mpsc;
 use zhuye_core::AgentThread;
 use zhuye_protocol::Submission;
 
+/// 统一输出未接入分发命令的兜底提示（顶部守卫与匹配尾部共用，避免生产 panic）。
+fn push_unimplemented_notice(state: &mut UiState, name: &str, has_args: bool) {
+    let suffix = if has_args { "（带参数）" } else { "" };
+    state.history.push(UiHistoryItem::Notice(format!(
+        "/{name}: 此命令{suffix}在当前构建中尚未接入分发"
+    )));
+}
+
 /// 单一穷举执行已解析的 `ParsedSlashCommand`；返回 `Ok(true)` 表示应退出 TUI。
 pub(crate) fn execute_slash<T: TerminalOps>(
     parsed: ParsedSlashCommand,
@@ -31,15 +39,7 @@ pub(crate) fn execute_slash<T: TerminalOps>(
 ) -> anyhow::Result<bool> {
     let spec = spec_of(parsed.id);
     if matches!(spec.status, CommandStatus::Unimplemented) {
-        let suffix = if parsed.raw_args.is_some() {
-            "（带参数）"
-        } else {
-            ""
-        };
-        state.history.push(UiHistoryItem::Notice(format!(
-            "/{}: 此命令{}在当前构建中尚未接入分发",
-            spec.name, suffix
-        )));
+        push_unimplemented_notice(state, spec.name, parsed.raw_args.is_some());
         return Ok(false);
     }
 
@@ -664,7 +664,9 @@ pub(crate) fn execute_slash<T: TerminalOps>(
         | SlashCommandId::Rollout
         | SlashCommandId::TestApproval
         | SlashCommandId::MemoryDrop
-        | SlashCommandId::MemoryUpdate => unreachable!("Unimplemented 守卫已拦截未接入命令"),
+        | SlashCommandId::MemoryUpdate => {
+            push_unimplemented_notice(state, spec.name, parsed.raw_args.is_some());
+        }
     }
     Ok(false)
 }

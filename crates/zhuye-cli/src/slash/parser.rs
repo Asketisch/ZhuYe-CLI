@@ -303,7 +303,7 @@ fn parse_detail(id: SlashCommandId, args: Option<&str>) -> ParsedSlashDetail {
                 ParsedSlashDetail::Goal(GoalArg::Show)
             } else if trimmed.eq_ignore_ascii_case("clear") {
                 ParsedSlashDetail::Goal(GoalArg::Clear)
-            } else if let Some(cmd) = crate::views::goal_state_view::parse_goal_command(trimmed) {
+            } else if let Some(cmd) = parse_goal_command(trimmed) {
                 ParsedSlashDetail::Goal(GoalArg::Enter {
                     goal: cmd.objective,
                     verify_command: cmd.verify_command,
@@ -473,4 +473,135 @@ pub fn help_lines() -> Vec<Line<'static>> {
         lines.push(Line::from(shortcut));
     }
     lines
+}
+
+/// `/goal <objective>` 的解析结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalCommand {
+    /// 目标文本（去掉选项后的剩余部分）。
+    pub objective: String,
+    /// 命令式校验命令（`--verify <cmd>`）—— 跑通才算达成目标。
+    pub verify_command: Option<String>,
+    /// token 预算上限（`--budget <n>`）。
+    pub token_budget: Option<u64>,
+}
+
+/// 解析 `/goal <objective> [--verify <cmd>] [--budget <n>]`。
+///
+/// 返回 `None` = 没有目标文本（调用方应给用法提示）。
+///
+/// 选项语法刻意做成最小集：
+/// - `--verify <cmd>` —— 校验命令（可含空格，取到下一个 `--` 之前的内容）；
+/// - `--budget <n>` —— token 预算（纯数字）。
+///
+/// 未知选项 → 忽略（当普通文本并入目标），不报错。
+pub fn parse_goal_command(input: &str) -> Option<GoalCommand> {
+    let mut objective = String::new();
+    let mut verify_command: Option<String> = None;
+    let mut token_budget: Option<u64> = None;
+    let mut rest = input.trim();
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("--verify") {
+            let tail = tail.trim_start();
+            // `--verify=cmd` 与 `--verify cmd` 两种写法都认。
+            let (cmd, remainder) = if let Some(cmd) = tail.strip_prefix('=') {
+                split_at_next_flag(cmd)
+            } else {
+                split_at_next_flag(tail)
+            };
+            // 切分点落在下一个 `--` 之前，尾部可能带空格，须 trim。
+            let cmd = cmd.trim();
+            if !cmd.is_empty() {
+                verify_command = Some(cmd.to_string());
+            }
+            rest = remainder.trim_start();
+            continue;
+        }
+        if let Some(tail) = rest.strip_prefix("--budget") {
+            let tail = tail.trim_start();
+            let (num, remainder) = if let Some(n) = tail.strip_prefix('=') {
+                split_at_next_flag(n)
+            } else {
+                split_at_next_flag(tail)
+            };
+            if let Ok(n) = num.trim().parse::<u64>() {
+                token_budget = Some(n);
+            }
+            rest = remainder.trim_start();
+            continue;
+        }
+        if !objective.is_empty() {
+            objective.push(' ');
+        }
+        let (word, remainder) = split_at_next_flag(rest);
+        objective.push_str(word);
+        rest = remainder.trim_start();
+    }
+    let objective = objective.trim().to_string();
+    if objective.is_empty() {
+        None
+    } else {
+        Some(GoalCommand {
+            objective,
+            verify_command,
+            token_budget,
+        })
+    }
+}
+
+/// 在下一个 `--` 选项（或字符串末尾）之前切一段文本。
+fn split_at_next_flag(s: &str) -> (&str, &str) {
+    match s.find("--") {
+        Some(i) => (&s[..i], &s[i..]),
+        None => (s, ""),
+    }
+}
+
+#[cfg(test)]
+mod goal_parser_tests {
+    use super::parse_goal_command;
+
+    #[test]
+    fn parse_plain_objective() {
+        let c = parse_goal_command("refactor auth module").unwrap();
+        assert_eq!(c.objective, "refactor auth module");
+        assert!(c.verify_command.is_none());
+        assert!(c.token_budget.is_none());
+    }
+
+    #[test]
+    fn parse_verify_and_budget() {
+        let c = parse_goal_command("ship it --verify cargo test --budget 50000").unwrap();
+        assert_eq!(c.objective, "ship it");
+        assert_eq!(c.verify_command.as_deref(), Some("cargo test"));
+        assert_eq!(c.token_budget, Some(50000));
+    }
+
+    #[test]
+    fn parse_equals_syntax() {
+        let c = parse_goal_command("ship it --verify=cargo+test --budget=1000").unwrap();
+        assert_eq!(c.objective, "ship it");
+        assert_eq!(c.verify_command.as_deref(), Some("cargo+test"));
+        assert_eq!(c.token_budget, Some(1000));
+    }
+
+    #[test]
+    fn parse_rejects_empty_objective() {
+        assert!(parse_goal_command("").is_none());
+        assert!(parse_goal_command("   ").is_none());
+        assert!(parse_goal_command("--verify cargo test").is_none());
+    }
+
+    #[test]
+    fn parse_keeps_multiword_objective() {
+        let c = parse_goal_command("make the build fast again").unwrap();
+        assert_eq!(c.objective, "make the build fast again");
+    }
+
+    #[test]
+    fn parse_invalid_budget_is_ignored() {
+        let c = parse_goal_command("ship it --budget abc").unwrap();
+        assert_eq!(c.objective, "ship it");
+        assert!(c.token_budget.is_none());
+    }
 }

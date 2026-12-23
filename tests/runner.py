@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tests/runner.py —— 三仓统一测试调度器(薄入口)。
+"""tests/runner.py —— 本仓 PLAN 测试调度器(薄入口)。
 
 按 PLAN.md §1.4 的接口实现:
 

@@ -1026,3 +1026,31 @@ def test_cli_v028_capabilities_eval_audit_and_skill_lock(sandbox) -> None:
     missing_audit = sandbox.cwd / "missing-audit.jsonl"
     r_miss = run_cli(sandbox, "security", "audit-verify", "--path", str(missing_audit))
     assert r_miss.returncode != 0
+
+
+def test_mcp_show_redacts_secrets_and_mcp_serve_validates_allow_write(sandbox) -> None:
+    """C29 `mcp show` 默认脱敏凭据（`--reveal` 显示原文），`mcp-serve --allow-write` 缺令牌 fail-closed。"""
+    r_add = run_cli(
+        sandbox,
+        "mcp",
+        "add",
+        "sec-demo",
+        "--url",
+        "https://example.invalid/mcp",
+        "--header",
+        "Authorization: Bearer top-secret-token",
+    )
+    assert r_add.returncode == 0, f"mcp add 失败:{r_add.stderr}"
+
+    r_show = run_cli(sandbox, "mcp", "show", "sec-demo")
+    assert r_show.returncode == 0, f"mcp show 失败:{r_show.stderr}"
+    assert "top-secret-token" not in r_show.stdout
+    assert "***" in r_show.stdout
+
+    r_rev = run_cli(sandbox, "mcp", "show", "sec-demo", "--reveal")
+    assert r_rev.returncode == 0, f"mcp show --reveal 失败:{r_rev.stderr}"
+    assert "top-secret-token" in r_rev.stdout
+
+    r_serve = run_cli(sandbox, "mcp-serve", "--allow-write")
+    assert r_serve.returncode != 0, "--allow-write 缺 --token 必须失败"
+

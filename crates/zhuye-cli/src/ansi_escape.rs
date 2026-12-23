@@ -10,10 +10,137 @@
 //! 等跨行光标移动序列没有意义,与 SGR 一样按剥离处理。
 
 use ratatui::prelude::{Color, Line, Span, Style};
+use std::borrow::Cow;
 
 /// OSC 内容剥离上限(字符数):超过即放弃剥离按字面渲染,防止截断的超长
 /// OSC(命令输出头尾保留场景)把省略标记等正文一并吞掉。
 const MAX_OSC_CONTENT_CHARS: usize = 4096;
+
+/// 判断字符是否属于需要剥离的控制字符（可选保留 `\n`，始终保留 `\t`）。
+#[inline]
+fn is_stripped_control(c: char, preserve_newlines: bool) -> bool {
+    c == '\x1b' || (c.is_control() && c != '\t' && !(preserve_newlines && c == '\n'))
+}
+
+/// 快速检测文本是否不含 ESC 与待剥离控制字符（无则可零分配原样返回）。
+#[inline]
+fn needs_control_strip(text: &str, preserve_newlines: bool) -> bool {
+    let bytes = text.as_bytes();
+    if text.is_ascii() {
+        bytes
+            .iter()
+            .any(|&b| b == 0x7f || (b < 0x20 && b != b'\t' && !(preserve_newlines && b == b'\n')))
+    } else {
+        bytes.contains(&0x1b)
+            || text
+                .chars()
+                .any(|c| is_stripped_control(c, preserve_newlines))
+    }
+}
+
+/// 消费从 ESC 之后的第一个字节开始的转义序列，返回 SGR 参数切片（仅限严格 CSI `m`）。
+///
+/// 返回 `None` 表示非 SGR 的 CSI、OSC、字符集选择、单字符转义或截断序列。
+fn consume_escape_sequence<'a>(text: &'a str, pos: &mut usize) -> Option<&'a str> {
+    let bytes = text.as_bytes();
+    let next_ch = text[*pos..].chars().next()?;
+    *pos += next_ch.len_utf8();
+
+    match next_ch {
+        '[' => {
+            // CSI:参数字节 0x30–0x3F,中间字节 0x20–0x2F,终止字节 0x40–0x7E（均为单字节 ASCII）。
+            let param_start = *pos;
+            while *pos < bytes.len() && (0x30..=0x3f).contains(&bytes[*pos]) {
+                *pos += 1;
+            }
+            let param_end = *pos;
+            // 若参数后直接跟中间字节或乱序参数字节，消费直至终止符；仅严格到达 `'m'` 才解析 SGR。
+            while *pos < bytes.len() && (0x20..=0x3f).contains(&bytes[*pos]) {
+                *pos += 1;
+            }
+            let terminator = if *pos < bytes.len() && (0x40..=0x7e).contains(&bytes[*pos]) {
+                let b = bytes[*pos];
+                *pos += 1;
+                b
+            } else {
+                0
+            };
+            (terminator == b'm').then_some(&text[param_start..param_end])
+        }
+        ']' => {
+            // OSC:到 BEL(\x07)或 ST(ESC \)为止全部剥离；超长保护避免吞没后续正文。
+            let mut terminated = false;
+            let mut scanned = 0usize;
+            while *pos < text.len() && scanned < MAX_OSC_CONTENT_CHARS {
+                let Some(b) = text[*pos..].chars().next() else {
+                    break;
+                };
+                *pos += b.len_utf8();
+                scanned += 1;
+                if b == '\x07' {
+                    terminated = true;
+                    break;
+                }
+                if b == '\x1b' && bytes.get(*pos) == Some(&b'\\') {
+                    *pos += 1;
+                    terminated = true;
+                    break;
+                }
+            }
+            if !terminated && scanned < MAX_OSC_CONTENT_CHARS {
+                *pos = text.len(); // 截断的 OSC 吞掉剩余内容
+            }
+            None
+        }
+        '(' | ')' => {
+            // 字符集选择(ESC ( B):再消费一个字符。
+            if let Some(ch) = text[*pos..].chars().next() {
+                *pos += ch.len_utf8();
+            }
+            None
+        }
+        _ => {
+            // 其余单字符转义(ESC 7、ESC M、ESC P 截断…)剥离。
+            None
+        }
+    }
+}
+
+/// 剥离全部终端控制序列（CSI 含 SGR、OSC、字符集/单字符 ESC 及 C0/C1 控制字符）。
+///
+/// 无控制字符时零分配返回 `Cow::Borrowed(text)`；保留 `\t`，并按 `preserve_newlines`
+/// 决定是否保留 `\n`。
+pub fn strip_terminal_controls(text: &str, preserve_newlines: bool) -> Cow<'_, str> {
+    if !needs_control_strip(text, preserve_newlines) {
+        return Cow::Borrowed(text);
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let run_start = pos;
+        let mut hit_special = None;
+        for (rel_idx, c) in text[pos..].char_indices() {
+            if is_stripped_control(c, preserve_newlines) {
+                hit_special = Some((pos + rel_idx, c));
+                break;
+            }
+        }
+        let Some((special_idx, special_char)) = hit_special else {
+            out.push_str(&text[run_start..]);
+            break;
+        };
+        if special_idx > run_start {
+            out.push_str(&text[run_start..special_idx]);
+        }
+        pos = special_idx + special_char.len_utf8();
+
+        if special_char == '\x1b' {
+            let _ = consume_escape_sequence(text, &mut pos);
+        }
+    }
+    Cow::Owned(out)
+}
 
 /// 把可能携带 ANSI 转义序列的一行原始文本解析为 ratatui Line。
 ///
@@ -21,13 +148,8 @@ const MAX_OSC_CONTENT_CHARS: usize = 4096;
 /// - 其余 CSI(`ESC[…` 终字母)、OSC(`ESC]…BEL/ST`)、单字符转义、
 ///   C0 控制字符(`\r`、`\b` 等)→ 剥离
 pub fn ansi_escape_line(text: &str) -> Line<'static> {
-    let bytes = text.as_bytes();
     // 快速路径：无控制字符与 ESC 时直接单段构造 Line，零逐字符状态机开销。
-    if text.is_ascii() {
-        if !bytes.iter().any(|&b| b == 0x7f || (b < 0x20 && b != b'\t')) {
-            return Line::from(Span::raw(text.to_string()));
-        }
-    } else if !bytes.contains(&0x1b) && !text.chars().any(|c| c.is_control() && c != '\t') {
+    if !needs_control_strip(text, false) {
         return Line::from(Span::raw(text.to_string()));
     }
 
@@ -41,7 +163,7 @@ pub fn ansi_escape_line(text: &str) -> Line<'static> {
         let run_start = pos;
         let mut hit_special = None;
         for (rel_idx, c) in text[pos..].char_indices() {
-            if c == '\x1b' || (c.is_control() && c != '\t') {
+            if is_stripped_control(c, false) {
                 hit_special = Some((pos + rel_idx, c));
                 break;
             }
@@ -66,75 +188,10 @@ pub fn ansi_escape_line(text: &str) -> Line<'static> {
             spans.push(Span::styled(std::mem::take(&mut plain), style));
         }
 
-        let Some(next_ch) = text[pos..].chars().next() else {
-            break; // 尾部孤立 ESC:剥离
-        };
-        pos += next_ch.len_utf8();
-
-        match next_ch {
-            '[' => {
-                // CSI:参数字节 0x30–0x3F,中间字节 0x20–0x2F,终止字节 0x40–0x7E（均为单字节 ASCII）。
-                let param_start = pos;
-                while pos < bytes.len() && (0x30..=0x3f).contains(&bytes[pos]) {
-                    pos += 1;
-                }
-                let param_end = pos;
-                // 若参数后直接跟中间字节（忽略中间字节内容）或直接终止：继续消费中间字节，
-                // 但只有严格按「参数* 中间* 终字母」到达 `'m'` 才解析 SGR；乱序参数字节也消费掉直至终止符。
-                while pos < bytes.len() && (0x20..=0x3f).contains(&bytes[pos]) {
-                    pos += 1;
-                }
-                let terminator = if pos < bytes.len() && (0x40..=0x7e).contains(&bytes[pos]) {
-                    let b = bytes[pos];
-                    pos += 1;
-                    b
-                } else {
-                    0
-                };
-                if terminator == b'm' {
-                    let params = &text[param_start..param_end];
-                    let mut next_style = style;
-                    if apply_sgr_params(params, &mut next_style).is_some() {
-                        style = next_style;
-                    }
-                }
-            }
-            ']' => {
-                // OSC:到 BEL(\x07)或 ST(ESC \)为止全部剥离。
-                // 超长保护:内容超过上限即终止剥离。
-                let mut terminated = false;
-                let mut scanned = 0usize;
-                while pos < text.len() && scanned < MAX_OSC_CONTENT_CHARS {
-                    let Some(b) = text[pos..].chars().next() else {
-                        break;
-                    };
-                    pos += b.len_utf8();
-                    scanned += 1;
-                    if b == '\x07' {
-                        terminated = true;
-                        break;
-                    }
-                    if b == '\x1b' && text.as_bytes().get(pos) == Some(&b'\\') {
-                        pos += 1;
-                        terminated = true;
-                        break;
-                    }
-                }
-                if !terminated && scanned >= MAX_OSC_CONTENT_CHARS {
-                    continue; // 放弃剥离,恢复外层解析
-                }
-                if !terminated {
-                    break; // 截断的 OSC 吞掉剩余内容
-                }
-            }
-            '(' | ')' => {
-                // 字符集选择(ESC ( B):再消费一个字符。
-                if let Some(ch) = text[pos..].chars().next() {
-                    pos += ch.len_utf8();
-                }
-            }
-            _ => {
-                // 其余单字符转义(ESC 7、ESC M、ESC P 截断…)剥离。
+        if let Some(params) = consume_escape_sequence(text, &mut pos) {
+            let mut next_style = style;
+            if apply_sgr_params(params, &mut next_style).is_some() {
+                style = next_style;
             }
         }
     }
@@ -356,6 +413,23 @@ mod tests {
     fn 空行返回空行() {
         let line = ansi_escape_line("\x1b[31m\x1b[0m");
         assert!(line.spans.is_empty());
+    }
+
+    #[test]
+    fn strip_controls_干净文本零分配并保留换行与制表() {
+        let clean = "hello 世界\n\tworld";
+        let out = strip_terminal_controls(clean, true);
+        assert!(matches!(out, Cow::Borrowed(_)));
+        assert_eq!(out, clean);
+    }
+
+    #[test]
+    fn strip_controls_剥离sgr_csi_osc_与控制字符() {
+        let raw = "a\x1b[31m红\x1b[0m\x1b[2Kb\x1b]0;TITLE\x07c\x1b]8;;https://evil\x1b\\d\x08\ne";
+        let out = strip_terminal_controls(raw, true);
+        assert_eq!(out, "a红bcd\ne");
+        let single = strip_terminal_controls(raw, false);
+        assert_eq!(single, "a红bcde");
     }
 
     // ── 属性测试(验证增强计划 P2):解析器鲁棒性与可见文本保持 ──

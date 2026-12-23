@@ -12,18 +12,9 @@ pub(crate) struct UserHistoryCell {
     pub remote_image_urls: Vec<String>,
 }
 
-/// 移除 CSI 转义序列和控制字符，保留制表符和换行符。
+/// 移除终端控制序列（CSI/OSC/ESC）和控制字符，保留制表符和换行符。
 pub(crate) fn sanitize_user_text(text: &str) -> String {
-    let mut sanitized = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.next_if_eq(&'[').is_some() {
-            let _ = chars.find(|ch| ('@'..='~').contains(ch));
-        } else if matches!(ch, '\n' | '\t') || !ch.is_control() {
-            sanitized.push(ch);
-        }
-    }
-    sanitized
+    crate::ansi_escape::strip_terminal_controls(text, true).into_owned()
 }
 
 /// 为带样式文本元素的用户消息构建逻辑行。
@@ -600,4 +591,16 @@ pub(crate) fn split_reasoning_summary_parts(reasoning_parts: &[String]) -> (Stri
     }
 
     (leading_empty_part_header.unwrap_or_default(), content)
+}
+
+#[cfg(test)]
+mod sanitize_user_tests {
+    use super::sanitize_user_text;
+
+    #[test]
+    fn sanitize_user_text_strips_osc_and_csi() {
+        let raw =
+            "hi\x1b[2J\x1b]0;USER_TITLE\x07\x1b]8;;https://evil.invalid\x07x\x1b]8;;\x07\n\t!";
+        assert_eq!(sanitize_user_text(raw), "hix\n\t!");
+    }
 }

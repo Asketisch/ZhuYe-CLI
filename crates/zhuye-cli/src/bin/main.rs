@@ -56,15 +56,16 @@ enum Command {
         args: Box<ServeArgs>,
     },
     /// 将工作区只读检索/图谱/记忆/任务/LSP 能力作为标准 MCP Server 通过 stdio 暴露。
+    /// 注：`lsp_query` 会按用户 `config.toml` 启动本地 LSP 子进程。
     #[command(name = "mcp-serve")]
     McpServe {
-        /// 允许暴露写类 MCP 工具（必须同时通过 `--token` 提供非空鉴权令牌）。
+        /// 允许暴露写类 MCP 工具（需同时传 `--token`；当前目录仅注册只读工具，此开关暂不开放写面）。
         #[arg(long)]
         allow_write: bool,
         /// 自暴露 MCP 工具白名单（可重复；缺省暴露全部只读工具）。
         #[arg(long = "tool", value_name = "NAME")]
         tools: Vec<String>,
-        /// 写模式鉴权令牌（开启 `--allow-write` 时必填）。
+        /// 写模式鉴权令牌（开启 `--allow-write` 时启动校验必填；stdio 传输暂不在逐请求路径校验）。
         #[arg(long)]
         token: Option<String>,
     },
@@ -73,7 +74,7 @@ enum Command {
         /// Provider 名，默认 `anthropic`。
         #[arg(long, default_value = "anthropic")]
         provider: String,
-        /// 通过参数而非 stdin 传入 API key（便于脚本调用）。
+        /// 通过参数而非 stdin 传入 API key（警告：可能暴露在 ps / shell 历史，脚本优先用 stdin）。
         #[arg(long)]
         api_key: Option<String>,
         /// 跳过 API key 长度校验。
@@ -230,7 +231,7 @@ enum SkillAction {
 enum SecretsAction {
     /// 加密存储一条密钥（明文从 stdin 读入，不出现在 argv）。
     Set { name: String },
-    /// 解密并输出一条密钥到 stdout。
+    /// 解密并输出一条密钥到 stdout（警告：注意避免落入日志或终端录屏）。
     Get { name: String },
     /// 列出全部条目名称（不输出密钥值）。
     List,
@@ -269,19 +270,25 @@ enum McpAction {
     },
     /// 启动指定 MCP server 并列出可用工具（验证配置可用性）。
     Test { name: String },
-    /// 打印某个 server 的完整 TOML 配置。
-    Show { name: String },
+    /// 打印某个 server 的 TOML 配置（默认脱敏 headers / env / client_secret）。
+    Show {
+        name: String,
+        /// 输出未脱敏原文（包含敏感凭据）。
+        #[arg(long)]
+        reveal: bool,
+    },
     /// 为远程 HTTP/SSE MCP server 执行 OAuth PKCE 登录并保存令牌至 secrets。
     Auth { name: String },
     /// 作为标准 MCP Server (stdio) 暴露工作区只读检索/图谱/记忆/任务/LSP 能力。
+    /// 注：`lsp_query` 会按用户 `config.toml` 启动本地 LSP 子进程。
     Serve {
-        /// 允许暴露写类 MCP 工具（必须同时通过 `--token` 提供非空鉴权令牌）。
+        /// 允许暴露写类 MCP 工具（需同时传 `--token`；当前目录仅注册只读工具，此开关暂不开放写面）。
         #[arg(long)]
         allow_write: bool,
         /// 自暴露 MCP 工具白名单（可重复；缺省暴露全部只读工具）。
         #[arg(long = "tool", value_name = "NAME")]
         tools: Vec<String>,
-        /// 写模式鉴权令牌（开启 `--allow-write` 时必填）。
+        /// 写模式鉴权令牌（开启 `--allow-write` 时启动校验必填；stdio 传输暂不在逐请求路径校验）。
         #[arg(long)]
         token: Option<String>,
     },
@@ -820,7 +827,7 @@ fn main() -> anyhow::Result<()> {
                 McpRegistryAction::Show { id } => zhuye_cli::cli::mcp::registry_show(&id),
             },
             McpAction::Test { name } => block_on_cli(zhuye_cli::cli::mcp::test(&name))?,
-            McpAction::Show { name } => zhuye_cli::cli::mcp::show(&name),
+            McpAction::Show { name, reveal } => zhuye_cli::cli::mcp::show(&name, reveal),
             McpAction::Auth { name } => block_on_cli(zhuye_cli::cli::mcp::auth(&name))?,
             McpAction::Serve {
                 allow_write,
