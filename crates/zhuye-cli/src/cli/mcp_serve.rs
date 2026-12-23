@@ -52,14 +52,69 @@ pub async fn run(
         .map_err(|e| anyhow::anyhow!("zhuye-cli mcp-serve failed: {e}"))
 }
 
+/// 词法规范化路径，消除 `.` 与 `..` 段（不访问文件系统）。
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() && !path.is_absolute() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// 将目标路径规范化并校验严格位于工作区边界内（含不存在路径与符号链接防御）。
 fn resolve_scoped_path(workspace: &Path, rel: Option<&str>) -> Result<PathBuf, ToolError> {
-    let ws = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let ws = std::fs::canonicalize(workspace).map_err(|e| ToolError::PermissionDenied {
+        reason: format!(
+            "cannot canonicalize workspace '{}': {e}",
+            workspace.display()
+        ),
+    })?;
     let candidate = match rel.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) if Path::new(p).is_absolute() => PathBuf::from(p),
-        Some(p) => ws.join(p),
+        Some(p) if Path::new(p).is_absolute() => normalize_lexical(Path::new(p)),
+        Some(p) => normalize_lexical(&ws.join(p)),
         None => return Ok(ws),
     };
-    let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+    let resolved = if candidate.exists() {
+        std::fs::canonicalize(&candidate).map_err(|e| ToolError::PermissionDenied {
+            reason: format!("cannot canonicalize path '{}': {e}", candidate.display()),
+        })?
+    } else {
+        // 对不存在的目标路径，回溯至最近存在的祖先做 canonicalize 防符号链接逃逸，
+        // 再拼回剩余词法段（同时拒斥相对父级回跳）。
+        let mut existing = candidate.as_path();
+        let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+        while !existing.exists() {
+            let Some(name) = existing.file_name() else {
+                return Err(ToolError::PermissionDenied {
+                    reason: format!("path '{}' has no existing ancestor", candidate.display()),
+                });
+            };
+            tail.push(name);
+            let Some(parent) = existing.parent() else {
+                return Err(ToolError::PermissionDenied {
+                    reason: format!("path '{}' escapes workspace boundary", candidate.display()),
+                });
+            };
+            existing = parent;
+        }
+        let mut base =
+            std::fs::canonicalize(existing).map_err(|e| ToolError::PermissionDenied {
+                reason: format!("cannot canonicalize ancestor '{}': {e}", existing.display()),
+            })?;
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        normalize_lexical(&base)
+    };
     if !resolved.starts_with(&ws) {
         return Err(ToolError::PermissionDenied {
             reason: format!("path '{}' escapes workspace boundary", resolved.display()),
@@ -493,5 +548,23 @@ mod tests {
 
         drop(client);
         let _ = server_task.await;
+    }
+
+    #[test]
+    fn resolve_scoped_path_blocks_traversal_and_nonexistent_escape() {
+        let ws_dir = tempfile::tempdir().unwrap();
+        let ws = ws_dir.path();
+        assert!(resolve_scoped_path(ws, Some("missing/../../etc/passwd")).is_err());
+        assert!(resolve_scoped_path(ws, Some("../outside.txt")).is_err());
+        assert!(resolve_scoped_path(ws, Some("/etc/passwd")).is_err());
+        let ok = resolve_scoped_path(ws, Some("src/new_file.rs")).expect("in-workspace path");
+        assert!(ok.starts_with(std::fs::canonicalize(ws).unwrap()));
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let link = ws.join("escape_link");
+            std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+            assert!(resolve_scoped_path(ws, Some("escape_link/nonexistent.txt")).is_err());
+        }
     }
 }

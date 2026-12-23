@@ -296,7 +296,7 @@ where
         self.pending_marker_line = false;
 
         // 在已知语言的围栏代码块内，将文本累积到缓冲区，
-        // 以便在 end_codeblock() 中批量高亮。
+        // 以便在 end_codeblock() 中统一剥离控制序列并批量高亮。
         // 按原样追加 —— pulldown-cmark 的 text 事件已包含原始换行，
         // 因此插入分隔符会导致重复换行。
         if self.in_code_block && self.code_block_lang.is_some() {
@@ -319,7 +319,8 @@ where
                 self.push_line(Line::default());
             }
         }
-        for (i, line) in text.lines().enumerate() {
+        let clean_text = crate::ansi_escape::strip_terminal_controls(&text, true);
+        for (i, line) in clean_text.lines().enumerate() {
             if self.needs_newline {
                 self.push_line(Line::default());
                 self.needs_newline = false;
@@ -339,8 +340,9 @@ where
             return;
         }
         self.line_ends_with_local_link_target = false;
+        let clean_code = crate::ansi_escape::strip_terminal_controls(&code, false).into_owned();
         if self.in_table_cell() {
-            self.push_span_to_table_cell(Span::from(code.into_string()).style(self.styles.code));
+            self.push_span_to_table_cell(Span::from(clean_code).style(self.styles.code));
             return;
         }
 
@@ -348,7 +350,7 @@ where
             self.push_line(Line::default());
             self.pending_marker_line = false;
         }
-        let span = Span::from(code.into_string()).style(self.styles.code);
+        let span = Span::from(clean_code).style(self.styles.code);
         self.push_span(span);
     }
 
@@ -357,9 +359,10 @@ where
             return;
         }
         self.line_ends_with_local_link_target = false;
+        let clean_html = crate::ansi_escape::strip_terminal_controls(&html, true);
         if self.in_table_cell() {
             let style = self.inline_styles.last().copied().unwrap_or_default();
-            for (i, line) in html.lines().enumerate() {
+            for (i, line) in clean_html.lines().enumerate() {
                 if i > 0 {
                     self.push_table_cell_hard_break();
                 }
@@ -371,7 +374,7 @@ where
             return;
         }
         self.pending_marker_line = false;
-        for (i, line) in html.lines().enumerate() {
+        for (i, line) in clean_html.lines().enumerate() {
             if self.needs_newline {
                 self.push_line(Line::default());
                 self.needs_newline = false;
@@ -511,7 +514,8 @@ where
         if let Some(lang) = self.code_block_lang.take() {
             let code = std::mem::take(&mut self.code_block_buffer);
             if !code.is_empty() {
-                let highlighted = highlight_code_to_lines(&code, &lang);
+                let clean = crate::ansi_escape::strip_terminal_controls(&code, true);
+                let highlighted = highlight_code_to_lines(&clean, &lang);
                 for hl_line in highlighted {
                     self.push_line(Line::default());
                     for span in hl_line.spans {
@@ -655,7 +659,12 @@ where
             .is_some()
     }
 
-    fn push_span_to_table_cell(&mut self, span: Span<'static>) {
+    fn push_span_to_table_cell(&mut self, mut span: Span<'static>) {
+        if let std::borrow::Cow::Owned(clean) =
+            crate::ansi_escape::strip_terminal_controls(&span.content, false)
+        {
+            span.content = std::borrow::Cow::Owned(clean);
+        }
         if let Some(table_state) = self.table_state.as_mut()
             && let Some(cell) = table_state.current_cell.as_mut()
         {
@@ -682,7 +691,8 @@ where
     }
 
     fn push_text_spans_to_table_cell(&mut self, text: &str, style: Style) {
-        let span = Span::styled(text.to_string(), style);
+        let clean = crate::ansi_escape::strip_terminal_controls(text, false).into_owned();
+        let span = Span::styled(clean, style);
         let destination = self
             .link
             .as_ref()
@@ -1587,7 +1597,12 @@ where
         }
     }
 
-    fn push_span(&mut self, span: Span<'static>) {
+    fn push_span(&mut self, mut span: Span<'static>) {
+        if let std::borrow::Cow::Owned(clean) =
+            crate::ansi_escape::strip_terminal_controls(&span.content, false)
+        {
+            span.content = std::borrow::Cow::Owned(clean);
+        }
         if let Some(line) = self.current_line_content.as_mut() {
             line.line.push_span(span);
         } else {
@@ -1611,7 +1626,8 @@ where
     }
 
     fn push_text_spans(&mut self, text: &str, style: Style) {
-        let span = Span::styled(text.to_string(), style);
+        let clean = crate::ansi_escape::strip_terminal_controls(text, false).into_owned();
+        let span = Span::styled(clean, style);
         let destination = self
             .link
             .as_ref()

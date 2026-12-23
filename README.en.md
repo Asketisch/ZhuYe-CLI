@@ -47,7 +47,7 @@ This repository contains **only the TUI presentation layer** (`zhuye-cli` crate)
 | **macOS** Apple Silicon (`arm64`) | `zhuye-cli-<version>-arm64-apple-darwin.tar.gz` | Full **Seatbelt** sandbox |
 | **macOS** Intel (`x86_64`) | `zhuye-cli-<version>-x86_64-apple-darwin.tar.gz` | Full **Seatbelt** sandbox |
 | **Linux** `x86_64` | `zhuye-cli-<version>-x86_64-unknown-linux-gnu.tar.gz` (glibc ≥ 2.34) | **Landlock ABI v3** sandbox (kernel ≥ 6.2 with the Landlock LSM enabled) |
-| **Windows** `x86_64` | `zhuye-cli-<version>-x86_64-pc-windows-msvc.zip` | Native execution; **bash OS file/network sandbox not yet wired** |
+| **Windows** `x86_64` | `zhuye-cli-<version>-x86_64-pc-windows-msvc.zip` | Native execution; **bash OS file/network sandbox not yet wired**; CI `test (windows)` is currently experimental (see `tests/COVERAGE.md` D33) |
 
 Prebuilt packages are built in parallel on the four targets above by CI on every `v*` tag. Each package contains the binary, `LICENSE`, and `README.txt`; extract it and put the binary on your `PATH`:
 

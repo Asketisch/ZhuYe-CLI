@@ -26,7 +26,7 @@
    不 spawn `git` 子进程；detached HEAD / 非仓库返回 `None`。`.git` 文件与 `HEAD` 均有界读取
    （`read_bounded_small_text`）。回归锚点：`git_branch_tests::detect_git_branch_handles_repo_detached_and_worktree`。
 
-3. **`sanitize_agent_display_text` 安全边界**:向终端输出模型文本前必须经过控制序列清理,保留安全格式的同时剥离终端转义注入;修改须保留单测并过 W 组控制序列注入测试。
+3. **控制序列安全边界(`strip_terminal_controls`)**:向终端输出模型文本前必须经过控制序列清理 —— `sanitize_agent_display_cow` / `sanitize_agent_display_text` 在剥离 `FINAL ANSWER:` 后统一调用 `crate::ansi_escape::strip_terminal_controls(..., true)`,`thinking_cell_lines` 对整段思考文本先行剥离,`markdown_render/writer.rs` 在 Span 出口剥离(不重写流式 `input`,保留字节偏移与合法 `TerminalHyperlink`),`sanitize_user_text` 同源委托;修改须保留单测并过 W 组(W15 / W15b)控制序列注入测试。
 
 ## 禁止事项
 

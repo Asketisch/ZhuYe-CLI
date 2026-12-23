@@ -21,8 +21,8 @@ use std::path::Path;
 /// ZhuYe/GAIA 协议收口标记；仅用于 TUI 展示剥离，不改持久化原文。
 const FINAL_ANSWER_MARKER: &str = "FINAL ANSWER:";
 
-/// 剥离 `FINAL ANSWER:` 协议标记（无标记/单侧保留时零分配返回 `Cow::Borrowed`）。
-pub fn sanitize_agent_display_cow(raw: &str) -> Cow<'_, str> {
+/// 仅剥离 `FINAL ANSWER:` 协议标记（无标记/单侧保留时零分配返回 `Cow::Borrowed`）。
+fn strip_final_answer_marker(raw: &str) -> Cow<'_, str> {
     let Some(idx) = raw.rfind(FINAL_ANSWER_MARKER) else {
         return Cow::Borrowed(raw);
     };
@@ -46,7 +46,18 @@ pub fn sanitize_agent_display_cow(raw: &str) -> Cow<'_, str> {
     Cow::Owned(format!("{before}\n\n{after}"))
 }
 
-/// 剥离 `FINAL ANSWER:` 协议标记，并在解说与答案相同时去重。
+/// 剥离 `FINAL ANSWER:` 协议标记并清理终端控制序列（无标记且干净时零分配）。
+pub fn sanitize_agent_display_cow(raw: &str) -> Cow<'_, str> {
+    match strip_final_answer_marker(raw) {
+        Cow::Borrowed(s) => crate::ansi_escape::strip_terminal_controls(s, true),
+        Cow::Owned(s) => match crate::ansi_escape::strip_terminal_controls(&s, true) {
+            Cow::Borrowed(_) => Cow::Owned(s),
+            Cow::Owned(clean) => Cow::Owned(clean),
+        },
+    }
+}
+
+/// 剥离 `FINAL ANSWER:` 协议标记与终端控制序列，并在解说与答案相同时去重。
 ///
 /// 模型常输出「解说 + FINAL ANSWER: 同文」，原样渲染会看起来像双份回复。
 pub fn sanitize_agent_display_text(raw: &str) -> String {
@@ -89,9 +100,18 @@ pub fn history_item_to_lines(item: &UiHistoryItem, width: u16, cwd: &Path) -> Ve
         } => {
             return cells::separator_cell(*elapsed_secs, *had_work, *turn_cost).into_lines();
         }
-        UiHistoryItem::Plan(text) => new_proposed_plan(text.clone(), cwd).display_lines(width),
-        UiHistoryItem::Error(text) => new_error_event(text.clone()).display_lines(width),
-        UiHistoryItem::Notice(text) => new_warning_event(text.clone()).display_lines(width),
+        UiHistoryItem::Plan(text) => {
+            let clean = crate::ansi_escape::strip_terminal_controls(text, true).into_owned();
+            new_proposed_plan(clean, cwd).display_lines(width)
+        }
+        UiHistoryItem::Error(text) => {
+            let clean = crate::ansi_escape::strip_terminal_controls(text, true).into_owned();
+            new_error_event(clean).display_lines(width)
+        }
+        UiHistoryItem::Notice(text) => {
+            let clean = crate::ansi_escape::strip_terminal_controls(text, true).into_owned();
+            new_warning_event(clean).display_lines(width)
+        }
         // Banner 由 `tui/mod.rs::run_async` 在启动时 push,内容已预渲染好,
         // 此处仅原样送出(避免重复绘制破坏渐变锚点)。
         UiHistoryItem::Banner(lines) => return lines.clone(),
@@ -191,5 +211,23 @@ mod sanitize_tests {
             matches!(first_span_fg, Some(Color::Rgb(..))),
             "banner 渐变色应被透传, 实为 {first_span_fg:?}"
         );
+    }
+
+    #[test]
+    fn sanitize_strips_csi_and_osc_sequences() {
+        let raw = "前\x1b[2J\x1b]0;EVIL_TITLE\x07中\x1b]8;;https://evil.invalid\x07链接\x1b]8;;\x07\x1b[31m后\x1b[0m";
+        let out = sanitize_agent_display_text(raw);
+        assert_eq!(out, "前中链接后");
+        assert!(!out.contains('\x1b'));
+        assert!(!out.contains("EVIL_TITLE"));
+        assert!(!out.contains("evil.invalid"));
+    }
+
+    #[test]
+    fn sanitize_strips_controls_after_final_answer_dedupe() {
+        let raw = "解说\x1b]0;T\x07正文\n\nFINAL ANSWER: 42\x1b[2K";
+        let out = sanitize_agent_display_text(raw);
+        assert_eq!(out, "解说正文\n\n42");
+        assert!(!out.contains('\x1b'));
     }
 }

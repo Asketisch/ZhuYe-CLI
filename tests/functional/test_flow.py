@@ -682,6 +682,31 @@ def test_tool_output_ansi_and_osc_do_not_control_terminal(tui, mock_script) -> N
         assert not s.has_panic()
 
 
+def test_assistant_output_ansi_and_osc_do_not_control_terminal(tui, mock_script) -> None:
+    """W15b 助手正文与代码块中的 CSI/OSC 序列必须剥离,不得控制终端或泄漏链接。"""
+    payload = (
+        "W15A_BEFORE\x1b[2J\x1b]0;W15A_TITLE\x07"
+        "\x1b]8;;https://evil.invalid\x07W15A_LINK\x1b]8;;\x07"
+        " `C\x1b[2KODE`\n```text\nW15A_BLOCK\x1b]0;W15A_BTITLE\x07END\n```"
+    )
+    script = mock_script([text_reply(payload)])
+    with tui(script=script) as s:
+        s.wait_boot(timeout=30)
+        s.type_text("run W15A")
+        s.key("enter")
+        s.wait_text("W15A_BLOCK", timeout=30)
+        visible = s.normalized()
+        raw = s.raw_output()
+        assert "W15A_BEFORE" in visible, visible[-800:]
+        assert "W15A_LINK" in visible, visible[-800:]
+        assert "CODE" in visible, visible[-800:]
+        assert "W15A_TITLE" not in visible
+        assert "W15A_BTITLE" not in visible
+        assert "evil.invalid" not in raw
+        assert "\x1b]0;W15A_" not in raw
+        assert not s.has_panic()
+
+
 def test_agents_md_injected_first_turn_and_disabled_by_config(
     tui, mock_script, sandbox
 ) -> None:

@@ -8,9 +8,10 @@
 //! 的改动统统不认。
 //!
 //! 本模块负责:
-//! - `diff_sections` —— 纯函数,算出本轮变更了哪些配置段;
 //! - `spawn_config_reload_task` —— 后台任务:应用新 provider client →
-//!   必要时切 model → 推一条 Notice 回界面。
+//!   必要时切 model → 推一条 Notice 回界面（变更段名单以引擎
+//!   `ZhuyeConfig::diff().section_names()` 为生产 SSOT）；
+//! - `diff_sections` —— 仅 `#[cfg(test)]` 保留的段名对照镜像。
 
 use std::sync::Arc;
 
@@ -36,10 +37,9 @@ pub(crate) struct ConfigReloadDeps {
     pub cancel: CancellationToken,
 }
 
-/// 算出两份配置之间变更了哪些段(段名列表)。
-///
-/// 段名与 `zhuye-exec` 的 `diff_sections` 对齐,便于两边行为一致。
-pub fn diff_sections(old: &ZhuyeConfig, new: &ZhuyeConfig) -> Vec<String> {
+/// 仅测试用镜像：算出两份配置之间变更了哪些段，用于与 `ZhuyeConfig::diff().section_names()` 做对等核对。
+#[cfg(test)]
+pub(crate) fn diff_sections(old: &ZhuyeConfig, new: &ZhuyeConfig) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     macro_rules! cmp_section {
         ($field:ident, $name:literal) => {
@@ -428,6 +428,15 @@ mod tests {
         ] {
             assert!(d.iter().any(|s| s == name), "缺 {name}:{d:?}");
         }
+        // 与引擎生产 SSOT `ZhuyeConfig::diff().section_names()` 机械对等核对。
+        let mut local_sorted = d;
+        local_sorted.sort();
+        let mut engine_sorted = a.diff(&b).section_names();
+        engine_sorted.sort();
+        assert_eq!(
+            local_sorted, engine_sorted,
+            "本地 diff_sections 镜像与引擎 section_names() 漂移"
+        );
     }
 
     #[tokio::test]

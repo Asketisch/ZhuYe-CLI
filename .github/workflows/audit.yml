@@ -9,9 +9,9 @@
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
   schedule:
     # 每周一 UTC 06:00(避开周末,便于维护者及时处理)
     - cron: "0 6 * * 1"

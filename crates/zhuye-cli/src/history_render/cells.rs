@@ -132,8 +132,10 @@ pub fn thinking_cell_lines(text: &str) -> Vec<Line<'static>> {
     let style = Style::default()
         .fg(Color::Magenta)
         .add_modifier(Modifier::ITALIC | Modifier::DIM);
+    // 先对整段剥离控制序列，确保跨行 OSC 也能完整清除且不泄漏控制字节。
+    let clean = crate::ansi_escape::strip_terminal_controls(text, true);
     let mut lines = Vec::new();
-    for (i, line) in text.lines().enumerate() {
+    for (i, line) in clean.lines().enumerate() {
         let prefix = if i == 0 { "… " } else { "  " };
         lines.push(Line::from(Span::styled(format!("{prefix}{line}"), style)));
     }
@@ -510,5 +512,20 @@ mod screen_reader_cells_tests {
         let normal = plain(&tool_call_cell_with("T", output, false, 1, None, false));
         assert_eq!(normal.len(), 4, "header + 3 output lines: {normal:?}");
         assert_eq!(folded.len(), 2, "header + summary: {folded:?}");
+    }
+
+    #[test]
+    fn thinking_cell_strips_ansi_and_multiline_osc() {
+        let raw = "A\x1b[2J\x1b]0;THINK_TITLE\nLINE2\x07B\nC\x1b]8;;https://evil.invalid\x07D\x1b]8;;\x07";
+        let rendered = thinking_cell_lines(raw);
+        let joined: String = rendered
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert!(joined.contains("AB"), "实际: {joined:?}");
+        assert!(joined.contains("CD"), "实际: {joined:?}");
+        assert!(!joined.contains('\x1b'), "泄漏 ESC: {joined:?}");
+        assert!(!joined.contains("THINK_TITLE"), "泄漏标题: {joined:?}");
+        assert!(!joined.contains("evil.invalid"), "泄漏 URL: {joined:?}");
     }
 }

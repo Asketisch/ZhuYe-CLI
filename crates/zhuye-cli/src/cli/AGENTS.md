@@ -30,13 +30,13 @@ clap 路由,无子命令 → TUI,子命令 → 本模块或直连引擎(`exec`/`
 | `cli/init.rs` | `init` 初始化工作区 `AGENTS.md` |
 | `cli/login.rs` | `login` 凭证交互引导与 API Key 校验 |
 | `cli/lsp.rs` | `lsp` 子命令:list(ls) / status |
-| `cli/mcp.rs` | `mcp` 子命令:add / remove / ls / status / registry / test / auth |
+| `cli/mcp.rs` | `mcp` 子命令:add / remove / ls / show [--reveal] / status / registry / test / auth(show 默认脱敏 headers/client_secret/env) |
 | `cli/models.rs` | `models` 子命令:列出与检查可用模型目录 |
 | `cli/pipeline.rs` | `pipeline` 子命令:run / team(DAG 多阶段流水线) |
 | `cli/plugin/{mod,release,marketplace}.rs` | `plugin` 与 `plugin marketplace` 全生命周期(list/info/enable/disable 对齐 `@builtin` 与内置插件裸名、`load_bundled_with_profile`、`Pure` 预设白名单;install 经引擎 `install_local` 支持 `.tar.gz`/`.tgz` 归档直装,`.zip` 显式拒绝;**自指针 `0193235b`(v0.1.28)起独立插件迁至 `Asketisch/ZhuYe-Plugins`**,`release.rs` 瘦身为 `zhuye_plugin::release::install_from_release` 薄封装,同时支撑裸名 `plugin install <name>` 与 `plugin install-release <name> [--repo] [--tag] [--triple] [--api-base] [--scope]`:默认走浮动 `catalog` Release(`plugins-index.json`)解析独立 tag 并校验 `hosts` 含 `"cli"`、强制校验 `SHA256SUMS.txt`(含重复摘要拒绝)、安装前交叉校验 manifest `name` 不一致即回滚、`ZHUYE_GITHUB_TOKEN` 鉴权;`ZHUYE_PLUGIN_REPO` / `ZHUYE_PLUGIN_API_BASE` 可覆写仓库与 API 根) |
 | `cli/secrets.rs` | `secrets` 子命令:set / list / delete(走 `zhuye_secrets`) |
 | `cli/task.rs` | `task` 与 `task team` CRUD(`TaskManager` + 团队同步) |
-| `cli/update.rs` | `update` 自更新检查与执行 |
+| `cli/update.rs` | `update` 打印本地版本与升级指引(离线不联网、无自动下载/签名校验) |
 | `cli/session.rs`(约 1.1K 行) | `session` 子命令:ls / show / rm / fork / rename / export / stats / search(消费 zhuye-rollout 索引与统计) |
 | `cli/traces.rs` | `traces` 子命令:ls / show / spans(zhuye-telemetry 读取) |
 | `cli/discussion.rs` | `discussion` 子命令:run / ls(`zhuye_discussion`) |

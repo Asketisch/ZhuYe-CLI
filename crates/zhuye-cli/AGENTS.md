@@ -8,7 +8,7 @@
 
 本 crate 是 ZhuYe 的 TUI 表现层(lib `zhuye_cli` + thin binary `zhuye-cli`),引擎
 (AgentThread / StateGraph / 工具 / 协议)全部经 path 依赖来自 `zhuye-agent/` submodule。
-src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正的"层"在 src 模块
+src/ 约 489 个 `.rs`、17.2 万行,其中 `tui_core/` 约占 72.5% —— 真正的"层"在 src 模块
 目录,不在 `crates/*`。全局约定见根 [AGENTS.md](../../AGENTS.md),验证矩阵
 单点在 [tests/AGENTS.md](../../tests/AGENTS.md)。
 
@@ -19,7 +19,7 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
 | `src/slash/`(`mod.rs` / `registry.rs` / `parser.rs`) | Slash 命令单一事实源注册表、`parse_slash` 解析器与 `--dump-slash-registry` 导出 | [src/slash/AGENTS.md](src/slash/AGENTS.md) |
 | `src/tui/`(`mod.rs` / `key_router.rs` / `overlay.rs` / `render.rs` / `slash_exec.rs` / `conversion.rs` / `layout.rs` / `submission.rs`) | 事件循环入口、五层按键路由、互斥本地浮层、视口绘制与几何(`BottomStackLayout`)、提交流泵与单一 `execute_slash` 分发 | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
 | `src/events.rs` + `src/adapter.rs` | UiEvent / UiState 状态机、协议事件投影(契约与事件循环内聚,归 tui 篇) | [src/tui/AGENTS.md](src/tui/AGENTS.md) |
-| `src/tui_core/` | vendored 上游呈现原语(占 src 约 81%) | [src/tui_core/AGENTS.md](src/tui_core/AGENTS.md) |
+| `src/tui_core/` | vendored 上游呈现原语(占 src 约 72.5%) | [src/tui_core/AGENTS.md](src/tui_core/AGENTS.md) |
 | `src/history_render.rs` + `src/history_render/` | 历史行渲染、statusline、文本安全清理 | [src/history_render/AGENTS.md](src/history_render/AGENTS.md) |
 | `src/cli/` + `src/bin/main.rs` | headless 子命令与 clap 路由 | [src/cli/AGENTS.md](src/cli/AGENTS.md) |
 | `src/picker/` | overlay 选择器(checkpoint / copy-history / fork-rewind / image / keymap / mcp / plugin / skills-hub / statusline / theme / traces,共 11 个) | 本篇 §picker |
@@ -53,7 +53,7 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
    `textarea` / `notifications` / `markdown` / `motion` 等活跃原语单测已迁入默认 `cargo test`。
 4. **`.cargo/config.toml` 的 `INSTA_WORKSPACE_ROOT` 修复勿删**:insta 在嵌套 workspace
    下会误算 snapshot 路径(产生双层 `zhuye-agent/zhuye-agent/...`);快照资产分布见 tui_core 篇。
-   - **纯 Rust 依赖与发布优化**:`syntect` (`default-fancy`) 与 `two-face` (`syntect-default-fancy`) 均采用纯 Rust `fancy-regex` 后端，不引入 C `onig`/`onig_sys`；全局静态初始化统一使用 `std::sync::LazyLock`（无 `lazy_static`），派生宏统一走 `strum = "0.28"`；根 `[profile.release]` 开启 `lto = "fat"` + `panic = "abort"` + `strip = "symbols"`（终端状态依赖 `term/terminal.rs` 全局 panic hook 在进程终止前主动复位）。
+   - **纯 Rust 依赖与发布优化**:`syntect` (`default-fancy`) 与 `two-face` (`syntect-default-fancy`) 均采用纯 Rust `fancy-regex` 后端，不引入 C `onig`/`onig_sys`；全局静态初始化统一使用 `std::sync::LazyLock`（无 `lazy_static`），派生宏统一走 `strum = "0.28"`；根 `[profile.release]` 开启 `lto = "thin"` + `panic = "abort"` + `strip = "symbols"`（终端状态依赖 `term/terminal.rs` 全局 panic hook 在进程终止前主动复位）。
    - **冷启动热路径**(`bootstrap.rs::run`):`config.toml` 单次读盘解析带告警回退，避免重复 I/O 与 TOML 解析；`tiktoken` BPE 分词器预热通过 `tokio::task::spawn_blocking` 在后台线程池并发初始化，不阻塞进入 TUI 首帧。
 5. **TUI 主循环必须 `current_thread` runtime**(`bootstrap.rs::run`):fork 版 crossterm
    的 `event::poll/read` 锁绑定调用线程,多线程下 poll 恒 false。唯一例外:`discussion`
@@ -91,14 +91,14 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
     /`Disconnected`(清理断开句柄与工具并转发失败)/ `Elicitation`(登记 waiter + TTL fail-closed
     `cancel`);TUI 经 `adapter` / `conversion` / `views/interaction_widgets` / `key_router`
     渲染 `Link` 与 `Form` 并提交 `Op::McpElicitationResponse`。
-12. **v1.x 特性段装配单点**(`bootstrap_wiring::apply_feature_sections`,
-    指针 e52bfda 起):配置段 → `AgentConfig` 的映射集中在该纯函数(与 exec
-    `headless` 装配同口径)—— `[tool_journal].strict` / `[turn_scheduling].serial` /
-    `[task_budget].limits()` / `[dynamic_context].enabled` / `[provenance].mode`
-    / `[cache_warming]` 保温调度器 / `[tool_results]` 结果预算。**新增配置段时
-    两处同步**:本函数 + `config_reload::diff_sections` 段比名单,漏一边即
-    「配置改了 TUI 不生效」或「热重载 Notice 报 (无)」。F01 prompt 注入
-    guard 经 `resolve_prompt_guard_enabled`(env `ZHUYE_PROMPT_GUARD` >
+12. **v1.x 特性段装配单点(`zhuye_session::apply_zhuye_config`,SSOT)**:
+    配置段 → `AgentConfig` 的映射已收口至引擎 `crates/runtime/session/src/config_map.rs`
+    —— 涵盖 `[tool_journal].strict` / `[turn_scheduling].serial` / `[task_budget].limits()` /
+    `[dynamic_context].enabled` / `[provenance].mode` / `[cache_warming]` / `[tool_results]`
+    (含 `emit_locator`)。热重载 Notice 变更段名单以 `ZhuyeConfig::diff().section_names()`
+    为唯一生产源(本地 `bootstrap_wiring::apply_feature_sections` 已移除,
+    `config_reload::diff_sections` 仅留作 `#[cfg(test)]` 对等断言镜像)。
+    F01 prompt 注入 guard 经 `resolve_prompt_guard_enabled`(env `ZHUYE_PROMPT_GUARD` >
     `[prompt_guard] enabled` > 默认开)挂 `tools.set_prompt_guard` +
     `cfg.prompt_guard/guard_stats`,依赖 `zhuye-sanitize`(根清单已镜像)。
 13. **F19 Persona / 偏好接线**(指针 2eb2937 起,`bootstrap_wiring::build_m4`):
@@ -140,7 +140,7 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       `zhuye_exec::handle_reload`(经拦截通道过滤窄版 `ConfigReloaded`、为 `SessionConfigured`
       回填 `context_window_size`、`zhuye_llm::set_context_window_overrides`、刷新
       `user_commands`/`plugin_commands` 并按全量 40 段 diff 推唯一 TUI `ConfigReloaded`),
-      保持 `diff_sections` 全量覆盖。
+      保持 `section_names()` 驱动与 `#[cfg(test)] diff_sections` 对等校验。
     - `bootstrap.rs::assemble_runtime` 抽离为无 PTY 可集成测装配边界，配合 7 个纯 helper
       (`resolve_workspace` / `resolve_initial_permission_mode` / `build_hook_engine` /
       `build_tool_registry` / `build_tool_env` / `resolve_sandbox_baseline` /
@@ -239,14 +239,16 @@ src/ 约 493 个 `.rs`、18.5 万行,其中 `tui_core/` 约占 81% —— 真正
       协议 / experimental 门控 / `zhuye-config` / `zhuye-exec/src` 全零变更,`default_runtime_plugins`
       仍 13 件,无新增装配点(本节不扩)。新增 `crates/integrations/code-search`
       (原名 `zhuye-code-search`;Remote `coidx-http-server` / Local 代理本机 `coidx-mcp-server` / Degraded 三态)与
-      `plugins/code-search`,后者在 catalog 里是 **`kind = "binary-local"`**(与 `browser` 同类,
+      `plugins/code-search`,后者当时在 catalog 里是 **`kind = "binary-local"`**(与 `browser` 同类,
       只出 `zhuye-agent/scripts/build_code_search_plugin.sh`,不产出 Release 资产)。本仓三处:
       ① **不进依赖图** —— 按上游该 crate 的禁止事项(与 `zhuye-browser` / `zhuye-memory-distill`
       同类),根 `[workspace.dependencies]` 不镜像,`cargo metadata` 已验证不在构建图;
       ② **裸名安装拒绝口径** —— `cli/plugin/release.rs` 只放行 `kind == "binary-release"`,
-      判定只看 `kind`、不猜目录名(误判会把 `binary-local` 打成「平台缺失」这种误导性错误),
-      行为锚点 C24;③ **目录安装是唯一可安装形态** —— `plugin install <plugins/code-search>`
-      经引擎 `install_local`,行为锚点 C25。
+      判定只看 `kind`、不猜目录名(误判会把 `binary-local` 打成「平台缺失」这种误导性错误);
+      ③ **目录安装口径** —— 经引擎 `install_local`。
+      *(注:自仓外迁移至 `Asketisch/ZhuYe-Plugins` 后,`plugins-index.json` 中 `code-search` 现已转为
+      `kind = "binary-release"` / `hosts = ["cli", "desktop"]`;现行 C24/C25 分别锚定 `hosts` 过滤与
+      `zhuye-agent/tests/fixtures/plugins/mock-binary-plugin`。)*
       **留观不接**:插件 `ui_hints`(`extension_center` 槽,`code-search` 是上游第一个带它的插件)
       —— 本仓 `crates/` 对 `ui_hints` / `extension_center` 零引用,TUI 无扩展中心面板可挂,
       应由该视图的批次同批接线(记入 tests/COVERAGE.md §8)。`commands` / `skills` /

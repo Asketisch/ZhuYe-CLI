@@ -49,7 +49,7 @@ ZhuYe 的终端交互式客户端,面向终端 AI Agent 工作流,基于 [ratatu
 | **macOS** Apple Silicon (`arm64`) | `zhuye-cli-<version>-arm64-apple-darwin.tar.gz` | **Seatbelt** 沙箱完整支持 |
 | **macOS** Intel (`x86_64`) | `zhuye-cli-<version>-x86_64-apple-darwin.tar.gz` | **Seatbelt** 沙箱完整支持 |
 | **Linux** `x86_64` | `zhuye-cli-<version>-x86_64-unknown-linux-gnu.tar.gz`(glibc ≥ 2.34) | **Landlock ABI v3** 沙箱(需内核 ≥ 6.2 且启用 Landlock LSM) |
-| **Windows** `x86_64` | `zhuye-cli-<version>-x86_64-pc-windows-msvc.zip` | 原生运行;**bash OS 文件/网络沙箱暂未接入** |
+| **Windows** `x86_64` | `zhuye-cli-<version>-x86_64-pc-windows-msvc.zip` | 原生运行;**bash OS 文件/网络沙箱暂未接入**;CI `test (windows)` 当前为 experimental（见 `tests/COVERAGE.md` D33） |
 
 预编译包随 `v*` tag 由 CI 在上述四个目标上并行构建,包内含二进制、`LICENSE` 与 `README.txt`;解压后把二进制放入 `PATH`:
 

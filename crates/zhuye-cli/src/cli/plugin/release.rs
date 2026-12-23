@@ -1,7 +1,7 @@
 //! `zhuye-cli plugin install-release <name>` 与裸名 `zhuye-cli plugin install <name>`。
 //!
-//! 独立插件（`kms` / `shell` / `git-tools` / `computer-use` / `browser` /
-//! `memory-distill` / `code-search`）已迁移至 `Asketisch/ZhuYe-Plugins` 仓库，
+//! 独立插件（名单与发布矩阵以 `Asketisch/ZhuYe-Plugins` 的 `plugins-index.json` 为准）
+//! 已迁移至 `Asketisch/ZhuYe-Plugins` 仓库，
 //! 引擎 `zhuye_plugin::release` 是 Release 索引与安装校验的单一事实源：
 //! - 默认仓库按 `$ZHUYE_PLUGIN_REPO` → [`zhuye_plugin::DEFAULT_PLUGIN_REPO`] 解析；
 //! - 未显式指定 `--tag` 时优先查询浮动 `catalog` Release 的 `plugins-index.json`

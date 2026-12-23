@@ -1,4 +1,4 @@
-<!-- reviewed-through: 0192ddd (2026-12-14 16:02 +0800) -->
+<!-- reviewed-through: e09ccb3 (2026-12-23) -->
 # Lessons from merged work
 
 每当改代码前先读本篇:近期真实返工告诉我们的规则。条目须绑定真实 commit 证据，严禁编造;
@@ -18,3 +18,10 @@
 - `1cf3156`（2026-12-13）：panic 恢复改手写 ANSI 后，摘掉任一恢复序列即翻红（3 条回归单测变异验证）。
 - `42dfebd`（2026-12-12）：摘掉 `RUSTUP_AUTO_INSTALL=0` 兜底即红。
 - 防呆：交付前用回退 / 破坏修复的方式自证红，再恢复跑绿；未跑项在提交 body 显式声明。
+
+## 依赖镜像与测试夹具隔离
+
+**受 submodule 镜像约束的依赖禁止被自动化 PR 单边升级；新增默认展示提示须同步核对固定视口用例。**
+- `4992c61` / `c0f5ea8`：Dependabot 多次触发受镜像约束的依赖（`opentelemetry*` / `quick-xml`）漂移判红，已在 `.github/dependabot.yml` 显式忽略（D28）。
+- `219da95`：`wasmtime@36.0.24` 命中 RUSTSEC 后需根清单先升 `=36.0.25` 并以 `TEMPORARY_SECURITY_OVERRIDES` 精确字段锁定，待上游同步后移除豁免（D32）。
+- `2eddc68`：新增 `HookFinished` Notice 展示后，默认启用的 `plan_completion` Stop hook 将 T3 关键行顶出 34 行视口；修法是在测试沙箱隔离配置而非关闭产品默认契约（D31）。

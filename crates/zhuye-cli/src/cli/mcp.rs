@@ -129,22 +129,50 @@ pub fn remove(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 美化输出指定 MCP server 配置。
-pub fn show(name: &str) -> anyhow::Result<()> {
+/// 美化输出指定 MCP server 配置（默认对 headers / env / oauth.client_secret 脱敏）。
+pub fn show(name: &str, reveal: bool) -> anyhow::Result<()> {
     let cfg = zhuye_config::load_default();
-    show_in(&cfg, name)
+    show_in(&cfg, name, reveal)
 }
 
-/// 在传入的 `ZhuyeConfig` 中检索并打印指定 server。
-pub fn show_in(cfg: &ZhuyeConfig, name: &str) -> anyhow::Result<()> {
+/// 生成脱敏副本，避免 `mcp show` 默认把凭据明文打印到终端或日志。
+fn redact_mcp_entry(entry: &McpServerEntry) -> McpServerEntry {
+    let mut redacted = entry.clone();
+    if let Some(headers) = redacted.headers.as_mut() {
+        for v in headers.values_mut() {
+            *v = "***".to_string();
+        }
+    }
+    if let Some(env) = redacted.env.as_mut() {
+        for v in env.values_mut() {
+            *v = "***".to_string();
+        }
+    }
+    if let Some(oauth) = redacted.oauth.as_mut() {
+        if oauth.token.is_some() {
+            oauth.token = Some("***".to_string());
+        }
+        if oauth.client_secret.is_some() {
+            oauth.client_secret = Some("***".to_string());
+        }
+    }
+    redacted
+}
+
+/// 在传入的 `ZhuyeConfig` 中检索并打印指定 server（`reveal=false` 时默认脱敏）。
+pub fn show_in(cfg: &ZhuyeConfig, name: &str, reveal: bool) -> anyhow::Result<()> {
     let entry = cfg
         .mcp_servers
         .servers
         .get(name)
         .ok_or_else(|| anyhow::anyhow!("MCP server '{name}' not found"))?;
-    let s = toml::to_string_pretty(entry).context("serialize MCP server entry")?;
+    let rendered = if reveal {
+        toml::to_string_pretty(entry).context("serialize MCP server entry")?
+    } else {
+        toml::to_string_pretty(&redact_mcp_entry(entry)).context("serialize MCP server entry")?
+    };
     println!("[mcp_servers.{name}]");
-    print!("{s}");
+    print!("{rendered}");
     Ok(())
 }
 
@@ -387,5 +415,62 @@ mod tests {
             .unwrap()
             .expect("secret saved");
         assert_eq!(stored.access_token, "pkce-access-99");
+    }
+
+    #[test]
+    fn redact_mcp_entry_masks_sensitive_fields() {
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".into(), "Bearer super-secret".into());
+        let mut env = HashMap::new();
+        env.insert("API_TOKEN".into(), "tok-12345".into());
+        let entry = McpServerEntry {
+            oauth: Some(zhuye_config::schema::McpOAuthEntry {
+                token: Some("bearer-tok".into()),
+                authorization_url: Some("https://example.com/auth".into()),
+                token_url: Some("https://example.com/token".into()),
+                client_id: Some("cid".into()),
+                client_secret: Some("csec-secret".into()),
+                ..Default::default()
+            }),
+            transport: McpTransport::Http,
+            command: None,
+            args: None,
+            env: Some(env),
+            url: Some("https://example.com/mcp".into()),
+            headers: Some(headers),
+            timeout_ms: Some(10_000),
+            always_load: None,
+        };
+        let redacted = redact_mcp_entry(&entry);
+        assert_eq!(
+            redacted
+                .headers
+                .as_ref()
+                .unwrap()
+                .get("Authorization")
+                .map(String::as_str),
+            Some("***")
+        );
+        assert_eq!(
+            redacted
+                .env
+                .as_ref()
+                .unwrap()
+                .get("API_TOKEN")
+                .map(String::as_str),
+            Some("***")
+        );
+        assert_eq!(
+            redacted.oauth.as_ref().unwrap().token.as_deref(),
+            Some("***")
+        );
+        assert_eq!(
+            redacted.oauth.as_ref().unwrap().client_secret.as_deref(),
+            Some("***")
+        );
+        assert_eq!(
+            redacted.oauth.as_ref().unwrap().client_id.as_deref(),
+            Some("cid")
+        );
     }
 }

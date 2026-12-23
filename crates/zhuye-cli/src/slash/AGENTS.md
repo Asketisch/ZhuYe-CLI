@@ -27,7 +27,7 @@
 
 ## 禁止事项
 
-- 不在本模块引入对 `crate::tui`、`crate::tui_core` 或 `crate::history_render` 的依赖。
+- 不在本模块引入对 `crate::tui`、`crate::tui_core`、`crate::history_render` 或 `crate::views` 的依赖。
 - 不在下游各处另起独立白名单、平行解析器或手工维护 `/help` 命令静态表。
 - 不在本篇记录易漂移的源码行号,定位代码统一写符号名。
 
