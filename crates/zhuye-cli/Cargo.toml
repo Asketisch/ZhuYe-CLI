@@ -54,7 +54,7 @@ color-eyre   = { workspace = true }
 #    sequences when incrementally wrapping streaming fragments.
 #  - `tokio-stream` for the broadcast-channel frame-draw subscription stream
 #    emitted by `FrameRequester` (mirrors the upstream tui::event_stream shape).
-unicode-width = "0.1"
+unicode-width = "0.2"
 tokio-stream  = "0.1"
 textwrap = "0.16"
 regex-lite = "0.1"
