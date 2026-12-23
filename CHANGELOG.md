@@ -5,9 +5,18 @@
 
 ## [Unreleased]
 
+### submodule 接线（v0.1.29 → v0.1.30）
+
+- `zhuye-agent` 指针从 `a4fee05c` 推进至 `7fac8566`（`v0.1.30`）：吸收上游 `fix(routing)` / `fix(structured-output)` 等 8 个提交，无需必需代码接线；同步 `Cargo.lock`（`llm` 新增 workspace 依赖 `regex`），上游仍锁 `wasmtime` / `wasmtime-wasi =36.0.24`，继续保留 `TEMPORARY_SECURITY_OVERRIDES`。
+
+### 性能与安全
+
+- 基于四份审查报告落地安全硬化与架构收口（`fix/audit-hardening-and-docs`）：抽出 `strip_terminal_controls` 统一接入 `history_render` / `thinking_cell_lines` / `markdown_render`（含 `writer.rs`）与 `sanitize_user_text`（保留流式偏移与安全超链接）；CLI 安全硬化（`resolve_scoped_path` 词法规范化 + 最近存在祖先 canonicalize 防 `..` 穿越、`mcp show` 默认脱敏 `headers` / `env` / `oauth.token` / `client_secret` 并支持 `--reveal`、`login` 写配置 fail-closed `chmod 0600`、`secrets delete` stdin 有界读取）；架构边界收口（移除无生产调用的 `apply_feature_sections`、`diff_sections` 降级 `cfg(test)` 并补与 `ZhuyeConfig::diff().section_names()` 的对等断言、`parse_goal_command` 迁入 `slash/parser.rs` 解除对 `views` 的依赖、`slash_exec` 尾部 `unreachable!` 改 `Notice` 兜底）；`audit.yml` 补齐 `develop` 触发分支，同步双语 README / COVERAGE / AGENTS / NOTICE 等文档。
+
 ### 依赖与 CI
 
 - 适配并合并 Dependabot 依赖升级：`pulldown-cmark 0.13.6`（PR #25，适配 `writer.rs` 事件/标签模式匹配，与 `zhuye-agent` 统一版本）、`rand 0.10.2`（PR #23，适配 `rng()` / `RngExt` 并退休 `compat/random_range_compat` 垫片）。
+- 合并 Dependabot 依赖升级：`unicode-width 0.2.1`（PR #27）、`two-face 0.5.3 + bat 0.27.0`（PR #28）、`unicode-segmentation 1.14.0`（PR #29）、`uuid 1.29.3`（PR #30）。
 - `.github/dependabot.yml` 补充忽略受只读子模块镜像约束的 `opentelemetry` 与 `quick-xml`（对应关闭 PR #24 / #26，随 `zhuye-agent` 指针升级一并同步）。
 
 ## [0.1.5] — 2026-12-21
