@@ -13,7 +13,8 @@ use tokio::sync::mpsc::unbounded_channel;
 
 fn suggestion_target() -> AppLinkElicitationTarget {
     AppLinkElicitationTarget {
-        thread_id: ThreadId::try_from("00000000-0000-0000-0000-000000000001")
+        thread_id: "00000000-0000-0000-0000-000000000001"
+            .parse::<ThreadId>()
             .expect("valid thread id"),
         server_name: "zhuye_apps".to_string(),
         request_id: AppServerRequestId::String("request-1".to_string()),
@@ -22,7 +23,8 @@ fn suggestion_target() -> AppLinkElicitationTarget {
 
 fn generic_url_target() -> AppLinkElicitationTarget {
     AppLinkElicitationTarget {
-        thread_id: ThreadId::try_from("00000000-0000-0000-0000-000000000002")
+        thread_id: "00000000-0000-0000-0000-000000000002"
+            .parse::<ThreadId>()
             .expect("valid thread id"),
         server_name: "payments".to_string(),
         request_id: AppServerRequestId::String("request-2".to_string()),

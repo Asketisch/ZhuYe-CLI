@@ -41,10 +41,10 @@ impl fmt::Display for ThreadId {
     }
 }
 
-impl TryFrom<&str> for ThreadId {
-    type Error = uuid::Error;
+impl std::str::FromStr for ThreadId {
+    type Err = uuid::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::from_string(value)
     }
 }
