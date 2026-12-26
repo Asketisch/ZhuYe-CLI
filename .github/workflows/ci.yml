@@ -61,6 +61,7 @@ jobs:
   runner-tests:
     name: test runner registry
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -71,6 +72,7 @@ jobs:
   fmt:
     name: fmt
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
@@ -92,6 +94,9 @@ jobs:
     name: clippy (${{ matrix.os }})
     needs: fmt
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'ubuntu' && '-D warnings -C link-arg=-fuse-ld=lld' || '-D warnings' }}
     strategy:
       fail-fast: false
       matrix:
@@ -111,10 +116,18 @@ jobs:
         with:
           components: clippy
 
+      - name: Install lld linker
+        if: matrix.os == 'ubuntu'
+        run: command -v ld.lld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
+
+      # 与 test 共用 ci-debug 缓存，由 test 作为单写者在 main push 时落盘并清理旧代。
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+          shared-key: ci-debug
+          cache-all-crates: false
+          save-if: false
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -123,6 +136,12 @@ jobs:
     name: test (${{ matrix.os }})
     needs: fmt
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'ubuntu' && '-D warnings -C link-arg=-fuse-ld=lld' || '-D warnings' }}
     continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
@@ -152,10 +171,39 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install lld linker
+        if: matrix.os == 'ubuntu'
+        run: command -v ld.lld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
+
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+          shared-key: ci-debug
+          cache-all-crates: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale ci-debug caches
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            macOS-X64) plat="Darwin-x64" ;;
+            Linux-X64) plat="Linux-x64" ;;
+            Windows-X64) plat="Windows_NT-x64" ;;
+            *) exit 0 ;;
+          esac
+          CACHE_PREFIX="v0-rust-ci-debug-${plat}-"
+          export CACHE_PREFIX
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Pre-build mock_mcp_server into the submodule target dir
         # `zhuye-agent/crates/runtime/exec/tests/mcp_integration.rs` 的
@@ -215,6 +263,12 @@ jobs:
     name: functional suite (${{ matrix.os }})
     needs: fmt
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: write
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'ubuntu' && '-D warnings -C link-arg=-fuse-ld=lld' || '-D warnings' }}
     continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
@@ -240,10 +294,40 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install lld linker
+        if: matrix.os == 'ubuntu'
+        run: command -v ld.lld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
+
+      # 与 nightly-quality 共用 ci-release 缓存，由本 job 作为单写者在 main push 时落盘并清理旧代。
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+          shared-key: ci-release
+          cache-all-crates: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale ci-release caches
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            macOS-X64) plat="Darwin-x64" ;;
+            Linux-X64) plat="Linux-x64" ;;
+            Windows-X64) plat="Windows_NT-x64" ;;
+            *) exit 0 ;;
+          esac
+          CACHE_PREFIX="v0-rust-ci-release-${plat}-"
+          export CACHE_PREFIX
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -279,6 +363,9 @@ jobs:
     name: nightly quality (${{ matrix.os }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'linux' && '-D warnings -C link-arg=-fuse-ld=lld' || '-D warnings' }}
     strategy:
       fail-fast: false
       matrix:
@@ -296,10 +383,18 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install lld linker
+        if: matrix.os == 'linux'
+        run: command -v ld.lld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
+
+      # 复用 functional-suite 维护的 ci-release 缓存，避免 nightly 单独占用约 3.8 GiB 空间。
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+          shared-key: ci-release
+          cache-all-crates: false
+          save-if: false
 
       - name: Build release binary
         run: cargo build --release -p zhuye-cli --locked

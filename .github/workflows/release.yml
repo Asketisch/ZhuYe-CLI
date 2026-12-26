@@ -30,6 +30,13 @@ jobs:
   build:
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    env:
+      # Linux 启用 lld 加速 release 链接；不加 -D warnings 以免上游告警阻断发版。
+      RUSTFLAGS: ${{ matrix.os == 'linux' && '-C link-arg=-fuse-ld=lld' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,10 +63,41 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install lld linker
+        if: matrix.os == 'linux'
+        run: command -v ld.lld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
+
+      # GitHub tag 仅能读取默认分支 main 的缓存，因此在 main 上演练(workflow_dispatch)时写入并清理旧代。
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: '. -> target'
+          shared-key: release-cli
+          cache-all-crates: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Prune stale release-cli caches
+        if: ${{ github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            macOS-ARM64) plat="Darwin-arm64" ;;
+            macOS-X64) plat="Darwin-x64" ;;
+            Linux-X64) plat="Linux-x64" ;;
+            Windows-X64) plat="Windows_NT-x64" ;;
+            *) exit 0 ;;
+          esac
+          CACHE_PREFIX="v0-rust-release-cli-${plat}-"
+          export CACHE_PREFIX
+          ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
+            --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"
+          for id in $ids; do
+            gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
+          done
 
       - name: Build + package
         shell: bash
@@ -95,6 +133,9 @@ jobs:
     name: ${{ startsWith(github.ref, 'refs/tags/v') && 'attach to release' || 'verify release bundle (dry-run)' }}
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4

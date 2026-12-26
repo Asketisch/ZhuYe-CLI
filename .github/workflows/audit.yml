@@ -26,25 +26,19 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo registry + target
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: '. -> target'
-
-      # v0.22:修复 --format(cargo-audit)选项不再可用的问题 + 支持 CVSS 4.0 advisory
-      # 解析;0.21.x 同时移除了 --format 且解析不了新版 advisory DB 的
-      # CVSS 4.0 条目(RUSTSEC-2026-0073 实测),锁 0.22 线。
+      # 预编译安装 cargo-audit 0.22 线(支持 --format json 与 CVSS 4.0 advisory 解析),
+      # 免去 cargo install 全量编译并移除不再需要的 rust-cache(此前白占 ~193 MiB)。
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked --version "^0.22"
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.22
 
       # 检出漏洞时 cargo-audit 以非零码退出;用 continue-on-error 保证
       # SARIF 仍然生成并上传,是否让 job 失败由最后一步决定。

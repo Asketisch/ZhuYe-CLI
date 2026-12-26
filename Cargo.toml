@@ -211,7 +211,8 @@ color-eyre = "0.6"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# 改用 16 codegen units 保留跨 crate thin LTO 优化，显著加速 CI 与多平台发布编译并降低峰值内存
+codegen-units = 16
 panic = "abort"
 strip = "symbols"
 

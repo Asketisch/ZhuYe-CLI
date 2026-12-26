@@ -259,6 +259,16 @@ This catches lint problems inside `#[cfg(target_os = "windows")]` code
 (`unused_mut` / `useless_conversion` and friends — warnings that only appear
 on the Windows compile surface) before committing, instead of waiting for CI.
 
+### CI & Release Speedup (2026-12)
+
+Adopted the applicable GitHub Actions speedup practices from `ZhuYe` / `ZhuYe-Desktop` / `ZhuYe-Plugins` to address this repo's cache pressure (9.15 GiB / 10 GiB limit) and slow macOS/release builds:
+
+- **`[profile.release]` `codegen-units = 1` → `16`**: keeps `lto = "thin"`, `panic = "abort"`, and `strip = "symbols"` while accelerating CI release and 4-platform release builds and reducing peak link memory.
+- **Cache consolidation (single-writer + `cache-all-crates: false` + stale pruning)**: in `ci.yml`, `clippy` and `test` share `ci-debug` (only `test` saves on pushes to `main`), and `functional-suite` and `nightly-quality` share `ci-release` (only `functional-suite` saves on pushes to `main`, eliminating ~3.8 GiB of standalone nightly caches); `release.yml` uses `release-cli` (saving on `main` only so tags can read from the default branch). All pruning steps match the verified `Swatinem/rust-cache@v2` prefix `v0-rust-<shared-key>-<OS>-<arch>-`.
+- **`audit.yml` drops `rust-cache` and uses prebuilt `cargo-audit@0.22`**: removes the unused ~193 MiB cache and `cargo install` build by using `taiki-e/install-action@v2` with `tool: cargo-audit@0.22`.
+- **Linux `lld` linker**: installs `lld` when absent and passes `-C link-arg=-fuse-ld=lld` on Linux jobs in `ci.yml` (keeping `-D warnings`) and the `linux` leg of `release.yml` (without `-D warnings`).
+- **Explicit `timeout-minutes`**: added across every job in `ci.yml`, `release.yml`, and `audit.yml` (`functional-suite`: 75m, `release.yml build`: 90m) to avoid burning the 360-minute default timeout. `ci.yml` stays on `macos-15-intel` to avoid arm64 pool queue starvation.
+
 ## Commits / PRs
 
 - Commit messages use the concise `type: summary` style (feat / fix / docs /

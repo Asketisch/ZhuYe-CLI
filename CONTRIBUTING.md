@@ -249,6 +249,16 @@ crossterm 遇 `buffer[1] == ESC` 直接产出**单个** `KeyCode::Esc`,既不吞
 app 时早失败并打出屏幕尾部),不是场景墙钟;25s 在 CI 高负载下会把真问题
 误判成超时,60s 既覆盖负载抖动又远小于场景墙钟(网关模式 180s)。
 
+### CI 与发布提速（2026-12）
+
+对齐 `ZhuYe` / `ZhuYe-Desktop` / `ZhuYe-Plugins` 近期 Actions 提速实践，并针对本仓 9.15 GiB / 10 GiB 缓存逼近上限的问题收口：
+
+- **`[profile.release]` `codegen-units = 1` → `16`**：保留 `lto = "thin"` / `panic = "abort"` / `strip = "symbols"`，显著加速 CI release 与四平台发布编译并降低峰值链接内存。
+- **缓存收敛（单写者 + `cache-all-crates: false` + 旧代清理）**：`ci.yml` 中 `clippy` / `test` 共用 `ci-debug`（仅 `test` 在 `main` push 写入）、`functional-suite` / `nightly-quality` 共用 `ci-release`（仅 `functional-suite` 在 `main` push 写入，消除 `nightly` 单独约 3.8 GiB 冗余）；`release.yml` 共用 `release-cli`（仅 `main` 演练写入，供 tag 读取默认分支缓存），均按实测 `Swatinem/rust-cache@v2` 前缀 `v0-rust-<shared-key>-<OS>-<arch>-` 自动清理旧代。
+- **`audit.yml` 去缓存并改预编译安装**：移除不再需要的 `Swatinem/rust-cache@v2`（省 ~193 MiB）与 `cargo install`，改用 `taiki-e/install-action@v2` 安装 `cargo-audit@0.22`。
+- **Linux 启用 `lld` 链接器**：`ci.yml` 的 `ubuntu`/`linux` job（保留 `-D warnings`）与 `release.yml` 的 `linux` leg（不加 `-D warnings`）按需安装 `lld` 并附加 `-C link-arg=-fuse-ld=lld`。
+- **补齐显式 `timeout-minutes`**：覆盖 `ci.yml`、`release.yml`、`audit.yml` 全部 job（`functional-suite` 75m、`release.yml build` 90m），防止悬停任务白烧默认 360 分钟；`ci.yml` 继续保留 `macos-15-intel` 避开 arm64 池排队瓶颈。
+
 ## 提交 / PR
 
 - commit message 用简洁的 `type: 摘要`（feat / fix / docs / test / chore / refactor）。
