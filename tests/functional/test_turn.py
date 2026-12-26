@@ -548,9 +548,10 @@ def test_background_wait_tool_is_mounted_by_plugin(tui, mock_script) -> None:
 def test_turn_end_workspace_changes_notice(tui, sandbox, mock_script) -> None:
     """T21 v0.1.20 `deliverables` 内建插件:回合收尾的工作区变更聚合摘要上屏。
 
-    前置:工作区是 git 仓库且有未提交变更 —— 插件在 TurnSettled 跑
-    `git status --porcelain`,无变更不发 `WorkspaceChanges`。锚点
-    `回合交付物` 来自 `tui/conversion.rs` 的 Notice 投影。
+    v0.1.33(750e95a8)起插件通过 `SessionTurnListener` 在回合开始前采集
+    工作区脏文件基线,因此回合前已存在的 `preexisting.txt` 不应出现在
+    本回合交付物中,仅回合内通过 `write` 新建的 `changed.txt` 应上屏。
+    锚点 `回合交付物` 来自 `tui/conversion.rs` 的 Notice 投影。
     """
     import subprocess
 
@@ -567,10 +568,18 @@ def test_turn_end_workspace_changes_notice(tui, sandbox, mock_script) -> None:
          "commit", "-qm", "init"],
         cwd=cwd, env=env, check=True,
     )
-    # 制造回合内未提交变更:新文件(Added)是 porcelain 无歧义类别。
-    (cwd / "changed.txt").write_text("fresh deliverable\n")
+    # 回合前已存在的未提交文件:应被回合基线监听排除,不得误报为本回合交付物。
+    (cwd / "preexisting.txt").write_text("before turn\n")
 
-    script = mock_script([text_reply("T_WC_REPLY")])
+    script = mock_script(
+        [
+            tool_call(
+                "write",
+                {"path": "changed.txt", "content": "fresh deliverable\n"},
+            ),
+            text_reply("T_WC_REPLY"),
+        ]
+    )
     with tui(script=script) as s:
         s.wait_boot(timeout=30)
         s.type_text("summarize changes")
@@ -579,5 +588,8 @@ def test_turn_end_workspace_changes_notice(tui, sandbox, mock_script) -> None:
         # WorkspaceChanges 在 TurnSettled 后异步聚合(git 子进程),晚于
         # 回合正文上屏,独立 wait_text 等待。
         txt = s.wait_text("回合交付物", timeout=30)
-        assert "changed.txt" in txt, f"摘要应列出变更文件:\n{txt[-600:]}"
+        assert "changed.txt" in txt, f"摘要应列出本回合变更文件:\n{txt[-600:]}"
+        assert "preexisting.txt" not in txt, (
+            f"回合前基线脏文件不应被误报为交付物:\n{txt[-600:]}"
+        )
         assert not s.has_panic(), f"不应 panic:\n{s.raw_output()[-600:]}"

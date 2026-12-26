@@ -910,6 +910,9 @@ pub fn apply_event(state: &mut UiState, event: UiEvent) -> Vec<Line<'static>> {
                     zhuye_protocol::InteractionKind::Question => "结构化问答".to_string(),
                     zhuye_protocol::InteractionKind::AskUser => "自由文本询问".to_string(),
                     zhuye_protocol::InteractionKind::Plan { .. } => "plan 审批".to_string(),
+                    zhuye_protocol::InteractionKind::McpElicitation { server } => {
+                        format!("MCP 交互({server})")
+                    }
                 };
                 state
                     .history
@@ -1854,6 +1857,43 @@ mod tests {
             notices_mid,
             "Answered 结局不得产生新 Notice"
         );
+    }
+
+    /// MCP Elicitation 了结时清理对应挂起态，非 Answered 结局输出含服务名的 Notice。
+    #[test]
+    fn interaction_resolved_mcp_elicitation_clears_state_and_emits_notice() {
+        let mut state = UiState::default();
+        state.pending.mcp_elicitation = Some(crate::events::McpElicitationPendingState {
+            request_id: "elic-1".into(),
+            server: "github".into(),
+            message: "需要登录".into(),
+            kind: zhuye_protocol::McpElicitationKind::Link {
+                url: "https://example.com".into(),
+            },
+            current_field: 0,
+            answers: serde_json::Map::new(),
+        });
+
+        apply_event(
+            &mut state,
+            ev(UiEventKind::InteractionResolved {
+                request_id: "elic-1".into(),
+                kind: InteractionKind::McpElicitation {
+                    server: "github".into(),
+                },
+                outcome: InteractionOutcome::Expired,
+            }),
+        );
+        assert!(
+            state.pending.mcp_elicitation.is_none(),
+            "过期的 MCP Elicitation 挂起态应清理"
+        );
+        let text = match state.history.last().expect("应有 Notice") {
+            UiHistoryItem::Notice(t) => t.clone(),
+            other => panic!("期望 Notice,得到 {other:?}"),
+        };
+        assert!(text.contains("MCP 交互(github)"), "{text}");
+        assert!(text.contains("已过期"), "{text}");
     }
 
     /// 组成快照存数据面(/status 渲染),不产生 Notice。

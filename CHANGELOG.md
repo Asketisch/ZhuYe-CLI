@@ -5,7 +5,10 @@
 
 ## [Unreleased]
 
-(无)
+### submodule 接线（v0.1.30+ → v0.1.33）
+
+- `zhuye-agent` 指针从 `9b4379ba` 推进至 `cf32c7a0`（`v0.1.33`，13 个提交）：吸收多轮安全与可靠性审查修复、`UntrustedGate` 测试修复、可靠广播 / `load_default_strict` / `InteractionKind::McpElicitation` 交互快照契约、`SessionTurnListener` 回合基线监听（`deliverables` 仅上报回合内增量变更）、全零远端费率占位修复与 `plugin` `test-loopback` 特性隔离；`core`/`hooks`/`secrets` 直宣 `rustix = "1.1"`、`skills` 增 `uuid`（根镜像 88 项零增删，`Cargo.lock` +4 行，上游仍锁 `wasmtime` / `wasmtime-wasi =36.0.24` 保留 `TEMPORARY_SECURITY_OVERRIDES`）。
+- 消费侧接线：`adapter.rs` 补齐 `InteractionKind::McpElicitation { server }` 穷尽分支；`bootstrap_wiring.rs` / `bootstrap.rs` 将侧通道全部 9 个安全治理与预算字段透传给 `zhuye_session::SideChannelSecurity`、`bootstrap_mcp` 挂载 `pending_interactions`（委托 `bootstrap_mcp_with_pending`），并将审计日志与插件启动切换为 fail-closed 入口 `try_open_session_audit_log` / `try_bootstrap_plugins_v2`；`experimental_surface.rs` 增 `zhuye_v033_contract_surface_is_reachable`（29 → 30 项）；`tests/functional/test_turn.py` T21 适配回合基线契约。
 
 ## [0.1.6] — 2026-12-24
 

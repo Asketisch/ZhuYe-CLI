@@ -917,6 +917,7 @@ dependencies = [
  "protocol",
  "recovery",
  "rollout",
+ "rustix 1.1.6",
  "sandbox",
  "sanitize",
  "serde",
@@ -2103,6 +2104,7 @@ dependencies = [
  "permissions",
  "protocol",
  "reqwest",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -4525,6 +4527,7 @@ dependencies = [
  "chrono",
  "fs2",
  "hkdf",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
@@ -4846,6 +4849,7 @@ dependencies = [
  "tokio",
  "tools",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

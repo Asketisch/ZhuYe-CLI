@@ -499,3 +499,31 @@ fn zhuye_v028_new_surface_and_plugin_release_are_reachable() {
     let _ = zhuye_session::bootstrap_lsp;
     let _ = zhuye_session::spawn_memory_consolidation_task;
 }
+
+/// v0.1.33(`cf32c7a0`)新增协议变体、侧通道安全边界、fail-closed 入口与回合监听器可达性断言。
+#[test]
+fn zhuye_v033_contract_surface_is_reachable() {
+    // 协议新增 InteractionKind::McpElicitation { server }。
+    let kind = zhuye_protocol::InteractionKind::McpElicitation {
+        server: "demo".into(),
+    };
+    assert!(matches!(
+        kind,
+        zhuye_protocol::InteractionKind::McpElicitation { server } if server == "demo"
+    ));
+
+    // SideChannelSecurity 实现 Default 并携带安全治理与预算字段。
+    let sec = zhuye_session::SideChannelSecurity::default();
+    assert!(!sec.approvals);
+    assert!(sec.audit_log.is_none());
+    assert!(sec.provenance_tracker.is_none());
+    assert!(sec.spend_ledger.is_none());
+    assert!(sec.max_cost_usd.is_none());
+
+    // fail-closed 启动入口与严格配置加载、回合监听器句柄。
+    let _ = zhuye_session::bootstrap_mcp_with_pending;
+    let _ = zhuye_session::try_open_session_audit_log;
+    let _ = zhuye_plugin::runtime::try_bootstrap_plugins_v2;
+    let _ = zhuye_config::load_default_strict;
+    let _ = zhuye_core::AgentThread::plugin_turn_listeners_handle;
+}

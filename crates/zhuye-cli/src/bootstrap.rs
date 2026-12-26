@@ -679,7 +679,12 @@ pub(crate) async fn assemble_runtime(
 
     let telemetry = zhuye_session::build_telemetry_sink(&zhuye_cfg, None);
     let audit_dir = zhuye_config::data_path_or_relative(&[]);
-    let audit_log = zhuye_session::open_session_audit_log(Some(&audit_dir));
+    let audit_log = zhuye_session::try_open_session_audit_log(Some(&audit_dir)).map_err(|e| {
+        anyhow::anyhow!(
+            "无法打开持久化审计日志目录 {}（fail-closed，拒绝启动会话）: {e}",
+            audit_dir.display()
+        )
+    })?;
     let compact_prefix_slot: zhuye_core::config::CompactPrefixSlot =
         Arc::new(parking_lot::RwLock::new(None));
     let m4_out = zhuye_session::bootstrap_m4(zhuye_session::M4BootstrapOptions {
@@ -852,9 +857,15 @@ pub(crate) async fn assemble_runtime(
                     sandbox_default,
                     sandbox_writable: sandbox_writable.clone(),
                     sandbox_network,
-                    sandbox_protect_git,
-                    prompt_guard: prompt_guard.clone(),
-                    guard_stats: guard_stats.clone(),
+                    sandbox_protect_git: c.sandbox_protect_git,
+                    prompt_guard: c.prompt_guard.clone(),
+                    guard_stats: c.guard_stats.clone(),
+                    audit_log: c.audit_log.clone(),
+                    provenance_tracker: Some(c.provenance_tracker.clone()),
+                    provenance_mode: c.provenance_mode,
+                    git_protection: c.git_protection.clone(),
+                    spend_ledger: Some(c.spend_ledger.clone()),
+                    max_cost_usd: Some(c.max_cost_usd.clone()),
                 },
             ),
         );
@@ -902,6 +913,7 @@ pub(crate) async fn assemble_runtime(
         lifecycle_tx.clone(),
         tools.clone(),
         factory.approval_context().mcp_elicitations.clone(),
+        Some(factory.approval_context().pending.clone()),
         Some(Arc::new(move || {
             let _ = mcp_cache_cfg.bump_cache_generation();
         })),
@@ -957,7 +969,7 @@ pub(crate) async fn assemble_runtime(
             memory_editor: None,
             initial_prompt_selection,
         });
-    let plugin_runtime = zhuye_plugin::runtime::bootstrap_plugins_v2(
+    let plugin_runtime = zhuye_plugin::runtime::try_bootstrap_plugins_v2(
         tools.clone(),
         thread.hook_engine(),
         mcp_manager.clone(),
@@ -977,7 +989,8 @@ pub(crate) async fn assemble_runtime(
             extra: plugin_extras,
         },
     )
-    .await;
+    .await
+    .map_err(|e| anyhow::anyhow!("插件运行时启动失败（fail-closed）: {e}"))?;
     let user_cmds = zhuye_session::wire_plugin_runtime_session(&thread, &plugin_runtime).await;
     if user_cmds > 0 {
         tracing::info!(count = user_cmds, "user slash commands mounted");

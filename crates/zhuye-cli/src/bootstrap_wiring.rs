@@ -690,13 +690,15 @@ pub(crate) async fn bootstrap_mcp(
     event_tx: tokio::sync::mpsc::Sender<Event>,
     tools: Arc<ToolRegistry>,
     elicitation_waiters: zhuye_tools::McpElicitationWaiters,
+    pending_interactions: Option<zhuye_tools::PendingRegistry>,
     on_tools_synced: Option<OnToolsSyncedCallback>,
 ) -> Arc<McpConnectionManager> {
-    zhuye_session::bootstrap_mcp(
+    zhuye_session::bootstrap_mcp_with_pending(
         initial_cfg,
         event_tx,
         tools,
         elicitation_waiters,
+        pending_interactions,
         on_tools_synced,
     )
     .await
@@ -819,6 +821,39 @@ pub(crate) struct SideChannelSecurity {
     pub sandbox_protect_git: Option<bool>,
     pub prompt_guard: Option<Arc<zhuye_sanitize::prompt_guard::PromptGuard>>,
     pub guard_stats: Option<Arc<zhuye_sanitize::guard_stats::GuardStats>>,
+    pub audit_log: Option<Arc<zhuye_audit::AuditLog>>,
+    pub provenance_tracker: Option<Arc<zhuye_tools::sanitize::provenance::TaintTracker>>,
+    pub provenance_mode: zhuye_tools::sanitize::provenance::ProvenanceMode,
+    pub git_protection: Option<zhuye_sandbox::GitProtectionSnapshot>,
+    pub spend_ledger: Option<Arc<parking_lot::Mutex<zhuye_llm::SpendLedger>>>,
+    pub max_cost_usd: Option<Arc<parking_lot::RwLock<Option<f64>>>>,
+}
+
+impl Default for SideChannelSecurity {
+    fn default() -> Self {
+        Self {
+            permission_resolver: None,
+            yolo_classifier: None,
+            async_yolo_classifier: None,
+            yolo_threshold: 0.8,
+            parent_mode: Arc::new(parking_lot::RwLock::new(
+                zhuye_protocol::PermissionMode::Auto,
+            )),
+            approvals: false,
+            sandbox_default: None,
+            sandbox_writable: Vec::new(),
+            sandbox_network: None,
+            sandbox_protect_git: None,
+            prompt_guard: None,
+            guard_stats: None,
+            audit_log: None,
+            provenance_tracker: None,
+            provenance_mode: zhuye_tools::sanitize::provenance::ProvenanceMode::default(),
+            git_protection: None,
+            spend_ledger: None,
+            max_cost_usd: None,
+        }
+    }
 }
 
 /// 在 `ToolRegistry` 上挂载 TUI / exec 共享的 M4 工具（`MemoryTool` 与 `PreferenceTool`）。
@@ -846,7 +881,8 @@ pub(crate) fn register_tui_m4_tools(
 /// - 独立工具注册表副本（避免侧通道 session 工具反向污染主会话）；
 /// - `recorder = None`（旁路对话不落主会话 rollout）；
 /// - 自动挂载 `plan-mode` / `smart-prompt` side-channel 内置插件与 `InheritedPlanGate`；
-/// - 外层对旁路工具集补充注入主会话的 `prompt_guard` / `guard_stats`。
+/// - 继承主会话的提示注入守卫、审计日志、污点追踪、Git 写保护与费用账本，
+///   并在外层对旁路工具集补充注入 `prompt_guard` / `guard_stats`。
 pub(crate) fn build_side_channel_factory(
     registry: SharedModelRegistry,
     tools: Arc<ToolRegistry>,
@@ -869,6 +905,8 @@ pub(crate) fn build_side_channel_factory(
         effective_cfg.sandbox.protect_git = security.sandbox_protect_git;
     }
 
+    let prompt_guard = security.prompt_guard;
+    let guard_stats = security.guard_stats;
     let inner = zhuye_session::build_side_channel_factory(
         registry,
         tools,
@@ -881,11 +919,18 @@ pub(crate) fn build_side_channel_factory(
             yolo_threshold: security.yolo_threshold,
             parent_mode: security.parent_mode,
             approvals: security.approvals,
+            prompt_guard: prompt_guard.clone(),
+            guard_stats: guard_stats.clone(),
+            audit_log: security.audit_log,
+            provenance_tracker: security.provenance_tracker,
+            provenance_mode: security.provenance_mode,
+            git_protection: security.git_protection,
+            sandbox_protect_git: security.sandbox_protect_git,
+            spend_ledger: security.spend_ledger,
+            max_cost_usd: security.max_cost_usd,
         },
         Some(zhuye_session::session_side_channel_post_m4_hook(true)),
     );
-    let prompt_guard = security.prompt_guard;
-    let guard_stats = security.guard_stats;
     Arc::new(move |agent_name, cancel, context| {
         let thread = inner(agent_name, cancel, context)?;
         thread
@@ -1325,7 +1370,7 @@ mod tests {
         let tools = Arc::new(ToolRegistry::default());
         let waiters =
             std::sync::Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
-        let mgr = bootstrap_mcp(&cfg, tx.clone(), tools.clone(), waiters.clone(), None).await;
+        let mgr = bootstrap_mcp(&cfg, tx.clone(), tools.clone(), waiters.clone(), None, None).await;
         assert!(mgr.server_tool_snapshot("missing").await.is_none());
         mgr.shutdown().await;
 
@@ -1344,7 +1389,7 @@ mod tests {
                 always_load: None,
             },
         );
-        let bad_mgr = bootstrap_mcp(&bad_cfg, tx, tools, waiters, None).await;
+        let bad_mgr = bootstrap_mcp(&bad_cfg, tx, tools, waiters, None, None).await;
         bad_mgr.shutdown().await;
     }
 
@@ -1455,24 +1500,30 @@ mod tests {
         let parent_mode = Arc::new(parking_lot::RwLock::new(
             zhuye_protocol::PermissionMode::Plan,
         ));
+        let parent_guard = Arc::new(zhuye_sanitize::prompt_guard::PromptGuard::new());
+        let parent_stats = Arc::new(zhuye_sanitize::guard_stats::GuardStats::new());
+        let parent_audit = Arc::new(zhuye_audit::AuditLog::open(dir.path()).unwrap());
+        let parent_tracker = Arc::new(zhuye_tools::sanitize::provenance::TaintTracker::new());
+        let parent_ledger = Arc::new(parking_lot::Mutex::new(zhuye_llm::SpendLedger::default()));
+        let parent_max_cost = Arc::new(parking_lot::RwLock::new(Some(1.25)));
         let factory = build_side_channel_factory(
             reg,
             tools,
             cfg,
             None,
             SideChannelSecurity {
-                permission_resolver: None,
-                yolo_classifier: None,
-                async_yolo_classifier: None,
                 yolo_threshold: 0.7,
                 parent_mode,
                 approvals: true,
-                sandbox_default: None,
-                sandbox_writable: Vec::new(),
-                sandbox_network: None,
                 sandbox_protect_git: Some(false),
-                prompt_guard: None,
-                guard_stats: None,
+                prompt_guard: Some(parent_guard.clone()),
+                guard_stats: Some(parent_stats.clone()),
+                audit_log: Some(parent_audit.clone()),
+                provenance_tracker: Some(parent_tracker.clone()),
+                provenance_mode: zhuye_tools::sanitize::provenance::ProvenanceMode::Observe,
+                spend_ledger: Some(parent_ledger.clone()),
+                max_cost_usd: Some(parent_max_cost.clone()),
+                ..Default::default()
             },
         );
         let thread = factory(
@@ -1503,6 +1554,24 @@ mod tests {
             Some(false),
             "side-channel 必须继承 [sandbox].protect_git，不能被后续 sandbox setter 丢掉"
         );
+        assert!(Arc::ptr_eq(
+            thread.config().prompt_guard.as_ref().unwrap(),
+            &parent_guard
+        ));
+        assert!(Arc::ptr_eq(
+            thread.config().guard_stats.as_ref().unwrap(),
+            &parent_stats
+        ));
+        assert!(Arc::ptr_eq(
+            thread.config().audit_log.as_ref().unwrap(),
+            &parent_audit
+        ));
+        assert!(Arc::ptr_eq(
+            &thread.config().provenance_tracker,
+            &parent_tracker
+        ));
+        assert!(Arc::ptr_eq(&thread.config().spend_ledger, &parent_ledger));
+        assert!(Arc::ptr_eq(&thread.config().max_cost_usd, &parent_max_cost));
         assert!(
             thread.plugin_snapshot_provider("smart-prompt").is_some(),
             "side-channel 应由 zhuye_session 自动挂载 smart-prompt 内置插件"

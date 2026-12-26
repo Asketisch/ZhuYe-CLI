@@ -77,7 +77,7 @@
    `InteractionResolved` 则由 `TurnAborted` 的 `clear_on_turn_aborted()` 与 `Revise`
    乐观清理兜底,`UiState` 新增挂起态字段时必须同步 `PendingInteractions` 清理方法
    (适配 `adapter.rs` / `key_router.rs` 单测 + W 组行为);非 `Answered` 结局补
-   Notice 说明弹条去向。`Event.seq`(会话扇出单调序号)面向断线重连客户端,TUI 内嵌直连
+   Notice 说明弹条去向(`InteractionKind::McpElicitation { server }` 自 `cf32c7a0` / `v0.1.33` 起映射为 `MCP 交互(<server>)`)。`Event.seq`(会话扇出单调序号)面向断线重连客户端,TUI 内嵌直连
    无缺口面,有意忽略(`conversion.rs` 头注释)。
 7. **引擎 additive 事件族的承接口径**(指针 e246299 起,611b20c 扩齐):`EventMsg`
    新增变体属 additive(协议注释「客户端须容忍未知 type」),但 `convert_event`
