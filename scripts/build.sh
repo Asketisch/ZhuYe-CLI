@@ -222,9 +222,12 @@ if $DO_DIST; then
         exit 1
     fi
 
-    # 确定 target triple（优先使用归一化后的交叉目标）
+    # 确定 target triple（优先使用归一化后的交叉目标；macOS arm64 对齐历史发布包命名）
     if [[ -n "$TARGET_DIR_TRIPLE" ]]; then
-        TRIPLE="$TARGET_DIR_TRIPLE"
+        case "$TARGET_DIR_TRIPLE" in
+            aarch64-apple-darwin) TRIPLE="arm64-apple-darwin" ;;
+            *)                    TRIPLE="$TARGET_DIR_TRIPLE" ;;
+        esac
     else
         ARCH="$(uname -m)"
         case "$OS_NAME" in

@@ -7,11 +7,11 @@
 #       2) ci-ubuntu（ubuntu-22.04）：单机顺序执行 clippy → mock_mcp_server → nextest → doctest
 #          → 清理 target/debug → 复用/维护 release-cli 缓存 → release 构建 → functional + coverage_audit + e2e-gateway；
 #          schedule / workflow_dispatch 同机续跑 nightly 质量门禁（零额外 runner，零重复 release 编译）；
-#       3) ci-macos（macos-15）：单机顺序执行全链路（macOS 并发槽位由 3-4 → 1），与 release.yml 共享 Darwin-arm64 缓存；
+#       3) ci-macos（macos-15-intel）：单机顺序执行全链路（macOS 并发槽位由 3-4 → 1），与 release.yml 共享 Darwin-x64 缓存；
 #       4) ci-windows（windows-latest, experimental）：单机合并原 test + functional 两条 Windows 腿。
 #   - docs-only 变更（仅 **.md / docs/**）跳过编译矩阵；tag push 不受 paths-ignore 与 cancel-in-progress 影响；
 #   - nightly schedule 错峰到 UTC 20:40，避开 ZhuYe（18:23/19:00/19:20 UTC）与 ZhuYe-Desktop（20:00 UTC）；
-#   - 全仓缓存收口至 3 份 `release-cli`（Linux-x64 / Darwin-arm64 / Windows_NT-x64），由 ci.yml（main push）
+#   - 全仓缓存收口至 3 份 `release-cli`（Linux-x64 / Darwin-x64 / Windows_NT-x64），由 ci.yml（main push）
 #     与 release.yml（main 演练）共用，移除冗余 `ci-debug` / `ci-release` 双倍占用。
 #
 # 注意:本仓库通过 `zhuye-agent/` submodule 引用核心 crate,必须递归 checkout submodule 才能编译。
@@ -274,9 +274,9 @@ jobs:
           if-no-files-found: warn
 
   # macOS 单机同跑槽位：将原 3-4 条 macOS job 压为 1 条，并保留 macos-15-intel
-  # （PR #35 run 52655836143 实测 macos-15 arm64 池排队 15m 被容量限制取消，
-  #  而 macos-15-intel 在 52639338680 中 4 个任务均 <60s 获取机器并全绿）。
-  # 与 release.yml（macos-15 / Darwin-arm64）分用 Darwin-x64 缓存，稳态共 4 份约 2.4 GiB。
+  # （PR #35 run 52655836143 与 main release run 52674062424 均实测 macos-15 arm64 池排队 15m 被容量限制取消，
+  #  而 macos-15-intel 连续多轮均 <60s 获取机器并全绿）。
+  # 与 release.yml（macos-15-intel / Darwin-x64）共享同一份缓存，全仓稳态仅 3 份约 1.9 GiB。
   ci-macos:
     name: ci (macos)
     needs: preflight

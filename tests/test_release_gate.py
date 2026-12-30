@@ -300,12 +300,12 @@ class CliReleaseGateTest(unittest.TestCase):
         self.assertIn("- os: macos-dual", rel_code)
         self.assertNotIn("- os: macos-arm64", rel_code)
         self.assertNotIn("- os: macos-x86_64", rel_code)
-        self.assertIn("runner: macos-15", rel_code)
-        self.assertIn("cross-target: x86_64-apple-darwin", rel_code)
+        self.assertIn("runner: macos-15-intel", rel_code)
+        self.assertIn("cross-target: aarch64-apple-darwin", rel_code)
         self.assertIn("concurrency:", rel_code)
         self.assertIn('PYTHONUTF8: "1"', rel_code)
         self.assertIn("ARTIFACT_RETENTION_DAYS:", rel_code)
-        self.assertIn("./scripts/build.sh --dist --locked --target=x86_64-apple-darwin", rel_code)
+        self.assertIn("./scripts/build.sh --dist --locked --target=aarch64-apple-darwin", rel_code)
 
         # ci.yml: 收敛为 4 个单机槽位、共享 release-cli 缓存、docs-only 跳过并保护 tag 不被取消。
         for job in ("preflight", "ci-ubuntu", "ci-macos", "ci-windows"):
@@ -349,6 +349,15 @@ class CliReleaseGateTest(unittest.TestCase):
         self.assertEqual(lin_arm_dry.returncode, 0, lin_arm_dry.stderr)
         self.assertIn("cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.35", lin_arm_dry.stdout)
         self.assertIn("aarch64-unknown-linux-gnu.tar.gz", lin_arm_dry.stdout)
+
+        mac_arm_dry = subprocess.run(
+            ["bash", build_sh, "--dist", "--locked", "--dry-run", "--target=aarch64-apple-darwin"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(mac_arm_dry.returncode, 0, mac_arm_dry.stderr)
+        self.assertIn("arm64-apple-darwin.tar.gz", mac_arm_dry.stdout)
 
         # release.py 跨架构判定与魔数校验。
         sys.path.insert(0, str(ROOT / "tests"))

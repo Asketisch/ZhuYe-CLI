@@ -5,7 +5,17 @@
 
 ## [Unreleased]
 
-(无)
+### submodule 接线（v0.1.33 → v0.1.34）
+
+- `zhuye-agent` 指针从 `cf32c7a0` 推进至 `4a37d21c`（`v0.1.34`，31 个提交）：吸收 Wave 1–3 安全/沙箱/并发/权限/评测加固、策划器文字体系与容量守卫及正向恢复追踪、403/408/429 重试与关机 FD 泄漏修复、`TurnCompleteEvent.has_pending_continuation` 与 Goal 超预算收口、会话级隔离覆盖与讨论参数透传；`llm`/`memory`/`skills` 改为 `workspace = true` 继承 `flate2`/`sanitize`（根镜像 88 项零增删，`Cargo.lock` +2 行；上游仍锁 `wasmtime` / `wasmtime-wasi =36.0.24`，继续保留 `TEMPORARY_SECURITY_OVERRIDES`）。
+- 消费侧接线：`bootstrap.rs` 中 `M4BootstrapOptions` 补齐 `isolate_skills: false`（对齐上游 `exec`/`facade`/`desktop-host` 口径），`restore_prompt_snapshot_if_matching` 改委托 `zhuye_core::ledger::restore_prompt_snapshot_slot`；`bootstrap_wiring.rs` 测试夹具与 `tui/conversion.rs` 适配 `TurnCompleteEvent.has_pending_continuation`（TUI 活动主循环无自动出队队列，有意忽略）；`cli/mcp.rs` PKCE 单测 `authorization_url` 改用本地回环地址（对齐上游 `c4c07bc4` fail-closed DNS 校验）；`experimental_surface.rs` 增 `zhuye_v034_contract_surface_is_reachable`（30 → 31 项）。
+
+### CI 与发布槽位收敛
+
+- `.github/workflows/ci.yml` 由 10/12 个 job 收敛为 4 个单机槽位（`preflight` / `ci-ubuntu` / `ci-macos` / `ci-windows`）：`ci-ubuntu` 切至 `ubuntu-22.04`（对齐 glibc 2.35 + `lld`），`ci-macos` 保持 `macos-15-intel`（避开托管 arm64 池 15m 排队取消，超时 110m），单机顺序跑 debug 测试 → 清理 `target/debug` → `--locked` release → `functional`/`conpty.py` + `coverage_audit` + `e2e-gateway`（`schedule` 错峰至 UTC 20:40 并同机续跑 nightly 质量门禁）；新增 `paths-ignore` 与 tag 取消保护。
+- `.github/workflows/release.yml` 由 4 个构建槽位收敛为 3 个：合并 `macos-arm64` + `macos-x86_64` 为单条 `macos-dual`（`macos-15-intel` 原生构建 `x86_64-apple-darwin` 后交叉编译 `aarch64-apple-darwin`，归档名归一化为 `arm64-apple-darwin.tar.gz`），新增 `concurrency`、`ARTIFACT_RETENTION_DAYS`（tag 30 天 / 演练 3 天）、`PYTHONUTF8=1` 与 `--locked`；全仓缓存统一收敛为 3 份共享 `release-cli`（`Linux-x64` / `Darwin-x64` / `Windows_NT-x64`）。
+- `scripts/build.sh` 新增 `--locked`、`ZHUYE_CARGO_SUBCMD`、glibc 后缀归一化、macOS arm64 归档名归一化与按目标三元组派发打包格式/后缀；`tests/release.py` 收紧 `_host_archive` 精确架构匹配并新增 Mach-O / ELF64 / PE 二进制魔数校验；`tests/test_release_gate.py` 新增槽位收敛与交叉打包守卫单测。
+- `.github/workflows/audit.yml` 补齐 `paths-ignore`、`concurrency` 及 `[audit:level]` 摘要输出；`.cargo/audit.toml` 按既有原则临时豁免 2026-12-29 新编号且无修复版的 `RUSTSEC-2026-0733`（`eventsource-stream@0.2.3`，D34）；`ci-macos` 精确排除上游 `v0.1.34` 硬编码 `/tmp` 的 `coordinator_smoke::scratchpad_path_matches_documented_format` 断言（D35）。
 
 ## [0.1.7] — 2026-12-26
 

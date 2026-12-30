@@ -6,9 +6,10 @@
 # 仅最后一步上传 GitHub Release 限 tag 触发。
 #
 # 槽位收敛（参考 ZhuYe 38acb47c / ZhuYe-Desktop 9c2585b4）:
-#   - macos-arm64 + macos-x86_64 合并为单条 macos-dual（macos-15 原生 arm64 + 交叉 x86_64），
-#     macOS 并发槽位由 2 → 1，shared-key 缓存由 2 份（Darwin-arm64 / Darwin-x64）→ 1 份；
-#   - Linux / Windows 保持各自原生单槽位，并与 ci.yml 共用 `release-cli` 缓存。
+#   - macos-arm64 + macos-x86_64 合并为单条 macos-dual（macos-15-intel 原生 x86_64 + 交叉 arm64，
+#     避开 macos-15 arm64 托管池排队 15m 被容量限制取消），macOS 并发槽位由 2 → 1，
+#     与 ci.yml ci-macos 共用同一份 `release-cli`（Darwin-x64）缓存；
+#   - Linux / Windows 保持各自原生单槽位，并与 ci.yml 共用 `release-cli` 缓存（全仓共 3 份）。
 #
 # 注意:本仓库通过 `zhuye-agent/` submodule 引用核心 crate,CI 必须
 # 递归 checkout submodule 才能编译。
@@ -57,12 +58,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS 双架构串行腿（macos-15：先原生 arm64，清理暂存后再交叉 x86_64），
-          # 避免 macos-arm64 + macos-x86_64 同时占满 macOS 托管池。
+          # macOS 双架构串行腿（macos-15-intel：先原生 x86_64，清理暂存后再交叉 aarch64-apple-darwin）。
+          # PR #35 run 52655836143 与 main release run 52674062424 均实测 macos-15 arm64 池
+          # 排队 15m 被容量限制取消，切至 macos-15-intel 后秒级分配并与 ci-macos 共享 Darwin-x64 缓存。
           - os: macos-dual
-            runner: macos-15
+            runner: macos-15-intel
             timeout: 90
-            cross-target: x86_64-apple-darwin
+            cross-target: aarch64-apple-darwin
           - os: linux
             runner: ubuntu-22.04
             timeout: 60
@@ -112,6 +114,7 @@ jobs:
           set -euo pipefail
           case "${RUNNER_OS}-${RUNNER_ARCH}" in
             macOS-ARM64) plat="Darwin-arm64" ;;
+            macOS-X64) plat="Darwin-x64" ;;
             Linux-X64) plat="Linux-x64" ;;
             Windows-X64) plat="Windows_NT-x64" ;;
             *) exit 0 ;;
@@ -160,50 +163,15 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
-      # ── macOS 双架构串行腿（macos-15：先 arm64 原生，再交叉 x86_64）──
-      - name: Build, audit & stage macOS arm64
+      # ── macOS 双架构串行腿（macos-15-intel：先原生 x86_64，再交叉 arm64）──
+      - name: Build, audit & stage macOS x86_64
         if: matrix.os == 'macos-dual'
         shell: bash
         run: |
           set -euo pipefail
           ./scripts/build.sh --dist --locked
-          artifact="$(find dist -maxdepth 1 -type f -name 'zhuye-cli-*-arm64-apple-darwin.tar.gz' -print -quit)"
-          test -n "$artifact" || { echo "✗ 未找到 macOS arm64 分发包" >&2; exit 1; }
-          python tests/release.py "$artifact"
-          mkdir -p artifacts-arm64
-          cp "$artifact" artifacts-arm64/
-          ls -la artifacts-arm64/
-
-      - name: Upload macOS arm64 artifacts
-        if: matrix.os == 'macos-dual'
-        uses: actions/upload-artifact@v4
-        with:
-          name: zhuye-cli-macos-arm64
-          path: artifacts-arm64/*
-          if-no-files-found: error
-          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
-
-      - name: Reclaim macOS disk headroom before x86_64 cross build
-        if: matrix.os == 'macos-dual'
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf artifacts-arm64 dist
-          df -h / || true
-          avail_gb="$(df -Pg / | awk 'NR==2 {print int($4)}')"
-          if [ "${avail_gb:-0}" -lt 12 ]; then
-            echo "可用磁盘 ${avail_gb} GiB < 12 GiB，清理 arm64 release 中间构建目录以腾出 x86_64 交叉构建空间"
-            rm -rf target/release/build target/release/deps
-          fi
-
-      - name: Build, audit & stage macOS x86_64 (cross)
-        if: matrix.os == 'macos-dual'
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./scripts/build.sh --dist --locked --target=x86_64-apple-darwin
           artifact="$(find dist -maxdepth 1 -type f -name 'zhuye-cli-*-x86_64-apple-darwin.tar.gz' -print -quit)"
-          test -n "$artifact" || { echo "✗ 未找到 macOS x86_64 交叉分发包" >&2; exit 1; }
+          test -n "$artifact" || { echo "✗ 未找到 macOS x86_64 分发包" >&2; exit 1; }
           python tests/release.py "$artifact"
           mkdir -p artifacts-x86_64
           cp "$artifact" artifacts-x86_64/
@@ -215,6 +183,41 @@ jobs:
         with:
           name: zhuye-cli-macos-x86_64
           path: artifacts-x86_64/*
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Reclaim macOS disk headroom before arm64 cross build
+        if: matrix.os == 'macos-dual'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf artifacts-x86_64 dist
+          df -h / || true
+          avail_gb="$(df -Pg / | awk 'NR==2 {print int($4)}')"
+          if [ "${avail_gb:-0}" -lt 12 ]; then
+            echo "可用磁盘 ${avail_gb} GiB < 12 GiB，清理 x86_64 release 中间构建目录以腾出 arm64 交叉构建空间"
+            rm -rf target/release/build target/release/deps
+          fi
+
+      - name: Build, audit & stage macOS arm64 (cross)
+        if: matrix.os == 'macos-dual'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/build.sh --dist --locked --target=aarch64-apple-darwin
+          artifact="$(find dist -maxdepth 1 -type f -name 'zhuye-cli-*-arm64-apple-darwin.tar.gz' -print -quit)"
+          test -n "$artifact" || { echo "✗ 未找到 macOS arm64 交叉分发包" >&2; exit 1; }
+          python tests/release.py "$artifact"
+          mkdir -p artifacts-arm64
+          cp "$artifact" artifacts-arm64/
+          ls -la artifacts-arm64/
+
+      - name: Upload macOS arm64 artifacts
+        if: matrix.os == 'macos-dual'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhuye-cli-macos-arm64
+          path: artifacts-arm64/*
           if-no-files-found: error
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
