@@ -436,20 +436,13 @@ pub(crate) fn restore_prompt_snapshot_if_matching(
     {
         let (mutable_memory, mutable_persona) =
             zhuye_core::ledger::extract_mutable_sections_from_system_json(snap_system);
-        c.prompt_snapshot
-            .write()
-            .replace(zhuye_core::config::PromptSnapshotSlot {
-                model: snap_model.clone(),
-                system_json: snap_system.clone(),
-                generation: c.current_cache_generation(),
-                mutable_memory,
-                mutable_persona,
-                permission_mode: None,
-                tools_fingerprint: None,
-                // 磁盘恢复旧记录:插件 FrozenHeader 指纹未知,置 None 兼容
-                // (首次命中后引擎按实时值重捕获,与 tools_fingerprint 同口径)。
-                frozen_sections_fingerprint: None,
-            });
+        zhuye_core::ledger::restore_prompt_snapshot_slot(
+            c,
+            snap_model,
+            snap_system,
+            mutable_memory,
+            mutable_persona,
+        );
     }
 }
 
@@ -703,6 +696,8 @@ pub(crate) async fn assemble_runtime(
         telemetry: telemetry.clone(),
         compact_prefix_slot: Some(compact_prefix_slot.clone()),
         tools: Some(&tools),
+        // 同上游 exec/facade 口径：保持默认与工作区 skill 目录加载行为，暂未暴露会话级隔离开关。
+        isolate_skills: false,
     });
     let recorder: Arc<dyn zhuye_protocol::RolloutRecorder> =
         m4_out.deps.recorder.clone().unwrap_or_else(|| {

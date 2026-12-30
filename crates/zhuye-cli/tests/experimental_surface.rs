@@ -527,3 +527,36 @@ fn zhuye_v033_contract_surface_is_reachable() {
     let _ = zhuye_config::load_default_strict;
     let _ = zhuye_core::AgentThread::plugin_turn_listeners_handle;
 }
+
+/// v0.1.34(`4a37d21c`)新增协议字段、会话隔离选项、快照共享入口与安全/策划器/评测原语可达性断言。
+#[test]
+fn zhuye_v034_contract_surface_is_reachable() {
+    // TurnCompleteEvent 新增 has_pending_continuation（false 时 wire 上省略）。
+    let plain = zhuye_protocol::TurnCompleteEvent {
+        turn_id: zhuye_protocol::TurnId::new(),
+        usage: zhuye_protocol::TokenUsage::default(),
+        status: zhuye_protocol::TurnStatus::Success,
+        has_pending_continuation: false,
+    };
+    let val = serde_json::to_value(&plain).unwrap();
+    assert!(val.get("has_pending_continuation").is_none());
+
+    // 会话快照恢复共享入口与 M4BootstrapOptions.isolate_skills 字段类型可达。
+    let _ = zhuye_core::ledger::restore_prompt_snapshot_slot;
+    let _ = type_name::<zhuye_session::M4BootstrapOptions<'_>>();
+    let _ = zhuye_session::bundled_plugins::memory_curator::guard_memory_review_batch;
+
+    // 策划器文字体系/容量守卫、正向恢复追踪、回归门禁、提示词增量准入、讨论工具接线与安全原语。
+    let _ = zhuye_skills::detect_unexpected_script_drift;
+    let _ = zhuye_skills::check_skill_capacity_for_stage;
+    let _ = type_name::<zhuye_model_routing::PositiveRecoveryTracker>();
+    let _ = type_name::<zhuye_eval::RegressionGate>();
+    let _ = type_name::<zhuye_eval::EarlyStopper>();
+    let _ = zhuye_prompt::render_section_deltas;
+    let _ = zhuye_discussion::wire_participant_tools;
+    let _ = type_name::<zhuye_discussion::TerminationPolicy>();
+    let _ = zhuye_permissions::is_banned_prefix_suggestion;
+    let _ = zhuye_permissions::canonical_trust_scope_len;
+    let _ = zhuye_sandbox::is_dangerous_spawn_env_key;
+    let _ = zhuye_sandbox::is_blocked_ip;
+}

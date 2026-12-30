@@ -592,8 +592,8 @@
 | `rust/cli_core.sh` | 120 断言(含退出码;含全 26 组顶层子命令与 TUI 启动参数 `--disable-plugin`/`--plugin-profile` 及互斥;含 `ZhuYe-Plugins` / `plugin install-release` / `mcp serve` / `eval` / `capabilities` / `skill lock\|verify-lock` / `security audit-verify`) |
 | `rust/cli_modules.sh` | 71 断言(含退出码;含 `mcp auth --help`、`config ls compact.trigger_ratio`、`capabilities --json`) |
 | `rust/build_tooling.sh` | 58 断言(文件系统结果断言 + Cargo.toml 契约 + cargo 桩断言;gc 适配 Cargo 1.100) |
-| `crates/zhuye-cli/tests/experimental_surface.rs` | 29 条(指针 `7157b5d2` 起锚定引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder`;`2b723bc2` 增 `zhuye_v024_plugin_profile_and_protocol_are_reachable`;`09f58993` 增 `zhuye_v025_wiring_and_ui_hints_are_reachable`;`0193235b` 增 `zhuye_v028_new_surface_and_plugin_release_are_reachable`;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
-| 另有 `cargo test -p zhuye-cli --locked` / clippy / fmt | `zhuye-cli` lib 1669 passed / 19 ignored + bin 1 passed + experimental_surface 29 passed + doctest 2 ignored(本仓唯一集成测试文件即 `tests/experimental_surface.rs`) |
+| `crates/zhuye-cli/tests/experimental_surface.rs` | 31 条(指针 `7157b5d2` 起锚定引擎 17 crate / 26 个 experimental 模块 + `ledger`/`prompt_cache`/`reminder`;`2b723bc2` 增 `zhuye_v024_plugin_profile_and_protocol_are_reachable`;`09f58993` 增 `zhuye_v025_wiring_and_ui_hints_are_reachable`;`0193235b` 增 `zhuye_v028_new_surface_and_plugin_release_are_reachable`;`cf32c7a0` 增 `zhuye_v033_contract_surface_is_reachable`;`4a37d21c` 增 `zhuye_v034_contract_surface_is_reachable`;变异验证:摘掉任一 crate 的 `features = ["experimental"]` 即 `E0432` 编译失败) |
+| 另有 `cargo test -p zhuye-cli --locked` / clippy / fmt | `zhuye-cli` lib 1675 passed / 19 ignored + bin 1 passed + experimental_surface 31 passed + doctest 2 ignored(本仓唯一集成测试文件即 `tests/experimental_surface.rs`) |
 
 ---
 

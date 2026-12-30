@@ -57,6 +57,8 @@ pub(super) fn convert_event(event: zhuye_protocol::Event) -> Option<UiEvent> {
             turn_id: ts.turn_id,
             is_background_wake,
         },
+        // v0.1.34 `has_pending_continuation` 供带前端待发队列的宿主延后出队;
+        // TUI 活动主循环无自动出队队列,引擎续跑回合由服务端直接驱动,此处有意忽略。
         TurnComplete(_) => UiEventKind::TurnCompleted,
         TurnAborted(ta) => {
             let reason = match ta.reason {

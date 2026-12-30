@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = ROOT / "scripts"
@@ -279,6 +280,96 @@ class CliReleaseGateTest(unittest.TestCase):
         )
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertIn("--status", help_res.stdout)
+
+    def test_workflow槽位收敛与交叉打包守卫(self) -> None:
+        rel_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        ci_yml = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        audit_yml = (ROOT / ".github/workflows/audit.yml").read_text(encoding="utf-8")
+
+        rel_code = "\n".join(
+            line for line in rel_yml.splitlines() if not line.lstrip().startswith("#")
+        )
+        ci_code = "\n".join(
+            line for line in ci_yml.splitlines() if not line.lstrip().startswith("#")
+        )
+        audit_code = "\n".join(
+            line for line in audit_yml.splitlines() if not line.lstrip().startswith("#")
+        )
+
+        # release.yml: 合并 macOS 双架构为单槽位 macos-dual（3 槽位覆盖 4 目标），并配并发与 UTF-8。
+        self.assertIn("- os: macos-dual", rel_code)
+        self.assertNotIn("- os: macos-arm64", rel_code)
+        self.assertNotIn("- os: macos-x86_64", rel_code)
+        self.assertIn("runner: macos-15", rel_code)
+        self.assertIn("cross-target: x86_64-apple-darwin", rel_code)
+        self.assertIn("concurrency:", rel_code)
+        self.assertIn('PYTHONUTF8: "1"', rel_code)
+        self.assertIn("ARTIFACT_RETENTION_DAYS:", rel_code)
+        self.assertIn("./scripts/build.sh --dist --locked --target=x86_64-apple-darwin", rel_code)
+
+        # ci.yml: 收敛为 4 个单机槽位、共享 release-cli 缓存、docs-only 跳过并保护 tag 不被取消。
+        for job in ("preflight", "ci-ubuntu", "ci-macos", "ci-windows"):
+            self.assertIn(f"\n  {job}:\n", ci_code)
+        for old_job in ("runner-tests", "fmt", "clippy", "test", "functional-suite", "nightly-quality"):
+            self.assertNotIn(f"\n  {old_job}:\n", ci_code)
+        self.assertIn("runs-on: macos-15", ci_code)
+        self.assertIn("runs-on: ubuntu-22.04", ci_code)
+        self.assertIn("shared-key: release-cli", ci_code)
+        self.assertNotIn("shared-key: ci-debug", ci_code)
+        self.assertNotIn("shared-key: ci-release", ci_code)
+        self.assertIn("paths-ignore:", ci_code)
+        self.assertIn("cancel-in-progress: ${{ github.ref_type != 'tag' }}", ci_code)
+        self.assertIn('PYTHONUTF8: "1"', ci_code)
+
+        # audit.yml: docs-only 跳过与并发取消。
+        self.assertIn("paths-ignore:", audit_code)
+        self.assertIn("concurrency:", audit_code)
+
+        # build.sh --dry-run 按目标三元组派发打包格式与 cargo 子命令。
+        build_sh = str(SCRIPTS_DIR / "build.sh")
+        win_dry = subprocess.run(
+            ["bash", build_sh, "--dist", "--locked", "--dry-run", "--target=x86_64-pc-windows-msvc"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(win_dry.returncode, 0, win_dry.stderr)
+        self.assertIn("zhuye-cli.exe", win_dry.stdout)
+        self.assertIn(".zip", win_dry.stdout)
+        self.assertNotIn("tar -czf", win_dry.stdout)
+
+        lin_arm_dry = subprocess.run(
+            ["bash", build_sh, "--dist", "--locked", "--dry-run", "--target=aarch64-unknown-linux-gnu.2.35"],
+            env={**os.environ, "ZHUYE_CARGO_SUBCMD": "zigbuild"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(lin_arm_dry.returncode, 0, lin_arm_dry.stderr)
+        self.assertIn("cargo zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.35", lin_arm_dry.stdout)
+        self.assertIn("aarch64-unknown-linux-gnu.tar.gz", lin_arm_dry.stdout)
+
+        # release.py 跨架构判定与魔数校验。
+        sys.path.insert(0, str(ROOT / "tests"))
+        import release as release_audit  # noqa: E402
+
+        with mock.patch.object(release_audit.platform, "system", return_value="Darwin"), \
+                mock.patch.object(release_audit.platform, "machine", return_value="arm64"):
+            self.assertTrue(release_audit._host_archive("zhuye-cli-0.1.7-arm64-apple-darwin.tar.gz"))
+            self.assertFalse(release_audit._host_archive("zhuye-cli-0.1.7-x86_64-apple-darwin.tar.gz"))
+
+        with mock.patch.object(release_audit.platform, "system", return_value="Linux"), \
+                mock.patch.object(release_audit.platform, "machine", return_value="x86_64"):
+            self.assertTrue(release_audit._host_archive("zhuye-cli-0.1.7-x86_64-unknown-linux-gnu.tar.gz"))
+            self.assertFalse(release_audit._host_archive("zhuye-cli-0.1.7-aarch64-unknown-linux-gnu.tar.gz"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "zhuye-cli"
+            fake.write_bytes(b"\xcf\xfa\xed\xfe\x07\x00\x00\x01" + b"\x00" * 64)
+            self.assertEqual(
+                release_audit._verify_binary_magic("zhuye-cli-0.1.7-x86_64-apple-darwin.tar.gz", fake),
+                "ok:x86_64-apple-darwin",
+            )
 
 
 if __name__ == "__main__":

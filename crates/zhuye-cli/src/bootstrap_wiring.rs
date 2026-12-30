@@ -1684,6 +1684,7 @@ mod tests {
                 turn_id: TurnId::new(),
                 usage: TokenUsage::default(),
                 status: TurnStatus::Success,
+                has_pending_continuation: false,
             }),
         };
         process_autopilot_event(&ev_done, &manager, &in_flight, &mut failure);
