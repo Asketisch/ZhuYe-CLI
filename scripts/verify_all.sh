@@ -121,15 +121,15 @@ stage_desc() {
 
 stage_ci_map() {
     case "$1" in
-        static)           echo "ci.yml(runner-tests, fmt)" ;;
-        host-rust)        echo "ci.yml(clippy, test[ubuntu/macos])" ;;
-        host-e2e)         echo "ci.yml(functional-suite[ubuntu/macos])" ;;
-        host-pkg)         echo "release.yml(build[macos-*/linux]: build.sh --dist + tests/release.py)" ;;
-        linux-x64)        echo "ci.yml(clippy/test[ubuntu]) + release.yml(build[linux])" ;;
-        windows-xwin)     echo "ci.yml(test[windows]) + release.yml(build[windows]) 的编译面" ;;
+        static)           echo "ci.yml(preflight)" ;;
+        host-rust)        echo "ci.yml(ci-ubuntu/ci-macos 的 clippy + test 阶段)" ;;
+        host-e2e)         echo "ci.yml(ci-ubuntu/ci-macos 的 functional + e2e-gateway 阶段)" ;;
+        host-pkg)         echo "release.yml(build[macos-dual/linux]: build.sh --dist + tests/release.py)" ;;
+        linux-x64)        echo "ci.yml(ci-ubuntu) + release.yml(build[linux])" ;;
+        windows-xwin)     echo "ci.yml(ci-windows) + release.yml(build[windows]) 的编译面" ;;
         linux-arm64)      echo "无对应 (release.yml 未含 linux-arm64;本地扩展)" ;;
         deps-audit)       echo "audit.yml(audit)" ;;
-        nightly)          echo "ci.yml(nightly-quality 的离线项)" ;;
+        nightly)          echo "ci.yml(ci-ubuntu/ci-macos 的 nightly 阶段离线项)" ;;
         artifacts-verify) echo "release.yml(release: Verify release archives & SHA256SUMS) + 工作区洁净守卫" ;;
         *)                return 1 ;;
     esac
@@ -415,7 +415,7 @@ stage_host_pkg() {
                 dist_and_audit --target=x86_64-apple-darwin
         fi
     else
-        echo "  提示: 跳过 x86_64-apple-darwin 交叉检查与交叉打包(宿主非 Apple Silicon 或未装该 target;release.yml 的 macos-x86_64 由 CI runner 覆盖)"
+        echo "  提示: 跳过 x86_64-apple-darwin 交叉检查与交叉打包(宿主非 Apple Silicon 或未装该 target;release.yml 的 macos-dual 交叉腿由 CI runner 覆盖)"
     fi
 }
 
@@ -465,7 +465,7 @@ stage_nightly() {
     run_step "性能基线 (启动 / 长历史 / 输出洪峰)" env -u ZHUYE_CLI_BIN python3 "$ROOT/tests/performance.py"
     run_step "长稳冒烟 (持续 resize / redraw 与 RSS 趋势)" env -u ZHUYE_CLI_BIN python3 "$ROOT/tests/soak.py"
     run_step "构建 debug 二进制 (差分候选)" cargo build -p zhuye-cli --locked
-    # 与 ci.yml nightly-quality 的 TUI 差分步骤同口径:同一提交的 release 与 debug 互为基线 / 候选。
+    # 与 ci.yml ci-ubuntu/ci-macos 的 nightly TUI 差分步骤同口径:同一提交的 release 与 debug 互为基线 / 候选。
     run_step "TUI 版本差分 (release 基线 vs debug 候选)" \
         env ZHUYE_DIFF=1 \
             ZHUYE_DIFF_BASELINE="$ROOT/target/release/zhuye-cli" \

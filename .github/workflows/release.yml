@@ -1,9 +1,14 @@
-# ZhuYe-CLI 跨平台发布构建。
+# ZhuYe-CLI 跨平台发布构建（3 槽位覆盖 4 目标：macOS 双架构单机串行交叉编译 + Linux + Windows）。
 #
-# 仅由 `git push --tags v*` 或 Actions 手动触发。在三个 OS 上并行构建
-# 各平台原生分发包(macOS/Linux tar.gz / Windows zip),上传到 workflow
+# 仅由 `git push --tags v*` 或 Actions 手动触发。在三个宿主 runner 上构建
+# 4 平台分发包(macOS arm64/x86_64 tar.gz、Linux tar.gz、Windows zip),上传到 workflow
 # run;演练(workflow_dispatch)亦校验 4 平台归档齐备与 SHA256SUMS 汇总,
 # 仅最后一步上传 GitHub Release 限 tag 触发。
+#
+# 槽位收敛（参考 ZhuYe 38acb47c / ZhuYe-Desktop 9c2585b4）:
+#   - macos-arm64 + macos-x86_64 合并为单条 macos-dual（macos-15 原生 arm64 + 交叉 x86_64），
+#     macOS 并发槽位由 2 → 1，shared-key 缓存由 2 份（Darwin-arm64 / Darwin-x64）→ 1 份；
+#   - Linux / Windows 保持各自原生单槽位，并与 ci.yml 共用 `release-cli` 缓存。
 #
 # 注意:本仓库通过 `zhuye-agent/` submodule 引用核心 crate,CI 必须
 # 递归 checkout submodule 才能编译。
@@ -21,38 +26,51 @@ on:
 permissions:
   contents: write       # softprops/action-gh-release 上传资产所需
 
+concurrency:
+  # 演练共享单槽位并取消前序冗余演练；正式 tag 发版独立分组且绝不取消。
+  group: ${{ github.ref_type == 'tag' && format('release-{0}', github.ref) || 'dryrun-release-slot' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 env:
   # 与 ci.yml 同口径:发布构建是单次构建,显式关闭增量编译,压过 Cargo.toml 里
   # 给 zhuye-cli 打开的包级 incremental。
   CARGO_INCREMENTAL: "0"
+  # 演练产物留 3 天备查；tag 发版留 30 天。
+  ARTIFACT_RETENTION_DAYS: ${{ github.ref_type == 'tag' && 30 || 3 }}
+  # Windows runner Python 默认 cp1252，统一强制 UTF-8 避免中文日志编码报错（对齐 ZhuYe 4a37d21c）。
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
 
 jobs:
   build:
     name: build (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.timeout }}
     permissions:
       contents: read
       actions: write
     env:
       # Linux 启用 lld 加速 release 链接；不加 -D warnings 以免上游告警阻断发版。
+      # 与 ci.yml 的 ci-ubuntu / ci-macos / ci-windows release 阶段保持同口径以复用 `release-cli` 缓存。
       RUSTFLAGS: ${{ matrix.os == 'linux' && '-C link-arg=-fuse-ld=lld' || '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-14 / macos-13 镜像已退役(macos-13 的 job 会无限排队,
-          # macos-14 报「configuration not supported」)。按官方镜像表用
-          # 显式标签:arm64 = macos-15;x64(Intel)= macos-15-intel,
-          # 避免 -latest 迁移期漂移。
-          - os: macos-arm64
+          # macOS 双架构串行腿（macos-15：先原生 arm64，清理暂存后再交叉 x86_64），
+          # 避免 macos-arm64 + macos-x86_64 同时占满 macOS 托管池。
+          - os: macos-dual
             runner: macos-15
-          - os: macos-x86_64
-            runner: macos-15-intel
+            timeout: 90
+            cross-target: x86_64-apple-darwin
           - os: linux
             runner: ubuntu-22.04
+            timeout: 60
+            cross-target: ''
           - os: windows
             runner: windows-latest
+            timeout: 60
+            cross-target: ''
 
     steps:
       - name: Checkout (with submodules)
@@ -60,14 +78,22 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cross-target }}
 
       - name: Install lld linker
         if: matrix.os == 'linux'
         run: command -v ld.lld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
 
-      # GitHub tag 仅能读取默认分支 main 的缓存，因此在 main 上演练(workflow_dispatch)时写入并清理旧代。
+      # GitHub tag 仅能读取默认分支 main 的缓存，因此在 main 上演练(workflow_dispatch)时写入并清理旧代；
+      # 该缓存同时被 ci.yml 的 ci-ubuntu / ci-macos / ci-windows 复用（全仓仅维护 3 份 release-cli 缓存）。
       - name: Cache cargo registry + target
         uses: Swatinem/rust-cache@v2
         with:
@@ -86,7 +112,6 @@ jobs:
           set -euo pipefail
           case "${RUNNER_OS}-${RUNNER_ARCH}" in
             macOS-ARM64) plat="Darwin-arm64" ;;
-            macOS-X64) plat="Darwin-x64" ;;
             Linux-X64) plat="Linux-x64" ;;
             Windows-X64) plat="Windows_NT-x64" ;;
             *) exit 0 ;;
@@ -99,35 +124,99 @@ jobs:
             gh cache delete -R "$GITHUB_REPOSITORY" "$id" || true
           done
 
-      - name: Build + package
+      # ── 单架构腿（Linux x86_64 / Windows x86_64）────────────────────
+      - name: Build + package (single-arch)
+        if: matrix.os != 'macos-dual'
         shell: bash
-        run: ./scripts/build.sh --dist
+        run: ./scripts/build.sh --dist --locked
 
-      - name: Audit package before upload
+      - name: Audit package before upload (single-arch)
+        if: matrix.os != 'macos-dual'
         shell: bash
         run: |
           set -euo pipefail
-          artifact="$(find dist -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print -quit)"
+          artifact="$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print -quit)"
+          test -n "$artifact"
           python tests/release.py "$artifact"
 
-      - name: Locate artifacts
+      - name: Locate artifacts (single-arch)
+        if: matrix.os != 'macos-dual'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          find dist -type f \( \
+          find dist -maxdepth 1 -type f \( \
             -name '*.tar.gz' -o \
             -name '*.zip' \) -print -exec cp {} artifacts/ \;
           echo "staged artifacts:"
           ls -la artifacts/
 
-      - name: Upload artifacts
+      - name: Upload artifacts (single-arch)
+        if: matrix.os != 'macos-dual'
         uses: actions/upload-artifact@v4
         with:
           name: zhuye-cli-${{ matrix.os }}
           path: artifacts/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      # ── macOS 双架构串行腿（macos-15：先 arm64 原生，再交叉 x86_64）──
+      - name: Build, audit & stage macOS arm64
+        if: matrix.os == 'macos-dual'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/build.sh --dist --locked
+          artifact="$(find dist -maxdepth 1 -type f -name 'zhuye-cli-*-arm64-apple-darwin.tar.gz' -print -quit)"
+          test -n "$artifact" || { echo "✗ 未找到 macOS arm64 分发包" >&2; exit 1; }
+          python tests/release.py "$artifact"
+          mkdir -p artifacts-arm64
+          cp "$artifact" artifacts-arm64/
+          ls -la artifacts-arm64/
+
+      - name: Upload macOS arm64 artifacts
+        if: matrix.os == 'macos-dual'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhuye-cli-macos-arm64
+          path: artifacts-arm64/*
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+
+      - name: Reclaim macOS disk headroom before x86_64 cross build
+        if: matrix.os == 'macos-dual'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf artifacts-arm64 dist
+          df -h / || true
+          avail_gb="$(df -Pg / | awk 'NR==2 {print int($4)}')"
+          if [ "${avail_gb:-0}" -lt 12 ]; then
+            echo "可用磁盘 ${avail_gb} GiB < 12 GiB，清理 arm64 release 中间构建目录以腾出 x86_64 交叉构建空间"
+            rm -rf target/release/build target/release/deps
+          fi
+
+      - name: Build, audit & stage macOS x86_64 (cross)
+        if: matrix.os == 'macos-dual'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/build.sh --dist --locked --target=x86_64-apple-darwin
+          artifact="$(find dist -maxdepth 1 -type f -name 'zhuye-cli-*-x86_64-apple-darwin.tar.gz' -print -quit)"
+          test -n "$artifact" || { echo "✗ 未找到 macOS x86_64 交叉分发包" >&2; exit 1; }
+          python tests/release.py "$artifact"
+          mkdir -p artifacts-x86_64
+          cp "$artifact" artifacts-x86_64/
+          ls -la artifacts-x86_64/
+
+      - name: Upload macOS x86_64 artifacts
+        if: matrix.os == 'macos-dual'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhuye-cli-macos-x86_64
+          path: artifacts-x86_64/*
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
 
   release:
     name: ${{ startsWith(github.ref, 'refs/tags/v') && 'attach to release' || 'verify release bundle (dry-run)' }}

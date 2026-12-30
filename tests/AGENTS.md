@@ -109,7 +109,7 @@ CI 的 `test` job 用 `cargo nextest run --profile ci --workspace --locked --all
 `list` / `run --suite pr/smoke`,注册表 `test_registry.py`)与专项
 `performance.py` / `soak.py` / `release.py` / `conpty.py` / `verification/`,以及调度器与
 发版脚本的守卫单测 `test_runner.py` / `test_release_gate.py` / `test_verify_scripts.py`
-(unittest,由 `scripts/release_preflight.sh --fast` 与 CI `runner-tests` job 运行;不依赖
+(unittest,由 `scripts/release_preflight.sh --fast` 与 CI `preflight` job 运行;不依赖
 submodule 与 Rust 工具链)。`lib.sh` 另提供 **coordinator scratchpad 清扫**(U10–U12):引擎
 `[coordinator]` 便笺目录 `/tmp/zhuye-<pid>` 只建不删(根因在引擎
 `ensure_scratchpad` 无对称清理),双轨套件(`cli_e2e.sh`)进套件前收快照、
@@ -160,9 +160,9 @@ U3b / U3c 钉死这条(变异验证:摘掉 `RUSTUP_AUTO_INSTALL` 即红)。
    `tests/functional/test_slash.py::MATRIX`(结局类别 + 期望屏幕文本),否则 `make coverage-audit` 失败。
 3. `COVERAGE.md` 随能力增删同步:新增能力补「能力 × 覆盖层」行,移除入
    「未覆盖项」,缺陷记「已知缺陷」;目录结构变更同步 `README.md` 的目录表。
-4. CI 门禁:`.github/workflows/ci.yml` 的 `functional-suite` job 跑
-   `./tests/run_all.sh functional`、`coverage_audit.py --strict` 与 `./tests/run_all.sh e2e-gateway`;
-   `nightly-quality` 含 TUI 差分 —— 改套件结构先看这两个 job 的调用面。`runner-tests` job 与
+4. CI 门禁:`.github/workflows/ci.yml` 的 `ci-ubuntu` / `ci-macos` 单机槽位顺序跑
+   `clippy` / `nextest` / `doctest`、`./tests/run_all.sh functional`、`coverage_audit.py --strict` 与 `./tests/run_all.sh e2e-gateway`;
+   `schedule` / `workflow_dispatch` 在同机续跑 nightly 质量门禁(含 TUI 差分) —— 改套件结构先看这两个 job 的调用面。`preflight` job 与
    `scripts/release_preflight.sh --fast` 跑同一组根级守卫单测(`tests.test_runner` /
    `tests.test_release_gate` / `tests.test_verify_scripts`),新增守卫模块必须两处同步 ——
    `tests/test_verify_scripts.py` 另以 Twin Guard 核对 workflow 引用的检查项都在本地链路

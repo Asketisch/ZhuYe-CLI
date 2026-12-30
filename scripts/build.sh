@@ -35,9 +35,13 @@ Usage: $(basename "$0") [OPTIONS]
                      默认: release(LTO,体积小)
   --install          编译 + 安装到 ${INSTALL_DIR}/(需 sudo)
   --dist             编译 + 打包成平台分发包到 dist/
+  --locked           透传 --locked 给 cargo（CI / 发布构建推荐）
   --target=TRIPLE    指定 rustc target(交叉编译)
   --dry-run          只打印命令不实际执行
   -h, --help         显示本帮助
+
+环境变量:
+  ZHUYE_CARGO_SUBCMD  cargo 子命令（默认 build；交叉 Linux ARM64 可传 zigbuild）
 
 --dist 各平台打包格式:
   macOS / Linux → tar.gz
@@ -55,6 +59,7 @@ EOF
 USE_FAST=false
 DO_INSTALL=false
 DO_DIST=false
+USE_LOCKED=false
 DRY_RUN=false
 TARGET_OVERRIDE=""
 
@@ -65,6 +70,7 @@ while [[ $# -gt 0 ]]; do
         --fast)     USE_FAST=true; shift ;;
         --install)  DO_INSTALL=true; shift ;;
         --dist)     DO_DIST=true; shift ;;
+        --locked)   USE_LOCKED=true; shift ;;
         --dry-run)  DRY_RUN=true; shift ;;
         --target)   TARGET_OVERRIDE="${2:?--target requires a value}"; shift 2 ;;
         --target=*) TARGET_OVERRIDE="${arg#--target=}"; shift ;;
@@ -116,11 +122,34 @@ else
 fi
 
 # ── target 参数(交叉编译)────────────────────────────────────────────
+# 支持 cargo-zigbuild 的 glibc 版本后缀（如 aarch64-unknown-linux-gnu.2.35）：
+# 传给 cargo 的保留原始 --target，产物目录与打包三元组去掉后缀归一化。
+CARGO_SUBCMD="${ZHUYE_CARGO_SUBCMD:-build}"
+if [[ ! "$CARGO_SUBCMD" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+    echo "✗ 非法 ZHUYE_CARGO_SUBCMD: ${CARGO_SUBCMD}" >&2
+    exit 1
+fi
+LOCKED_FLAG=""
+if $USE_LOCKED; then
+    LOCKED_FLAG="--locked"
+fi
 TARGET_ARGS=()
 TARGET_SUBDIR=""
+TARGET_DIR_TRIPLE=""
+PACK_PLATFORM="$PLATFORM"
 if [[ -n "$TARGET_OVERRIDE" ]]; then
     TARGET_ARGS=(--target "$TARGET_OVERRIDE")
-    TARGET_SUBDIR="${TARGET_OVERRIDE}/"
+    TARGET_DIR_TRIPLE="$TARGET_OVERRIDE"
+    if [[ "$TARGET_DIR_TRIPLE" =~ ^(.+-linux-(gnu|musl))\.[0-9]+(\.[0-9]+)*$ ]]; then
+        TARGET_DIR_TRIPLE="${BASH_REMATCH[1]}"
+    fi
+    TARGET_SUBDIR="${TARGET_DIR_TRIPLE}/"
+    # 按目标三元组派发打包格式与可执行后缀，避免交叉编译误按宿主 OS 分支。
+    case "$TARGET_DIR_TRIPLE" in
+        *apple-darwin*) PACK_PLATFORM="macos" ;;
+        *windows*)      PACK_PLATFORM="windows" ;;
+        *linux*)        PACK_PLATFORM="linux" ;;
+    esac
 fi
 
 # 版本号:从 root Cargo.toml [workspace.package] 提取
@@ -133,16 +162,20 @@ extract_version() {
 }
 VERSION="$(extract_version)"
 
-# 二进制产物路径(Windows 带 .exe)
-case "$PLATFORM" in
+# 二进制产物路径(按目标平台判定 .exe 后缀)
+case "$PACK_PLATFORM" in
     windows) BIN_PATH="${REPO_ROOT}/target/${TARGET_SUBDIR}${BIN_SUBDIR}/${BINARY_NAME}.exe" ;;
     *)       BIN_PATH="${REPO_ROOT}/target/${TARGET_SUBDIR}${BIN_SUBDIR}/${BINARY_NAME}" ;;
 esac
 
 echo "── ZhuYe-CLI 构建 ──────────────────────────────────────"
-echo "平台:          $PLATFORM ($OS_NAME)"
+echo "宿主平台:      $PLATFORM ($OS_NAME)"
+echo "目标打包平台:  $PACK_PLATFORM"
+echo "cargo 子命令:  $CARGO_SUBCMD"
 echo "profile:       $PROFILE"
 echo "target:        ${TARGET_OVERRIDE:-<host>}"
+echo "locked:        $USE_LOCKED"
+echo "产物路径:      ${BIN_PATH#"$REPO_ROOT"/}"
 echo "version:       ${VERSION:-<unknown>}"
 echo "dist:          $DO_DIST"
 echo "install:       $DO_INSTALL"
@@ -160,12 +193,12 @@ need_cmd cargo
 need_cmd rustc
 
 # ── 编译 ──────────────────────────────────────────────────────────────
-echo "→ 编译 ${BINARY_NAME} (${PROFILE}) ..."
-run "cargo build ${CARGO_PROFILE_FLAG} ${TARGET_ARGS[*]:-} -p ${BINARY_NAME}"
+echo "→ 编译 ${BINARY_NAME} (${PROFILE}, cargo ${CARGO_SUBCMD}) ..."
+run "cargo ${CARGO_SUBCMD} ${CARGO_PROFILE_FLAG} ${LOCKED_FLAG} ${TARGET_ARGS[*]:-} -p ${BINARY_NAME}"
 
 # ── 安装分支 ──────────────────────────────────────────────────────────
 if $DO_INSTALL; then
-    if [[ ! -e "${BIN_PATH}" ]]; then
+    if ! $DRY_RUN && [[ ! -e "${BIN_PATH}" ]]; then
         echo "✗ 编译产物不存在: ${BIN_PATH}" >&2
         exit 1
     fi
@@ -184,14 +217,14 @@ fi
 
 # ── 打包分支(--dist)─────────────────────────────────────────────────
 if $DO_DIST; then
-    if [[ ! -e "${BIN_PATH}" ]]; then
+    if ! $DRY_RUN && [[ ! -e "${BIN_PATH}" ]]; then
         echo "✗ 编译产物不存在: ${BIN_PATH}" >&2
         exit 1
     fi
 
-    # 确定 target triple
-    if [[ -n "$TARGET_OVERRIDE" ]]; then
-        TRIPLE="$TARGET_OVERRIDE"
+    # 确定 target triple（优先使用归一化后的交叉目标）
+    if [[ -n "$TARGET_DIR_TRIPLE" ]]; then
+        TRIPLE="$TARGET_DIR_TRIPLE"
     else
         ARCH="$(uname -m)"
         case "$OS_NAME" in
@@ -203,16 +236,17 @@ if $DO_DIST; then
 
     PKG_NAME="${BINARY_NAME}-${VERSION}-${TRIPLE}"
     DIST_DIR="${REPO_ROOT}/dist"
-    # GNU mktemp(Linux / Windows Git Bash)要求模板自带 X 占位符,否则
-    # 「too few X's in template」直接退出;显式模板三平台(BSD/GNU)通用。
-    STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zhuye-cli-dist.XXXXXX")"
-    PKG_DIR="${STAGING_DIR}/${PKG_NAME}"
-    mkdir -p "${PKG_DIR}" "${DIST_DIR}"
+    if ! $DRY_RUN; then
+        # GNU mktemp(Linux / Windows Git Bash)要求模板自带 X 占位符,否则
+        # 「too few X's in template」直接退出;显式模板三平台(BSD/GNU)通用。
+        STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zhuye-cli-dist.XXXXXX")"
+        PKG_DIR="${STAGING_DIR}/${PKG_NAME}"
+        mkdir -p "${PKG_DIR}" "${DIST_DIR}"
 
-    # staging 内容:二进制 + LICENSE + README.txt
-    cp "${BIN_PATH}" "${PKG_DIR}/"
-    [[ -f "${REPO_ROOT}/LICENSE" ]] && cp "${REPO_ROOT}/LICENSE" "${PKG_DIR}/" || true
-    cat > "${PKG_DIR}/README.txt" <<README_EOF
+        # staging 内容:二进制 + LICENSE + README.txt
+        cp "${BIN_PATH}" "${PKG_DIR}/"
+        [[ -f "${REPO_ROOT}/LICENSE" ]] && cp "${REPO_ROOT}/LICENSE" "${PKG_DIR}/" || true
+        cat > "${PKG_DIR}/README.txt" <<README_EOF
 ZhuYe-CLI ${VERSION}  (${TRIPLE})
 =========================================================
 
@@ -229,8 +263,11 @@ ZhuYe-CLI 是 ZhuYe 的终端交互界面(TUI)。
 【环境变量】需要 OPENAI_API_KEY 或 ANTHROPIC_API_KEY。
 详见 README.md。
 README_EOF
+    else
+        STAGING_DIR="<staging>"
+    fi
 
-    case "$PLATFORM" in
+    case "$PACK_PLATFORM" in
         macos|linux)
             ARCHIVE_PATH="${DIST_DIR}/${PKG_NAME}.tar.gz"
             echo "→ 打包 tar.gz ..."

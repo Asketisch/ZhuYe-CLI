@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -54,14 +55,65 @@ def _extract(artifact: Path, destination: Path) -> None:
             archive.extractall(destination)
 
 
+def _norm_arch(machine: str) -> str:
+    m = machine.lower()
+    if m in ("x86_64", "amd64", "x64"):
+        return "x86_64"
+    if m in ("arm64", "aarch64"):
+        return "arm64"
+    return m
+
+
 def _host_archive(name: str) -> bool:
     system = platform.system().lower()
-    machine = platform.machine().lower()
+    arch = _norm_arch(platform.machine())
     if system == "darwin":
-        return "-apple-darwin" in name and (machine in name or "arm64" in name)
+        if "-apple-darwin" not in name:
+            return False
+        return ("arm64-apple-darwin" in name or "aarch64-apple-darwin" in name) if arch == "arm64" else "x86_64-apple-darwin" in name
     if system == "linux":
-        return "-unknown-linux" in name
-    return "-pc-windows" in name
+        if "-unknown-linux" not in name:
+            return False
+        return "aarch64-unknown-linux" in name if arch == "arm64" else "x86_64-unknown-linux" in name
+    if "-pc-windows" not in name:
+        return False
+    return "aarch64-pc-windows" in name if arch == "arm64" else "x86_64-pc-windows" in name
+
+
+def _verify_binary_magic(artifact_name: str, binary: Path) -> str:
+    """校验归档内二进制魔数与目标架构一致（尤其用于交叉编译产物冒烟）。"""
+    data = binary.read_bytes()[:4096]
+    if "x86_64-apple-darwin" in artifact_name:
+        if data[:8] != b"\xcf\xfa\xed\xfe\x07\x00\x00\x01":
+            _fail(f"Mach-O x86_64 魔数异常: {data[:8]!r}")
+        return "ok:x86_64-apple-darwin"
+    if "arm64-apple-darwin" in artifact_name or "aarch64-apple-darwin" in artifact_name:
+        if data[:8] != b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01":
+            _fail(f"Mach-O arm64 魔数异常: {data[:8]!r}")
+        return "ok:arm64-apple-darwin"
+    if "aarch64-unknown-linux" in artifact_name:
+        if len(data) < 20 or data[:4] != b"\x7fELF" or data[4] != 2 or struct.unpack("<H", data[18:20])[0] != 183:
+            _fail(f"ELF64 aarch64 魔数异常: {data[:20]!r}")
+        return "ok:aarch64-unknown-linux"
+    if "x86_64-unknown-linux" in artifact_name:
+        if len(data) < 20 or data[:4] != b"\x7fELF" or data[4] != 2 or struct.unpack("<H", data[18:20])[0] != 62:
+            _fail(f"ELF64 x86_64 魔数异常: {data[:20]!r}")
+        return "ok:x86_64-unknown-linux"
+    if "aarch64-pc-windows" in artifact_name:
+        if len(data) < 0x40:
+            _fail("PE 文件头过短")
+        pe_off = struct.unpack("<I", data[0x3C:0x40])[0]
+        if len(data) < pe_off + 6 or data[pe_off:pe_off + 4] != b"PE\x00\x00" or struct.unpack("<H", data[pe_off + 4:pe_off + 6])[0] != 0xAA64:
+            _fail(f"PE ARM64 魔数异常: offset={pe_off}")
+        return "ok:aarch64-pc-windows"
+    if "x86_64-pc-windows" in artifact_name:
+        if len(data) < 0x40:
+            _fail("PE 文件头过短")
+        pe_off = struct.unpack("<I", data[0x3C:0x40])[0]
+        if len(data) < pe_off + 6 or data[pe_off:pe_off + 4] != b"PE\x00\x00" or struct.unpack("<H", data[pe_off + 4:pe_off + 6])[0] != 0x8664:
+            _fail(f"PE x86_64 魔数异常: offset={pe_off}")
+        return "ok:x86_64-pc-windows"
+    return "skipped:unknown-triple"
 
 
 def main() -> int:
@@ -109,6 +161,7 @@ def main() -> int:
         destination = Path(temp_name)
         _extract(artifact, destination)
         binary = destination / binary_names[0]
+        report["binary_arch_check"] = _verify_binary_magic(artifact.name, binary)
         if _host_archive(artifact.name):
             if platform.system() != "Windows":
                 binary.chmod(0o755)

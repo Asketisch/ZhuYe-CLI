@@ -17,6 +17,11 @@
 #   漏洞)。经 rmcp 3.10 / schemars / zhuye-telemetry 等十余条路径传递,
 #   本仓库无从升级;迁移需 rmcp 上游弃用 chrono 且引擎整体更换时间库,
 #   迁移后移除此豁免。
+# - RUSTSEC-2026-0733:eventsource-stream 0.2.3 在流以 UTF-8 BOM(EF BB BF)
+#   开头时 panic(2026-12-29 分配编号,crates.io 无 patched 版本)。由只读
+#   submodule zhuye-agent/crates/abilities/llm 的四个 provider
+#   (responses/google/anthropic/openai)直接引入;待上游剥离首块 BOM 或更换
+#   SSE 解析库后移除此豁免。
 
 [advisories]
 ignore = [
@@ -27,4 +32,5 @@ ignore = [
     "RUSTSEC-2026-0002",
     "RUSTSEC-2024-0449",
     "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0733",
 ]
