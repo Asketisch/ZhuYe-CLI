@@ -323,11 +323,16 @@ jobs:
         with:
           tool: nextest
 
+      # 已知上游 v0.1.34 缺陷（COVERAGE.md D35）：只读 submodule 中
+      # `exec::it` 的 `coordinator_smoke::scratchpad_path_matches_documented_format`
+      # 仍硬编码 `starts_with("/tmp/zhuye-")`，而 v0.1.34 的 build_scratchpad_path
+      # 已改为 std::env::temp_dir()（macOS 为 /var/folders/.../T/），run 52660102191
+      # 实测 macOS 6584/6585 通过仅此 1 条失败。上游修复并推进指针后移除此排除项。
       - name: cargo nextest
         if: github.event_name != 'schedule'
         env:
           RUSTFLAGS: -D warnings
-        run: cargo nextest run --profile ci --workspace --locked --all-targets --no-fail-fast
+        run: cargo nextest run --profile ci --workspace --locked --all-targets --no-fail-fast -E 'not (binary_id(exec::it) and test(=coordinator_smoke::scratchpad_path_matches_documented_format))'
 
       - name: cargo test (doctest)
         if: github.event_name != 'schedule'
