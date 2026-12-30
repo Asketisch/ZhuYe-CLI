@@ -178,7 +178,7 @@ minijinja = "2"
 # (Zeroize / Zeroizing),需在根清单镜像以满足 `workspace = true` 继承。
 zeroize = "1.8"
 chrono = { version = "0.4", features = ["serde"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 filetime    = "0.2"
 sha2     = "0.11"
 aes-gcm  = "0.11"
