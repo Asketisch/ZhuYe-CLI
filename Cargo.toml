@@ -194,7 +194,7 @@ wasmtime     = { version = "=36.0.25", default-features = false, features = [
     "component-model",
     "runtime",
 ] }
-wasmtime-wasi = { version = "=36.0.25", default-features = false }
+wasmtime-wasi = { version = "=49.0.7", default-features = false }
 proptest = "1"
 opentelemetry         = "0.27"
 opentelemetry_sdk     = { version = "0.27", features = ["rt-tokio"] }
