@@ -273,14 +273,16 @@ jobs:
           path: target/verification-tui/
           if-no-files-found: warn
 
-  # macOS 单机同跑槽位：切至 macos-15（arm64）并将原 3-4 条 macOS job 压为 1 条，
-  # 与 ZhuYe / ZhuYe-Desktop 同口径，彻底消除跨 job 二次排队并共享 `release-cli`（Darwin-arm64）缓存。
+  # macOS 单机同跑槽位：将原 3-4 条 macOS job 压为 1 条，并保留 macos-15-intel
+  # （PR #35 run 52655836143 实测 macos-15 arm64 池排队 15m 被容量限制取消，
+  #  而 macos-15-intel 在 52639338680 中 4 个任务均 <60s 获取机器并全绿）。
+  # 与 release.yml（macos-15 / Darwin-arm64）分用 Darwin-x64 缓存，稳态共 4 份约 2.4 GiB。
   ci-macos:
     name: ci (macos)
     needs: preflight
     if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.preflight.result == 'success') }}
-    runs-on: macos-15
-    timeout-minutes: 95
+    runs-on: macos-15-intel
+    timeout-minutes: 110
     permissions:
       contents: read
       actions: write
@@ -365,7 +367,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          CACHE_PREFIX="v0-rust-release-cli-Darwin-arm64-"
+          CACHE_PREFIX="v0-rust-release-cli-Darwin-x64-"
           export CACHE_PREFIX
           ids="$(gh cache list -R "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$CACHE_PREFIX" --limit 50 \
             --json id,key,createdAt --jq '[.[] | select(.key | startswith(env.CACHE_PREFIX))] | sort_by(.createdAt) | reverse | .[1:] | .[].id')"

@@ -130,6 +130,8 @@ jobs:
                       }
                   )
 
+                  print(f"[audit:{level}] {text}")
+
               # 漏洞 → error;未维护/yanked/unsound → warning;信息类 → note
               # (0.22 起 warnings 增加 unsound 类别)
               for entry in (report.get("vulnerabilities") or {}).get("list") or []:

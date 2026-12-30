@@ -312,7 +312,8 @@ class CliReleaseGateTest(unittest.TestCase):
             self.assertIn(f"\n  {job}:\n", ci_code)
         for old_job in ("runner-tests", "fmt", "clippy", "test", "functional-suite", "nightly-quality"):
             self.assertNotIn(f"\n  {old_job}:\n", ci_code)
-        self.assertIn("runs-on: macos-15", ci_code)
+        self.assertIn("runs-on: macos-15-intel", ci_code)
+        self.assertIn("CACHE_PREFIX=\"v0-rust-release-cli-Darwin-x64-\"", ci_code)
         self.assertIn("runs-on: ubuntu-22.04", ci_code)
         self.assertIn("shared-key: release-cli", ci_code)
         self.assertNotIn("shared-key: ci-debug", ci_code)
