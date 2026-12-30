@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+(无)
+
+## [0.1.8] — 2026-12-30
+
 ### submodule 接线（v0.1.33 → v0.1.34）
 
 - `zhuye-agent` 指针从 `cf32c7a0` 推进至 `4a37d21c`（`v0.1.34`，31 个提交）：吸收 Wave 1–3 安全/沙箱/并发/权限/评测加固、策划器文字体系与容量守卫及正向恢复追踪、403/408/429 重试与关机 FD 泄漏修复、`TurnCompleteEvent.has_pending_continuation` 与 Goal 超预算收口、会话级隔离覆盖与讨论参数透传；`llm`/`memory`/`skills` 改为 `workspace = true` 继承 `flate2`/`sanitize`（根镜像 88 项零增删，`Cargo.lock` +2 行；上游仍锁 `wasmtime` / `wasmtime-wasi =36.0.24`，继续保留 `TEMPORARY_SECURITY_OVERRIDES`）。
